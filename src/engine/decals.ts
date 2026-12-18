@@ -288,8 +288,12 @@ export class WorldDecalManager {
   private readonly wallGeo = new THREE.PlaneGeometry(0.68, 0.68);
   private readonly bloodPool: ActiveBloodDecal[] = [];
   private readonly footprintPool: THREE.Mesh[] = [];
+  private readonly tireTrackPool: THREE.Mesh[] = [];
+  private readonly tireTrackTex: THREE.CanvasTexture;
+  private readonly tireTrackGeo = new THREE.PlaneGeometry(0.28, 0.48);
   private bloodCursor = 0;
   private footCursor = 0;
+  private trackCursor = 0;
 
   constructor(scene: THREE.Scene) {
     this.bloodTextures = buildBloodDecalTextures();
@@ -302,6 +306,14 @@ export class WorldDecalManager {
       ctx.fillStyle = 'rgba(190,190,190,0.45)';
       ctx.fillRect(5, 4, 6, 1);
       ctx.fillRect(5, 6, 6, 1);
+    });
+    this.tireTrackTex = makePixelTexture(16, (ctx) => {
+      ctx.clearRect(0, 0, 16, 16);
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      for (let y = 0; y < 16; y += 4) {
+        ctx.fillRect(5, y, 6, 2);
+        ctx.fillRect(4, y + 1, 8, 1);
+      }
     });
     this.wallTextures = {
       note: buildWallDecalTexture('note'),
@@ -408,6 +420,37 @@ export class WorldDecalManager {
     const rightX = Math.cos(yaw) * 0.13 * sideSign;
     const rightZ = -Math.sin(yaw) * 0.13 * sideSign;
     mesh.position.set(x + rightX, y + 0.012, z + rightZ);
+    mesh.rotation.set(-Math.PI * 0.5, 0, yaw);
+    mesh.visible = true;
+  }
+
+  spawnTireTrack(x: number, y: number, z: number, yaw: number, surface: 'snow' | 'mud' | 'soil'): void {
+    const MAX_TRACK = 96;
+    let mesh: THREE.Mesh;
+    const tint = surface === 'snow' ? 0x6f8496 : surface === 'mud' ? 0x261d14 : 0x3b2f22;
+    if (this.tireTrackPool.length < MAX_TRACK) {
+      const mat = new THREE.MeshStandardMaterial({
+        map: this.tireTrackTex,
+        color: tint,
+        transparent: true,
+        opacity: surface === 'snow' ? 0.62 : 0.52,
+        alphaTest: 0.1,
+        roughness: 0.9,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      mesh = new THREE.Mesh(this.tireTrackGeo, mat);
+      this.bloodGroup.add(mesh);
+      this.tireTrackPool.push(mesh);
+    } else {
+      mesh = this.tireTrackPool[this.trackCursor];
+      this.trackCursor = (this.trackCursor + 1) % MAX_TRACK;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.color.setHex(tint);
+      mat.opacity = surface === 'snow' ? 0.62 : 0.52;
+    }
+    mesh.position.set(x, y + 0.012, z);
     mesh.rotation.set(-Math.PI * 0.5, 0, yaw);
     mesh.visible = true;
   }

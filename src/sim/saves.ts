@@ -80,13 +80,7 @@ function writeJsonList<T>(key: string, items: T[]): boolean {
 }
 
 export function loadCharacterProfiles(): SavedCharacterProfile[] {
-  return readJsonList<SavedCharacterProfile>(CHARACTER_SAVES_KEY).map((p) => ({
-    ...p,
-    pouch: {
-      ...p.pouch,
-      sticks: typeof p.pouch?.sticks === 'number' ? p.pouch.sticks : 6,
-    },
-  }));
+  return readJsonList<SavedCharacterProfile>(CHARACTER_SAVES_KEY);
 }
 
 export function saveCharacterProfile(profile: SavedCharacterProfile): SavedCharacterProfile[] {

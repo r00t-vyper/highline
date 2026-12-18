@@ -118,7 +118,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Centered Title Crest */}
         <div className="mb-6 text-center">
           <div className="mb-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.38em] text-[#d9a65a]">
-            WYOMING BACKCOUNTRY SURVIVAL
+            FRONTIER BACKCOUNTRY SURVIVAL
           </div>
           <h1
             className="font-display text-6xl font-black uppercase tracking-[0.22em] text-[#f4eee3] sm:text-7xl"

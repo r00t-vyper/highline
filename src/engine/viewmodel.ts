@@ -38,7 +38,8 @@ export type HotbarSlotMode =
   | 'handsaw'
   | 'axe'
   | 'build'
-  | 'medkit';
+  | 'medkit'
+  | 'bicycle';
 
 interface ArmGripPose {
   rightPos: [number, number, number];
@@ -398,7 +399,7 @@ export class ViewmodelRig {
     }
     dbl12ga.add(dStock, dRec, dFore);
 
-    // --- 10. .22 LR Trail Carbine ---
+    // --- 10. .22 LR Trail Carbine (Clean Aligned Iron Sights, No Floating Scope!) ---
     const trail22 = new THREE.Group();
     const tStock = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.072, 0.36), hickoryWood);
     tStock.position.set(0, -0.02, 0.12);
@@ -407,10 +408,13 @@ export class ViewmodelRig {
     const tBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.01, 0.54, 8), bluedSteel);
     tBarrel.rotation.x = Math.PI / 2;
     tBarrel.position.set(0, 0.02, -0.34);
-    const tScope = new THREE.Mesh(new THREE.CylinderGeometry(0.013, 0.013, 0.19, 8), darkSteel);
-    tScope.rotation.x = Math.PI / 2;
-    tScope.position.set(0, 0.054, -0.06);
-    trail22.add(tStock, tFore, tBarrel, tScope);
+    // Front bead sight
+    const tFrontSight = new THREE.Mesh(new THREE.BoxGeometry(0.004, 0.012, 0.008), darkSteel);
+    tFrontSight.position.set(0, 0.032, -0.58);
+    // Rear notched sight block
+    const tRearSight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.009, 0.008), darkSteel);
+    tRearSight.position.set(0, 0.029, -0.14);
+    trail22.add(tStock, tFore, tBarrel, tFrontSight, tRearSight);
 
     // --- 11. Model 1897 Trench 12ga Shotgun (with perforated heat shield & bayonet lug) ---
     const trench1897 = shotgun.clone();
@@ -563,6 +567,18 @@ export class ViewmodelRig {
     mCrossV.rotation.copy(mPouch.rotation);
     medkit.add(mPouch, mCrossH, mCrossV);
 
+    // --- 25. First-Person Bicycle Handlebars ---
+    const bikeBars = new THREE.Group();
+    const bStem = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.03), darkSteel);
+    bStem.position.set(0, -0.06, 0);
+    const bBar = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.028, 0.028), bluedSteel);
+    const bGripL = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.036, 0.036), darkSteel);
+    bGripL.position.set(-0.24, 0, 0);
+    const bGripR = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.036, 0.036), darkSteel);
+    bGripR.position.set(0.24, 0, 0);
+    bikeBars.add(bStem, bBar, bGripL, bGripR);
+    bikeBars.position.set(0, -0.04, -0.16);
+
     this.models = {
       empty_hand: emptyHand,
       rifle_3006: rifle,
@@ -589,6 +605,7 @@ export class ViewmodelRig {
       axe,
       build,
       medkit,
+      bicycle: bikeBars,
     };
 
     // Ergonomic per-weapon Arm Grip Poses!
@@ -651,7 +668,7 @@ export class ViewmodelRig {
       pistol_9mm: pistolPose,
       mp5_smg: { ...riflePose, leftPos: [-0.07, -0.075, -0.14], adsY: -0.056 },
       dbl_12ga: shotgunPose,
-      trail_22lr: { ...riflePose, adsY: -0.054 },
+      trail_22lr: { ...riflePose, adsY: -0.032 },
       trench_1897: shotgunPose,
       akm_762: { ...riflePose, leftPos: [-0.075, -0.072, -0.13], adsY: -0.055 },
       hunting_bow: {
@@ -693,6 +710,14 @@ export class ViewmodelRig {
         leftRot: [0.22, 0.22, -0.08],
         leftVisible: true,
         adsY: -0.07,
+      },
+      bicycle: {
+        rightPos: [0.18, -0.06, -0.08],
+        rightRot: [0.2, -0.15, 0.1],
+        leftPos: [-0.18, -0.06, -0.08],
+        leftRot: [0.2, 0.15, -0.1],
+        leftVisible: true,
+        adsY: 0,
       },
     };
 
