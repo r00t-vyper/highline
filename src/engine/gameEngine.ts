@@ -1,0 +1,4271 @@
+/**
+ * Highline 3D Three.js Engine & Real-Time Systemic Wyoming Open-World Orchestrator
+ *
+ * Complete studio-grade integration:
+ * - Unlimited streaming 0.5m half-voxel Wyoming terrain with Giant 2x2 Old-Growth Pines,
+ *   Dynamic 0.25m Slabs, Real Stairs, Central Watchtower Ladders + Trapdoors, and Rare Vault Bunkers
+ * - Plane Crash opening (ELT alarm, skeletons, luggage, starter Crowbar + Empty Hands)
+ * - Unturned/EFT split-grid drag-and-drop looting, 1-slot-per-block-type stacks (up to 64),
+ *   Separate Character & World saves, Terraria progressive block breaking & canopy collapse
+ * - 7 Skills, Terraria Equipables (Wristwatch clock/moon gate, 5 Backpacks, 7 Armor tiers, [L] Lights)
+ * - Realistic Stealth Raiders (FOV meter + 30-block gunshot hearing), Townsfolk NPCs & Quests,
+ *   Fog-of-War Discoverable Map [M], Pixel-Paper Quest/Plant Notepad [J], Scoped Optics
+ * - Half-Life raw zero-lerp mouse look, zero-click menu-exit Pointer Lock re-acquire,
+ *   Browser Fullscreen [F11], strict crosshair-only [F] prompts, and full first-person arms on all weapons
+ */
+
+import * as THREE from 'three';
+import {
+  ActiveProjectile,
+  computeFirearmRecoil,
+  computeShotAcoustics,
+  spawnFirearmProjectiles,
+  stepBallistics,
+} from '../sim/ballistics';
+import {
+  BLOCK_IDS,
+  CatalogItem,
+  FirearmTrait,
+  MASTER_CATALOG,
+  MELEE_WEAPONS,
+  MeleeWeaponId,
+  ScopeType,
+  getBlockBreakTimeSec,
+  getBlockCatalogItem,
+  getBlockTrait,
+  getCatalogItemByCode,
+} from '../sim/catalog';
+import {
+  CharacterState,
+  Stance,
+  applyMedicalTreatment,
+  applyPlayerTrauma,
+  createInitialCharacter,
+  getAccuracyBloomFactor,
+  getOverallHealthPercent,
+  stepCharacterBiometrics,
+  stepCharacterPhysics,
+} from '../sim/character';
+import {
+  CRAFTING_RECIPES,
+  ResourcePouch,
+  WorkstationKind,
+  createStartingPouch,
+  deductRecipeCost,
+} from '../sim/crafting';
+import {
+  InfectedEntity,
+  ScentNode,
+  SoundStimulus,
+  applyInfectedBallisticHit,
+  applyMoonPhaseHpScaling,
+  maintainInfiniteInfected,
+  spawnSuburbInfected,
+  spawnUndergroundGhouls,
+  spawnWyomingInfected,
+  stepInfectedAI,
+} from '../sim/infected';
+import {
+  InventorySlotItem,
+  InventoryState,
+  addItemToGrid,
+  blockLeavesFootprint,
+  createStarterInventory,
+  getBlockInventoryStacks,
+  makeAmmoInventoryItem,
+  makeBlockInventoryItem,
+  makeEquipableInventoryItem,
+  makeMaterialInventoryItem,
+  makeMedicalInventoryItem,
+  makeMeleeInventoryItem,
+  makeQuestInventoryItem,
+  makeWeaponInventoryItem,
+  quickTransferSlot,
+  removeItemCodeFromGrid,
+  resizeInventoryCapacity,
+  transferBetweenSlotGrids,
+} from '../sim/inventory';
+import {
+  FrontierNpc,
+  FrontierQuest,
+  createInitialQuests,
+  spawnFrontierTownNpcs,
+  stepTownNpcsCombat,
+} from '../sim/npcs';
+import { WorldContainer, WorldPropPlacement } from '../sim/prefabs';
+import {
+  ARMOR_TIERS,
+  BACKPACK_TIERS,
+  EquipablesState,
+  HANDHELD_LIGHTS,
+  MoonPhaseInfo,
+  SkillId,
+  SkillsState,
+  addSkillXp,
+  createInitialEquipables,
+  createInitialSkills,
+  cycleOwnedLight,
+  getMoonPhase,
+  getPerceptionModifiers,
+  grantOwnedLight,
+} from '../sim/progression';
+import { VoxelPropagationSystem } from '../sim/propagation';
+import {
+  RaiderEntity,
+  applyRaiderHit,
+  notifyRaidersOfGunshot,
+  spawnRaidersAtCamps,
+  stepRaidersAI,
+} from '../sim/raiders';
+import {
+  SavedCharacterProfile,
+  SavedWorldSlot,
+  WorldVoxelDelta,
+  deleteCharacterProfile,
+  deleteWorldSlot,
+  loadCharacterProfiles,
+  loadWorldSlots,
+  saveCharacterProfile,
+  saveWorldSlot,
+} from '../sim/saves';
+import {
+  DetachedCompoundBody,
+  solveStructuralCollapse,
+  stepDetachedBodies,
+} from '../sim/structuralPhysics';
+import {
+  DEFAULT_GAME_SETTINGS,
+  DifficultyMode,
+  GameMode,
+  GameSettings,
+  HotbarWheelItem,
+  HudSnapshot,
+  MapPoiEntry,
+  MapWaypoint,
+  NpcDialogueState,
+  OpenLootTarget,
+  PlayMode,
+  WorldMapSnapshot,
+} from '../sim/uiTypes';
+import { HalfVoxelWorld, SUBCHUNK_SIZE, VOXEL_SIZE } from '../sim/voxelWorld';
+import {
+  ANIMAL_SPECS,
+  BIRD_SPECS,
+  SkyBirdEntity,
+  WildlifeEntity,
+  applyAnimalHit,
+  maintainInfiniteWildlife,
+  spawnWyomingWildlife,
+  spookWildlifeByNoise,
+  stepWildlifeAndBirds,
+} from '../sim/wildlife';
+import {
+  BIOME_LABELS,
+  BiomeId,
+  ClimateState,
+  GeneratedWyomingWorld,
+  WallDecalPlacement,
+  WeatherPreset,
+  applyWeatherPreset,
+  generateWyomingWorld,
+  getBiomeAt,
+  riverCenterVx,
+  stepClimate,
+} from '../sim/worldGen';
+import {
+  ContainerLootTier,
+  CorpseLootKind,
+  FIREARM_DISPLAY_LABELS,
+  FIREARM_HOTBAR_LABELS,
+  WorldLootItem,
+  createWorldLootItem,
+  generateContainerLootGrid,
+  generateCorpseLootGrid,
+  rollInfectedCorpseLoot,
+} from '../sim/worldLoot';
+import { DecodedWytexArchive, buildWyomingWytexBinary, decodeWytexBinary } from '../sim/wytex';
+import type { StartDeploymentConfig } from '../components/TitleScreen';
+import { HighlineAudio } from './audio';
+import { WorldDecalManager } from './decals';
+import { DoorSceneRenderer } from './doorRenderer';
+import { FurnitureRenderer } from './furnitureRenderer';
+import { InfectedSceneRenderer } from './infectedRenderer';
+import { WorldLootRenderer } from './lootRenderer';
+import { NpcSceneRenderer } from './npcRenderer';
+import { WorldPropsRenderer } from './propsRenderer';
+import { RaiderSceneRenderer } from './raiderRenderer';
+import { WyomingSkyAndClouds } from './skyAndClouds';
+import { HotbarSlotMode, ViewmodelRig } from './viewmodel';
+import { WytexGpuResources, buildSubchunkGeometry, createWytexGpuResources, renderWytexTileDataUrl } from './voxelMesher';
+import { WildlifeSceneRenderer } from './wildlifeRenderer';
+
+export type { GameSettings, HudSnapshot };
+export { DEFAULT_GAME_SETTINGS };
+
+export interface BuildOption {
+  blockId: number;
+  label: string;
+  role: string;
+  category: 'Structure' | 'Doors & Glass' | 'Workstations' | 'Tactical' | 'Nature';
+}
+
+export const BUILD_OPTIONS: readonly BuildOption[] = [
+  { blockId: BLOCK_IDS.PINE_LUMBER_WALL, label: '0.5m Pine Lumber', role: 'Light framing · flammable', category: 'Structure' },
+  { blockId: BLOCK_IDS.PINE_TIMBER_POST, label: 'Timber Support Post', role: 'Load-bearing column', category: 'Structure' },
+  { blockId: BLOCK_IDS.PINE_STAIRS, label: 'Stepped Pine Stairs', role: 'True 3D stepped timber stairs', category: 'Structure' },
+  { blockId: BLOCK_IDS.BARN_WOOD_WALL, label: 'Weathered Barn Siding', role: 'Red Wyoming barn planks', category: 'Structure' },
+  { blockId: BLOCK_IDS.TOWN_BRICK_WALL, label: 'Frontier Brick Masonry', role: 'Fireproof sturdy masonry', category: 'Structure' },
+  { blockId: BLOCK_IDS.BRICK_STAIRS, label: 'Brick Steps', role: 'Stepped town brick stairs', category: 'Structure' },
+  { blockId: BLOCK_IDS.COBBLESTONE_WALL, label: 'Mortared Cobblestone', role: 'Heavy stone frontier wall', category: 'Structure' },
+  { blockId: BLOCK_IDS.COBBLESTONE_STAIRS, label: 'Cobblestone Stairs', role: 'Stepped stone steps', category: 'Structure' },
+  { blockId: BLOCK_IDS.CINDERBLOCK_WALL, label: 'Cinderblock Masonry', role: 'Suburban & garage wall', category: 'Structure' },
+  { blockId: BLOCK_IDS.POURED_CONCRETE, label: 'Poured Concrete', role: 'Stops pistol & buckshot', category: 'Structure' },
+  { blockId: BLOCK_IDS.CONCRETE_STAIRS, label: 'Concrete Bunker Stairs', role: 'Stepped reinforced stairs', category: 'Structure' },
+  { blockId: BLOCK_IDS.VAULT_STEEL_WALL, label: 'Vault Steel Plate', role: 'Heavy bunker alloy bulkhead', category: 'Structure' },
+  { blockId: BLOCK_IDS.SLATE_ROOF_TILE, label: 'Slate Roof Shingles', role: 'Dark fireproof steep roof', category: 'Structure' },
+  { blockId: BLOCK_IDS.WIND_RIVER_GRANITE, label: 'Laramide Granite', role: 'Heavy stone · high ricochet', category: 'Structure' },
+  { blockId: BLOCK_IDS.CORRUGATED_TIN_SHEET, label: 'Corrugated Steel', role: 'Metal shed & fence plating', category: 'Structure' },
+  { blockId: BLOCK_IDS.PINE_DOOR_PANEL, label: 'Hinged Pine Door', role: '[F] Open/Close · slows zombies', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.IRON_DOOR_CLOSED, label: 'Iron Bunker Door', role: '[F] Open/Close · stops ALL zombies', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, label: 'Vault Blast Door', role: '[F] Heavy subterranean bulkhead', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.WOOD_TRAPDOOR_CLOSED, label: 'Pine Hatch Trapdoor', role: '[F] Tower floor hatch', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, label: 'Steel Bunker Hatch', role: '[F] Shed/surface vault hatch', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.WOOD_LADDER, label: 'Pine Climbing Ladder', role: 'Vertical tower climbable rungs', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.METAL_LADDER, label: 'Steel Vault Ladder', role: 'Vertical bunker climbable rungs', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.GLASS_CLEAR, label: 'Clear Window Glass', role: 'Translucent · shatters on shot', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.GLASS_AMBER, label: 'Amber Stained Glass', role: 'Warm prairie translucent tint', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.GLASS_SAGE, label: 'Sage Stained Glass', role: 'Soft forest translucent tint', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.GLASS_COBALT, label: 'Cobalt Chapel Glass', role: 'Deep cobalt stained glass', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.PINE_WINDOW_FRAME, label: 'Wood-Muntin Window', role: 'Framed cabin window glass', category: 'Doors & Glass' },
+  { blockId: BLOCK_IDS.CARPENTRY_BENCH, label: 'Carpentry Workbench', role: '[F] Craft doors, ladders & hemp', category: 'Workstations' },
+  { blockId: BLOCK_IDS.SMITHING_FORGE, label: 'Smithing Forge', role: '[F] Forge barbed wire & hazmat', category: 'Workstations' },
+  { blockId: BLOCK_IDS.RELOADING_BENCH, label: 'Ammo Reloading Bench', role: '[F] Hand-load rifle & 12ga ammo', category: 'Workstations' },
+  { blockId: BLOCK_IDS.COOKING_HERBAL_BENCH, label: 'Cooking & Herbal Bench', role: '[F] Cook venison, CBD & salves', category: 'Workstations' },
+  { blockId: BLOCK_IDS.SANDBAG_BARRICADE, label: 'Sandbag Barricade', role: 'Waist-high firing cover', category: 'Tactical' },
+  { blockId: BLOCK_IDS.BARBED_WIRE_TRAP, label: 'Barbed Wire Defense', role: 'Shreds & slows zombies & raiders', category: 'Tactical' },
+  { blockId: BLOCK_IDS.SPIKE_TRAP, label: 'Timber Spike Trap', role: 'Impales & bleeds pursuing threats', category: 'Tactical' },
+  { blockId: BLOCK_IDS.EXPLOSIVE_FUEL_BARREL, label: 'Red Fuel Barrel', role: 'Explodes when shot · ignites crops', category: 'Tactical' },
+  { blockId: BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, label: 'Bunker Tube Light', role: 'Emits cold subterranean glow', category: 'Tactical' },
+  { blockId: BLOCK_IDS.LEAD_SHIELDING_BLOCK, label: 'Lead Rad Shielding', role: 'Attenuates uranium gamma flux', category: 'Tactical' },
+  { blockId: BLOCK_IDS.CAMPFIRE_HEARTH, label: 'Campfire Hearth', role: 'Radiant heat & dries wetness', category: 'Tactical' },
+  { blockId: BLOCK_IDS.BERRY_BUSH_RIPE, label: 'Chokecherry Bush', role: '[F] Pluck berries · stealth cover', category: 'Nature' },
+  { blockId: BLOCK_IDS.HUCKLEBERRY_BUSH_RIPE, label: 'Huckleberry Shrub', role: '[F] Harvest wild huckleberries', category: 'Nature' },
+  { blockId: BLOCK_IDS.CANNABIS_CROP, label: 'Wild Hemp Plant', role: '[F] Harvest hemp · flammable crop', category: 'Nature' },
+  { blockId: BLOCK_IDS.LODGEPOLE_NEEDLES, label: 'Fancy Pine Foliage', role: 'See-through walk-in stealth cover', category: 'Nature' },
+  { blockId: BLOCK_IDS.SNOWMELT_WATER, label: 'Flowing Creek Water', role: 'Flows downhill & spreads laterally', category: 'Nature' },
+];
+
+export type BuildShapeMode = 'single' | 'wall2x2' | 'floor3x1' | 'post3';
+
+export const BUILD_SHAPE_LABELS: Record<BuildShapeMode, string> = {
+  single: 'Single 0.5m',
+  wall2x2: '2×2 Wall Panel',
+  floor3x1: '3×1 Floor Deck',
+  post3: '3-High Post',
+};
+
+export interface WeaponRuntimeState {
+  code: string;
+  name: string;
+  caliber: string;
+  ammoInMag: number;
+  magCapacity: number;
+  chambered: boolean;
+  reserveAmmo: number;
+  jammed: boolean;
+  fouling: number;
+  fireCooldown: number;
+  reloadTimer: number;
+  suppressed: boolean;
+  subsonic: boolean;
+}
+
+interface ParticleSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  gravity: number;
+  colorHex: number;
+}
+
+interface FallingLeafSlot {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  phase: number;
+  spinX: number;
+  spinY: number;
+  spinZ: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  colorHex: number;
+}
+
+interface SubchunkMeshBundle {
+  solid?: THREE.Mesh;
+  cutout?: THREE.Mesh;
+  glass?: THREE.Mesh;
+  water?: THREE.Mesh;
+  centerX: number;
+  centerZ: number;
+}
+
+const MAX_PARTICLES = 280;
+const MAX_FALLING_LEAVES = 96;
+const SETTINGS_STORAGE_KEY = 'highline_settings_v2';
+
+const _v1 = new THREE.Vector3();
+const _m4 = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _euler = new THREE.Euler();
+const _s = new THREE.Vector3();
+const _c = new THREE.Color();
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+function getWeaponAmmoKey(weaponCode: string): NonNullable<InventorySlotItem['ammoKey']> {
+  if (weaponCode === 'wpn_hunting_bow') return 'arrows';
+  if (weaponCode === 'wpn_12ga_pump' || weaponCode === 'wpn_dbl_12ga' || weaponCode === 'wpn_trench_1897') {
+    return 'shotgun12ga';
+  }
+  if (weaponCode === 'wpn_9mm_pistol' || weaponCode === 'wpn_mp5_smg' || weaponCode === 'wpn_357_revolver') {
+    return 'pistol9mm';
+  }
+  if (weaponCode === 'wpn_22lr_trail') return 'rimfire22';
+  if (weaponCode === 'wpn_300blk_suppressed' || weaponCode === 'wpn_ar15_556') return 'carbine300blk';
+  return 'rifle3006';
+}
+
+function getWeaponViewmodelMode(weaponCode: string): HotbarSlotMode {
+  const map: Record<string, HotbarSlotMode> = {
+    wpn_ranch_3006_bolt: 'rifle_3006',
+    wpn_300blk_suppressed: 'carbine_300blk',
+    wpn_12ga_pump: 'shotgun_12ga',
+    wpn_3030_lever: 'lever_3030',
+    wpn_357_revolver: 'revolver_357',
+    wpn_ar15_556: 'carbine_556',
+    wpn_9mm_pistol: 'pistol_9mm',
+    wpn_mp5_smg: 'mp5_smg',
+    wpn_dbl_12ga: 'dbl_12ga',
+    wpn_22lr_trail: 'trail_22lr',
+    wpn_trench_1897: 'trench_1897',
+    wpn_akm_762: 'akm_762',
+    wpn_hunting_bow: 'hunting_bow',
+  };
+  return map[weaponCode] ?? 'rifle_3006';
+}
+
+function mapContainerToLootTier(c: WorldContainer): ContainerLootTier {
+  if (c.kind === 'luggage') return 'crash_luggage';
+  if (c.kind === 'ambulance_med') return 'ambulance_med';
+  if (c.kind === 'grocery_shelf') return 'grocery_shelf';
+  if (c.kind === 'gun_case') return 'gun_shop';
+  if (c.kind === 'dresser') return 'house_dresser';
+  if (c.kind === 'footlocker') return 'raider_cache';
+  if (c.kind === 'vault_locker') return 'vault_locker';
+  if (c.kind === 'rad_barrel') return 'shed_toolbox';
+  if (c.lootTier === 'gunshop') return 'gun_shop';
+  if (c.lootTier === 'vault') return 'vault_locker';
+  if (c.lootTier === 'medical') return 'ambulance_med';
+  if (c.lootTier === 'grocery') return 'grocery_shelf';
+  if (c.lootTier === 'military') return 'raider_cache';
+  return 'silo_crate';
+}
+
+export class HighlineGameEngine {
+  private readonly container: HTMLElement;
+  private readonly onHudUpdate: (snap: HudSnapshot) => void;
+  private readonly onModalAction?: (
+    action: 'toggle_map' | 'toggle_notepad' | 'toggle_drawer' | 'toggle_blocks' | 'close_modals',
+  ) => void;
+  private readonly isSoftwareGl: boolean;
+
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly fog: THREE.FogExp2;
+  private readonly skyAndClouds: WyomingSkyAndClouds;
+  private readonly decalManager: WorldDecalManager;
+  private readonly playerLight: THREE.PointLight;
+
+  private readonly wytexArchive: DecodedWytexArchive;
+  private readonly wytexGpu: WytexGpuResources;
+  private readonly tilePreviews: string[] = [];
+  private readonly audio = new HighlineAudio();
+  private readonly viewmodel = new ViewmodelRig();
+  private readonly infectedRenderer: InfectedSceneRenderer;
+  private readonly wildlifeRenderer: WildlifeSceneRenderer;
+  private readonly lootRenderer: WorldLootRenderer;
+  private readonly furnitureRenderer: FurnitureRenderer;
+  private readonly propsRenderer: WorldPropsRenderer;
+  private readonly raiderRenderer: RaiderSceneRenderer;
+  private readonly npcRenderer: NpcSceneRenderer;
+  private readonly doorRenderer: DoorSceneRenderer;
+
+  private readonly terrainGroup = new THREE.Group();
+  private readonly debrisGroup = new THREE.Group();
+  private readonly subchunkMeshes = new Map<string, SubchunkMeshBundle>();
+  private readonly debrisMeshes = new Map<number, THREE.Group>();
+  private readonly buildWireframe: THREE.LineSegments;
+  private readonly buildGhostGroup = new THREE.Group();
+  private readonly buildGhostMeshes: THREE.Mesh[] = [];
+  private readonly buildGhostMatValid: THREE.MeshBasicMaterial;
+  private readonly buildGhostMatBlocked: THREE.MeshBasicMaterial;
+  private readonly campfireLights: THREE.PointLight[] = [];
+  private readonly sludgeLights: THREE.PointLight[] = [];
+  private readonly streetLampLights: THREE.PointLight[] = [];
+
+  private readonly particles: ParticleSlot[] = [];
+  private readonly particleMesh: THREE.InstancedMesh;
+  private particleCursor = 0;
+
+  private readonly fallingLeaves: FallingLeafSlot[] = [];
+  private readonly fallingLeafMesh: THREE.InstancedMesh;
+  private leafCursor = 0;
+  private leafSpawnAccum = 0;
+  private streamAccum = 0;
+  private zombieRaspAccum = 5.5;
+  private eltBeepAccum = 1.8;
+  private fireAudioAccum = 1.2;
+  private distantScreamAccum = 18;
+  private distantWolfAccum = 11;
+
+  private readonly precipPoints: THREE.Points;
+  private readonly precipPositions: Float32Array;
+
+  // Core simulation state
+  private settings: GameSettings = { ...DEFAULT_GAME_SETTINGS };
+  private mode: GameMode = 'title';
+  private playMode: PlayMode = 'survival';
+  private difficulty: DifficultyMode = 'frontier';
+  private externalModalOpen = false;
+  private inspectedNote: WallDecalPlacement | null = null;
+
+  private genWorld!: GeneratedWyomingWorld;
+  private world!: HalfVoxelWorld;
+  private climate!: ClimateState;
+  private player!: CharacterState;
+  private skills: SkillsState = createInitialSkills();
+  private equipables: EquipablesState = createInitialEquipables();
+  private inventory: InventoryState = createStarterInventory(12);
+  private pouch: ResourcePouch = createStartingPouch();
+
+  private infected: InfectedEntity[] = [];
+  private raiders: RaiderEntity[] = [];
+  private npcs: FrontierNpc[] = [];
+  private quests: FrontierQuest[] = createInitialQuests();
+  private wildlife: WildlifeEntity[] = [];
+  private birds: SkyBirdEntity[] = [];
+  private worldLoot: WorldLootItem[] = [];
+  private containers: WorldContainer[] = [];
+  private props: WorldPropPlacement[] = [];
+  private readonly propagation = new VoxelPropagationSystem();
+  private readonly projectiles: ActiveProjectile[] = [];
+  private readonly detachedBodies: DetachedCompoundBody[] = [];
+  private readonly soundStimuli: SoundStimulus[] = [];
+  private readonly scentNodes: ScentNode[] = [];
+
+  // Map, Saves, Quests, Loot Modal State
+  private discoveredCells = new Set<string>();
+  private discoveredPoiIds = new Set<string>();
+  private waypoint: MapWaypoint | null = null;
+  private voxelDeltas: WorldVoxelDelta[] = [];
+  private characterProfileId = `char_${Date.now().toString(36)}`;
+  private characterName = 'Crash Survivor';
+  private worldSlotId = `world_${Date.now().toString(36)}`;
+  private worldName = 'Wind River Valley';
+  private startingBiome: BiomeId = 'sage_plains';
+
+  private openLootTarget: OpenLootTarget | null = null;
+  private openLootRef: { grid: Array<InventorySlotItem | null>; container?: WorldContainer } | null = null;
+  private activeNpcDialogue: NpcDialogueState | null = null;
+
+  // Hotbar, Weapons, Tools, Mining & Combat
+  private hotbarWheel: HotbarWheelItem[] = [];
+  private activeHotbarIndex = 0;
+  private selectedBuildBlockId: number = BLOCK_IDS.PINE_LUMBER_WALL;
+  private buildShape: BuildShapeMode = 'single';
+  private ownedWeaponCodes: string[] = [];
+  private ammoReserves: Record<string, number> = {
+    rifle3006: 0,
+    carbine300blk: 0,
+    shotgun12ga: 0,
+    pistol9mm: 0,
+    rimfire22: 0,
+    arrows: 0,
+  };
+  private weaponsByCode: Record<string, WeaponRuntimeState> = {};
+
+  private kills = 0;
+  private collidesWithLootPrompt: string | null = null;
+  private bannerMsg: string | null = null;
+  private bannerTimer = 0;
+  private readonly feedLog: string[] = [];
+  private hitstopTimer = 0;
+  private trauma = 0;
+  private damageFlashTimer = 0;
+  private hitMarkerTimer = 0;
+  private meleeCooldown = 0;
+  private meleeChargeTime = 0;
+  private isChargingMelee = false;
+  private bowDrawTime = 0;
+  private isDrawingBow = false;
+  private miningTargetKey: string | null = null;
+  private miningElapsed = 0;
+  private miningTotalSec = 0;
+  private miningBlockName: string | null = null;
+  private sawingAudioAccum = 0;
+  private miningAudioAccum = 0;
+
+  private raiderDetection = 0;
+  private raiderAlerted = false;
+  private nearBench: WorkstationKind | null = null;
+  private geigerAccum = 0;
+  private scentAccum = 0;
+  private hudAccum = 0;
+  private fpsAvg = 60;
+  private simTime = 0;
+  private psilocybinPermanentBonus = 0;
+  private lastRemeshWeather = { wet: 0, snow: 0 };
+
+  // Input & Half-Life raw look state
+  private readonly keys = new Set<string>();
+  private jumpJustPressed = false;
+  private mouseLeftDown = false;
+  private mouseRightDown = false;
+  private pointerLocked = false;
+  private pointerLockGraceUntil = 0;
+  private draggingLook = false;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+  private crouchToggled = false;
+  private proneToggled = false;
+  private currentFov = 76;
+  private lastWallDist = 5;
+
+  private frameId = 0;
+  private disposed = false;
+  private lastFrameMs = 0;
+  private resizeObserver: ResizeObserver | null = null;
+
+  constructor(
+    container: HTMLElement,
+    onHudUpdate: (snap: HudSnapshot) => void,
+    onModalAction?: (
+      action: 'toggle_map' | 'toggle_notepad' | 'toggle_drawer' | 'toggle_blocks' | 'close_modals',
+    ) => void,
+    autostart = false,
+  ) {
+    this.container = container;
+    this.onHudUpdate = onHudUpdate;
+    this.onModalAction = onModalAction;
+    this.isSoftwareGl = detectSoftwareWebGL();
+    this.loadSavedSettings();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.domElement.tabIndex = 0;
+    this.renderer.domElement.style.outline = 'none';
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    const skyColor = new THREE.Color(0x3b312c);
+    this.scene.background = skyColor;
+    this.fog = new THREE.FogExp2(0x3b312c, 0.0085);
+    this.scene.fog = this.fog;
+
+    this.camera = new THREE.PerspectiveCamera(
+      this.settings.fov,
+      (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
+      0.06,
+      360,
+    );
+    const viewmodelFill = new THREE.PointLight(0xe4be8d, 0.78, 2.3, 1.6);
+    viewmodelFill.position.set(0.24, 0.16, -0.08);
+    this.camera.add(viewmodelFill);
+
+    this.playerLight = new THREE.PointLight(0xfff5dc, 0, 18, 1.6);
+    this.playerLight.position.set(0.18, -0.1, -0.25);
+    this.camera.add(this.playerLight);
+
+    this.camera.add(this.viewmodel.root);
+    this.scene.add(this.camera);
+
+    this.hemiLight = new THREE.HemisphereLight(0x3b4d63, 0x1b1511, 0.44);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight(0xf09c52, 2.08);
+    this.sunLight.position.set(110, 42, -48);
+    this.sunLight.castShadow = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.camera.near = 8;
+    this.sunLight.shadow.camera.far = 230;
+    this.sunLight.shadow.camera.left = -64;
+    this.sunLight.shadow.camera.right = 64;
+    this.sunLight.shadow.camera.top = 64;
+    this.sunLight.shadow.camera.bottom = -64;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.04;
+    this.scene.add(this.sunLight);
+    this.scene.add(this.sunLight.target);
+
+    this.skyAndClouds = new WyomingSkyAndClouds(this.scene);
+
+    // 104-tile .wytex RGBA texture atlas + icon previews
+    const bin = buildWyomingWytexBinary();
+    this.wytexArchive = decodeWytexBinary(bin);
+    this.wytexGpu = createWytexGpuResources(this.renderer.capabilities.getMaxAnisotropy());
+    for (let t = 0; t < this.wytexArchive.header.tileCount; t++) {
+      this.tilePreviews.push(renderWytexTileDataUrl(this.wytexArchive, t, 40));
+    }
+
+    this.scene.add(this.terrainGroup);
+    this.scene.add(this.debrisGroup);
+
+    this.infectedRenderer = new InfectedSceneRenderer(this.scene);
+    this.wildlifeRenderer = new WildlifeSceneRenderer(this.scene);
+    this.lootRenderer = new WorldLootRenderer(this.scene);
+    this.furnitureRenderer = new FurnitureRenderer();
+    this.scene.add(this.furnitureRenderer.group);
+    this.propsRenderer = new WorldPropsRenderer();
+    this.scene.add(this.propsRenderer.group);
+    this.raiderRenderer = new RaiderSceneRenderer(this.scene);
+    this.npcRenderer = new NpcSceneRenderer(this.scene);
+    this.doorRenderer = new DoorSceneRenderer(this.scene);
+    this.decalManager = new WorldDecalManager(this.scene);
+
+    // Builder wireframe & ghost silhouette
+    const wireGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(VOXEL_SIZE + 0.01, VOXEL_SIZE + 0.01, VOXEL_SIZE + 0.01));
+    this.buildWireframe = new THREE.LineSegments(
+      wireGeo,
+      new THREE.LineBasicMaterial({ color: 0xe3b974, transparent: true, opacity: 0.72 }),
+    );
+    this.buildWireframe.visible = false;
+    this.scene.add(this.buildWireframe);
+
+    const ghostGeo = new THREE.BoxGeometry(VOXEL_SIZE - 0.02, VOXEL_SIZE - 0.02, VOXEL_SIZE - 0.02);
+    this.buildGhostMatValid = new THREE.MeshBasicMaterial({ color: 0x7bc96f, transparent: true, opacity: 0.28, depthWrite: false });
+    this.buildGhostMatBlocked = new THREE.MeshBasicMaterial({ color: 0xd95b52, transparent: true, opacity: 0.34, depthWrite: false });
+    for (let i = 0; i < 6; i++) {
+      const m = new THREE.Mesh(ghostGeo, this.buildGhostMatValid);
+      m.visible = false;
+      this.buildGhostMeshes.push(m);
+      this.buildGhostGroup.add(m);
+    }
+    this.buildGhostGroup.visible = false;
+    this.scene.add(this.buildGhostGroup);
+
+    // Instanced particle pool
+    const pGeo = new THREE.BoxGeometry(1, 1, 1);
+    const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, MAX_PARTICLES);
+    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.particleMesh.frustumCulled = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({ active: false, x: 0, y: -999, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 0.05, gravity: 9.8, colorHex: 0xffffff });
+      _m4.makeTranslation(0, -999, 0);
+      this.particleMesh.setMatrixAt(i, _m4);
+      this.particleMesh.setColorAt(i, _c.setHex(0xffffff));
+    }
+    this.scene.add(this.particleMesh);
+
+    // Falling conifer needles & leaves
+    const leafGeo = new THREE.BoxGeometry(0.11, 0.018, 0.07);
+    const leafMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.fallingLeafMesh = new THREE.InstancedMesh(leafGeo, leafMat, MAX_FALLING_LEAVES);
+    this.fallingLeafMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fallingLeafMesh.frustumCulled = false;
+    for (let i = 0; i < MAX_FALLING_LEAVES; i++) {
+      this.fallingLeaves.push({
+        active: false, x: 0, y: -999, z: 0, vy: -0.6, phase: 0,
+        spinX: 0, spinY: 0, spinZ: 0, rx: 0, ry: 0, rz: 0,
+        life: 0, maxLife: 6, size: 1, colorHex: 0x5c7548,
+      });
+      _m4.makeTranslation(0, -999, 0);
+      this.fallingLeafMesh.setMatrixAt(i, _m4);
+      this.fallingLeafMesh.setColorAt(i, _c.setHex(0x5c7548));
+    }
+    this.scene.add(this.fallingLeafMesh);
+
+    // Rain / snow particles
+    const precipCount = this.isSoftwareGl ? 320 : 880;
+    this.precipPositions = new Float32Array(precipCount * 3);
+    for (let i = 0; i < precipCount; i++) {
+      this.precipPositions[i * 3] = (Math.random() - 0.5) * 44;
+      this.precipPositions[i * 3 + 1] = Math.random() * 18;
+      this.precipPositions[i * 3 + 2] = (Math.random() - 0.5) * 44;
+    }
+    const precipGeo = new THREE.BufferGeometry();
+    precipGeo.setAttribute('position', new THREE.BufferAttribute(this.precipPositions, 3));
+    const precipMat = new THREE.PointsMaterial({ color: 0xdbe3ea, size: 0.11, transparent: true, opacity: 0.55 });
+    this.precipPoints = new THREE.Points(precipGeo, precipMat);
+    this.precipPoints.frustumCulled = false;
+    this.scene.add(this.precipPoints);
+
+    // Boot initial world for scenic high-altitude title orbit
+    this.setupWorldSession({
+      seed: 430720,
+      weatherPreset: 'clear',
+      startingBiome: 'sage_plains',
+      playMode: 'survival',
+      characterName: 'Crash Survivor',
+      worldName: 'Wind River Valley',
+    });
+
+    this.bindEvents();
+    this.audio.setMasterVolume(this.settings.masterVolume);
+
+    if (autostart) {
+      this.mode = 'playing';
+      this.audio.stopTitleMusic();
+    }
+
+    this.emitHud();
+    this.lastFrameMs = performance.now();
+    this.loop(this.lastFrameMs);
+  }
+
+  private loadSavedSettings(): void {
+    try {
+      const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (raw) {
+        this.settings = { ...DEFAULT_GAME_SETTINGS, ...JSON.parse(raw) };
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  private persistSettings(): void {
+    try {
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(this.settings));
+    } catch {
+      // ignore
+    }
+  }
+
+  getSettings(): GameSettings {
+    return { ...this.settings, fullscreen: Boolean(document.fullscreenElement) };
+  }
+
+  updateSettings(patch: Partial<GameSettings>): void {
+    this.settings = { ...this.settings, ...patch };
+    this.audio.setMasterVolume(this.settings.masterVolume);
+    const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    this.renderer.shadowMap.enabled = useShadows;
+    this.sunLight.castShadow = useShadows;
+    this.persistSettings();
+    this.emitHud();
+  }
+
+  toggleFullscreen(): void {
+    try {
+      if (!document.fullscreenElement) {
+        const p = document.documentElement.requestFullscreen?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } else {
+        const p = document.exitFullscreen?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      }
+    } catch {
+      // ignore fullscreen restrictions
+    }
+  }
+
+  getWytexArchive(): DecodedWytexArchive {
+    return this.wytexArchive;
+  }
+
+  getTilePreviews(): string[] {
+    return this.tilePreviews;
+  }
+
+  getSavedCharacters(): SavedCharacterProfile[] {
+    return loadCharacterProfiles();
+  }
+
+  getSavedWorlds(): SavedWorldSlot[] {
+    return loadWorldSlots();
+  }
+
+  deleteSavedCharacter(id: string): SavedCharacterProfile[] {
+    return deleteCharacterProfile(id);
+  }
+
+  deleteSavedWorld(id: string): SavedWorldSlot[] {
+    return deleteWorldSlot(id);
+  }
+
+  saveCurrentCharacter(): string {
+    const profile: SavedCharacterProfile = {
+      id: this.characterProfileId,
+      name: this.characterName || 'Frontier Survivor',
+      savedAtIso: new Date().toISOString(),
+      bio: JSON.parse(JSON.stringify(this.player.bio)),
+      skills: JSON.parse(JSON.stringify(this.skills)),
+      equipables: JSON.parse(JSON.stringify(this.equipables)),
+      inventory: JSON.parse(JSON.stringify(this.inventory)),
+      pouch: { ...this.pouch },
+      ownedWeaponCodes: [...this.ownedWeaponCodes],
+      ammoReserves: { ...this.ammoReserves },
+      psilocybinPermanentBonus: this.psilocybinPermanentBonus,
+    };
+    saveCharacterProfile(profile);
+    this.pushBanner(`Character "${profile.name}" saved.`);
+    this.emitHud();
+    return profile.id;
+  }
+
+  saveCurrentWorld(): string {
+    const slot: SavedWorldSlot = {
+      id: this.worldSlotId,
+      name: this.worldName || `Valley ${this.genWorld.seed}`,
+      savedAtIso: new Date().toISOString(),
+      seed: this.genWorld.seed,
+      startingBiome: this.startingBiome,
+      weatherPreset: this.climate.preset,
+      dayCount: this.climate.dayCount,
+      timeOfDay: this.climate.timeOfDayHours,
+      playerX: this.player.x,
+      playerY: this.player.y,
+      playerZ: this.player.z,
+      playerYaw: this.player.yaw,
+      discoveredChunks: Array.from(this.discoveredCells),
+      discoveredPoiIds: Array.from(this.discoveredPoiIds),
+      completedQuestIds: this.quests.filter((q) => q.status === 'completed').map((q) => q.id),
+      activeQuestIds: this.quests.filter((q) => q.status === 'active').map((q) => q.id),
+      voxelDeltas: this.voxelDeltas.slice(-3500),
+    };
+    saveWorldSlot(slot);
+    this.pushBanner(`World "${slot.name}" saved (${slot.voxelDeltas.length} edits).`);
+    this.emitHud();
+    return slot.id;
+  }
+
+  private setupWorldSession(opts: {
+    seed: number;
+    weatherPreset: WeatherPreset;
+    startingBiome: BiomeId;
+    playMode: PlayMode;
+    difficulty?: DifficultyMode;
+    characterName: string;
+    worldName: string;
+    savedChar?: SavedCharacterProfile | null;
+    savedWorld?: SavedWorldSlot | null;
+  }): void {
+    this.clearMeshes();
+
+    this.playMode = opts.playMode;
+    this.difficulty = opts.difficulty ?? 'frontier';
+    this.startingBiome = opts.startingBiome;
+    this.characterName = opts.characterName || 'Crash Survivor';
+    this.worldName = opts.worldName || 'Wind River Valley';
+    this.characterProfileId = opts.savedChar?.id ?? `char_${Date.now().toString(36)}`;
+    this.worldSlotId = opts.savedWorld?.id ?? `world_${Date.now().toString(36)}`;
+
+    this.genWorld = generateWyomingWorld(opts.seed, opts.weatherPreset, opts.startingBiome);
+    this.world = this.genWorld.world;
+    this.climate = this.genWorld.climate;
+    if (opts.savedWorld) {
+      this.climate.dayCount = opts.savedWorld.dayCount;
+      this.climate.timeOfDayHours = opts.savedWorld.timeOfDay;
+      applyWeatherPreset(this.climate, opts.savedWorld.weatherPreset, true);
+    }
+
+    // Reapply saved world voxel edits cleanly
+    this.voxelDeltas = opts.savedWorld ? [...opts.savedWorld.voxelDeltas] : [];
+    for (const d of this.voxelDeltas) {
+      this.world.ensureColumn(Math.floor(d.vx / 16), Math.floor(d.vz / 16));
+      this.world.setBlock(d.vx, d.vy, d.vz, d.blockId, false);
+    }
+
+    this.discoveredCells = new Set(opts.savedWorld?.discoveredChunks ?? []);
+    this.discoveredPoiIds = new Set(opts.savedWorld?.discoveredPoiIds ?? ['poi_0']);
+
+    this.quests = createInitialQuests();
+    if (opts.savedWorld) {
+      for (const q of this.quests) {
+        if (opts.savedWorld.completedQuestIds.includes(q.id)) {
+          q.status = 'completed';
+          q.currentCount = q.targetCount;
+        } else if (opts.savedWorld.activeQuestIds.includes(q.id)) {
+          q.status = 'active';
+        }
+      }
+    }
+
+    const sx = opts.savedWorld?.playerX ?? this.genWorld.spawn.x;
+    const sy = opts.savedWorld?.playerY ?? this.genWorld.spawn.y;
+    const sz = opts.savedWorld?.playerZ ?? this.genWorld.spawn.z;
+    const syaw = opts.savedWorld?.playerYaw ?? this.genWorld.spawn.yaw;
+
+    this.player = createInitialCharacter(sx, sy, sz, syaw);
+
+    if (opts.savedChar) {
+      this.player.bio = JSON.parse(JSON.stringify(opts.savedChar.bio));
+      this.player.bio.alive = true;
+      this.skills = JSON.parse(JSON.stringify(opts.savedChar.skills));
+      this.equipables = JSON.parse(JSON.stringify(opts.savedChar.equipables));
+      this.inventory = JSON.parse(JSON.stringify(opts.savedChar.inventory));
+      this.pouch = { ...opts.savedChar.pouch };
+      this.ownedWeaponCodes = [...opts.savedChar.ownedWeaponCodes];
+      this.ammoReserves = { ...opts.savedChar.ammoReserves };
+      this.psilocybinPermanentBonus = opts.savedChar.psilocybinPermanentBonus ?? 0;
+    } else if (this.playMode === 'creative') {
+      this.skills = createInitialSkills();
+      this.equipables = {
+        watchEquipped: true,
+        backpackTier: 'alpine_pack',
+        armorTier: 'plate_carrier',
+        activeLight: 'flashlight',
+        ownedLights: ['flashlight', 'hand_torch', 'glowstick_green', 'glowstick_amber'],
+        lightOn: false,
+      };
+      this.inventory = createStarterInventory(32);
+      this.pouch = {
+        wood: 99, lumber: 99, stone: 99, iron: 99, coal: 99, lead: 99, brass: 99,
+        glassPanes: 99, berries: 20, rawVenison: 12, rawPoultry: 12, cookedMeat: 12,
+        yarrowHerbs: 20, hemp: 20, mushrooms: 8, hide: 20, feathers: 30, cloth: 40,
+      };
+      this.ownedWeaponCodes = [
+        'wpn_ranch_3006_bolt', 'wpn_300blk_suppressed', 'wpn_12ga_pump',
+        'wpn_3030_lever', 'wpn_357_revolver', 'wpn_ar15_556',
+        'wpn_9mm_pistol', 'wpn_mp5_smg', 'wpn_akm_762', 'wpn_hunting_bow',
+      ];
+      for (const code of this.ownedWeaponCodes) {
+        addItemToGrid(this.inventory.slots, makeWeaponInventoryItem(code, FIREARM_DISPLAY_LABELS[code] ?? code));
+      }
+      this.ammoReserves = {
+        rifle3006: 120, carbine300blk: 160, shotgun12ga: 80, pistol9mm: 180, rimfire22: 120, arrows: 60,
+      };
+      addItemToGrid(this.inventory.slots, makeBlockInventoryItem(BLOCK_IDS.PINE_LUMBER_WALL, 64));
+      addItemToGrid(this.inventory.slots, makeBlockInventoryItem(BLOCK_IDS.PINE_STAIRS, 32));
+      addItemToGrid(this.inventory.slots, makeBlockInventoryItem(BLOCK_IDS.WOOD_LADDER, 32));
+    } else {
+      // Plane crash survival start: ONLY Crowbar + 1 emergency bandage, Empty Hands first on hotbar!
+      this.skills = createInitialSkills();
+      this.equipables = createInitialEquipables();
+      this.inventory = createStarterInventory(12);
+      this.pouch = createStartingPouch();
+      this.ownedWeaponCodes = [];
+      this.ammoReserves = { rifle3006: 0, carbine300blk: 0, shotgun12ga: 0, pistol9mm: 0, rimfire22: 0, arrows: 0 };
+      this.psilocybinPermanentBonus = 0;
+    }
+
+    // Initialize runtime magazines for all 13 catalog weapons
+    this.weaponsByCode = {};
+    for (const item of MASTER_CATALOG) {
+      if (item.category === 'weapons_ammo' && item.firearm) {
+        const ammoKey = getWeaponAmmoKey(item.code);
+        this.weaponsByCode[item.code] = {
+          code: item.code,
+          name: FIREARM_DISPLAY_LABELS[item.code] ?? item.name,
+          caliber: item.firearm.caliber,
+          ammoInMag: this.playMode === 'creative' ? item.firearm.magCapacity : Math.min(2, item.firearm.magCapacity),
+          magCapacity: item.firearm.magCapacity,
+          chambered: true,
+          reserveAmmo: this.ammoReserves[ammoKey] ?? 0,
+          jammed: false,
+          fouling: 0,
+          fireCooldown: 0,
+          reloadTimer: 0,
+          suppressed: item.firearm.suppressed,
+          subsonic: item.firearm.subsonic,
+        };
+      }
+    }
+
+    const moon = getMoonPhase(this.climate.dayCount);
+    const diffHpMult = this.difficulty === 'scavenger' ? 0.8 : this.difficulty === 'hardcore' ? 1.25 : 1.0;
+    this.infected = [
+      ...spawnWyomingInfected(this.world, sx, sz, this.genWorld.seed, moon.zombieHpMult * diffHpMult),
+      ...spawnUndergroundGhouls(this.genWorld.ghoulCaves, moon.zombieHpMult * diffHpMult),
+      ...spawnSuburbInfected(
+        this.world,
+        this.genWorld.suburbZones.map((z) => ({ x: z.x, z: z.z, radius: 18 })),
+        moon.zombieHpMult * diffHpMult,
+      ),
+    ];
+    applyMoonPhaseHpScaling(this.infected, moon.zombieHpMult * diffHpMult);
+
+    // Enforce >= 65m hostile-free safe perimeter around plane crash at session start
+    const safeRaiderCamps = this.genWorld.raiderCamps
+      .filter((c) => Math.hypot(c.x - sx, c.z - sz) >= 65)
+      .map((c) => ({ x: c.x, z: c.z, count: 2 }));
+    this.raiders = spawnRaidersAtCamps(this.world, safeRaiderCamps, diffHpMult);
+
+    const townPoi = this.genWorld.pois.find((p) => p.kind === 'town');
+    this.npcs = townPoi ? spawnFrontierTownNpcs(this.world, townPoi.x, townPoi.z) : [];
+
+    const eco = spawnWyomingWildlife(this.world, this.genWorld.seed, sx, sz);
+    this.wildlife = eco.animals;
+    this.birds = eco.birds;
+    this.worldLoot = [...this.genWorld.worldLoot];
+    this.containers = [...this.genWorld.containers];
+    this.props = [...this.genWorld.props];
+
+    this.projectiles.length = 0;
+    this.detachedBodies.length = 0;
+    this.soundStimuli.length = 0;
+    this.scentNodes.length = 0;
+    this.openLootTarget = null;
+    this.openLootRef = null;
+    this.activeNpcDialogue = null;
+    this.inspectedNote = null;
+    this.kills = 0;
+    this.miningTargetKey = null;
+    this.miningElapsed = 0;
+    this.feedLog.length = 0;
+
+    this.rebuildHotbarWheel();
+    this.activeHotbarIndex = 0;
+    this.viewmodel.setMode(this.hotbarWheel[0]?.meleeId ?? 'empty_hand');
+
+    // Render all active subchunks immediately
+    this.remeshAllDirtySubchunks();
+    this.syncWorldPointLights();
+
+    this.infectedRenderer.sync(this.infected);
+    this.wildlifeRenderer.sync(this.wildlife, this.birds);
+    this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
+    this.furnitureRenderer.sync(this.containers);
+    this.propsRenderer.sync(this.props);
+    this.syncCampfireMeshes();
+    this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, 1.0);
+    this.raiderRenderer.sync(this.raiders);
+    this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, 0);
+
+    this.decalManager.clearBlood();
+    this.decalManager.loadWallDecals(this.genWorld.wallDecals);
+
+    this.updateDiscoveryAroundPlayer();
+    this.pushFeed(
+      this.playMode === 'creative'
+        ? `Creative Sandbox ready in ${BIOME_LABELS[this.startingBiome]}.`
+        : 'Bush plane went down. Search crash luggage [F] & pry crates with your Crowbar.',
+    );
+  }
+
+  startFromDeployment(config: StartDeploymentConfig): void {
+    const savedChars = loadCharacterProfiles();
+    const savedWorlds = loadWorldSlots();
+    const savedChar = config.characterProfileId ? savedChars.find((c) => c.id === config.characterProfileId) ?? null : null;
+    const savedWorld = config.worldSlotId ? savedWorlds.find((w) => w.id === config.worldSlotId) ?? null : null;
+
+    const seed = savedWorld?.seed ?? (Math.floor(Math.random() * 899999) + 100000);
+    this.setupWorldSession({
+      seed,
+      weatherPreset: config.weatherPreset,
+      startingBiome: savedWorld?.startingBiome ?? config.startingBiome,
+      playMode: config.playMode,
+      difficulty: (config as StartDeploymentConfig & { difficulty?: DifficultyMode }).difficulty ?? 'frontier',
+      characterName: config.characterName,
+      worldName: config.worldName,
+      savedChar,
+      savedWorld,
+    });
+
+    this.audio.unlock();
+    this.audio.stopTitleMusic();
+    this.mode = 'playing';
+    this.externalModalOpen = false;
+    this.acquirePointerLock();
+    this.pushBanner(
+      config.playMode === 'creative'
+        ? 'CREATIVE SANDBOX'
+        : `${BIOME_LABELS[this.startingBiome]} · Survive the Valley`,
+    );
+    this.emitHud();
+  }
+
+  respawnAtCrash(): void {
+    this.player.bio.alive = true;
+    this.player.bio.bloodMl = 5000;
+    this.player.bio.coreTempC = 37.0;
+    this.player.bio.stamina = 100;
+    this.player.bio.radiationMsv = 0;
+    for (const z of Object.values(this.player.bio.zones)) {
+      z.hp = 100;
+      z.bleeding = 0;
+      z.fractured = false;
+    }
+    this.player.oxygenPct = 100;
+    this.player.x = this.genWorld.spawn.x;
+    this.player.y = this.genWorld.spawn.y;
+    this.player.z = this.genWorld.spawn.z;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.vz = 0;
+    this.mode = 'playing';
+    this.externalModalOpen = false;
+    this.acquirePointerLock();
+    this.pushBanner('Woke at the Crash Clearing');
+    this.emitHud();
+  }
+
+  returnToTitle(): void {
+    this.mode = 'title';
+    this.externalModalOpen = false;
+    this.openLootTarget = null;
+    this.openLootRef = null;
+    this.activeNpcDialogue = null;
+    this.inspectedNote = null;
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.keys.clear();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.audio.startTitleMusic();
+    this.emitHud();
+  }
+
+  pauseGame(): void {
+    if (this.mode !== 'playing') return;
+    this.mode = 'paused';
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.keys.clear();
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.emitHud();
+  }
+
+  /**
+   * Zero-Click Menu-Exit Pointer Lock Re-Acquire:
+   * Whenever ANY menu/modal/pause exits, immediately focuses the canvas and requests Pointer Lock
+   * so mouse movement seamlessly looks around again without requiring a redundant canvas click!
+   */
+  resumeFromModal(): void {
+    this.externalModalOpen = false;
+    this.openLootTarget = null;
+    this.openLootRef = null;
+    this.activeNpcDialogue = null;
+    this.inspectedNote = null;
+    if (this.mode === 'paused') this.mode = 'playing';
+    this.acquirePointerLock();
+    this.emitHud();
+  }
+
+  setExternalModalOpen(isOpen: boolean): void {
+    this.externalModalOpen = isOpen;
+    if (isOpen) {
+      this.mouseLeftDown = false;
+      this.mouseRightDown = false;
+      this.keys.clear();
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    } else if (this.mode === 'playing' && !this.hasAnyInternalModal()) {
+      this.acquirePointerLock();
+    }
+    this.emitHud();
+  }
+
+  private acquirePointerLock(): void {
+    if (this.mode !== 'playing' || this.hasAnyInternalModal() || this.externalModalOpen) return;
+    this.pointerLockGraceUntil = performance.now() + 900;
+    try {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active !== this.renderer.domElement && typeof active.blur === 'function') {
+        active.blur();
+      }
+      this.renderer.domElement.focus?.({ preventScroll: true });
+      if (document.pointerLockElement !== this.renderer.domElement && this.renderer.domElement.requestPointerLock) {
+        const res = this.renderer.domElement.requestPointerLock() as unknown;
+        if (res && typeof (res as Promise<unknown>).catch === 'function') {
+          (res as Promise<unknown>).catch(() => {});
+        }
+      }
+    } catch {
+      // fallback drag/hover look still works
+    }
+  }
+
+  private hasAnyInternalModal(): boolean {
+    return this.openLootTarget !== null || this.activeNpcDialogue !== null || this.inspectedNote !== null;
+  }
+
+  private hasAnyModalOpen(): boolean {
+    return this.externalModalOpen || this.hasAnyInternalModal();
+  }
+
+  // =========================================================================
+  // Hotbar Wheel, Weapons, Inventory & EFT Transfers
+  // =========================================================================
+
+  private rebuildHotbarWheel(): void {
+    const items: HotbarWheelItem[] = [
+      {
+        id: 'slot_empty_hand',
+        label: 'Empty Hands',
+        shortLabel: 'HANDS',
+        kind: 'empty_hand',
+        meleeId: 'empty_hand',
+        accentColor: '#c7a484',
+      },
+    ];
+
+    // Add all unique melee tools in backpack
+    const seenMelee = new Set<MeleeWeaponId>();
+    for (const s of this.inventory.slots) {
+      if (s?.category === 'melee' && s.meleeId && s.meleeId !== 'empty_hand' && !seenMelee.has(s.meleeId)) {
+        seenMelee.add(s.meleeId);
+        const def = MELEE_WEAPONS[s.meleeId];
+        items.push({
+          id: `slot_melee_${s.meleeId}`,
+          label: def.name,
+          shortLabel: def.shortName,
+          kind: 'melee',
+          meleeId: s.meleeId,
+          accentColor: s.iconColor,
+        });
+      }
+    }
+
+    // Add owned firearms / hunting bow
+    for (const code of this.ownedWeaponCodes) {
+      const cat = getCatalogItemByCode(code);
+      if (!cat) continue;
+      items.push({
+        id: `slot_wpn_${code}`,
+        label: FIREARM_DISPLAY_LABELS[code] ?? cat.name,
+        shortLabel: FIREARM_HOTBAR_LABELS[code] ?? cat.name.slice(0, 9),
+        kind: 'weapon',
+        weaponCode: code,
+        accentColor: code === 'wpn_hunting_bow' ? '#7aa866' : '#d49d56',
+      });
+    }
+
+    // Add stacked building blocks from inventory (1 slot per block type!)
+    const blockStacks = getBlockInventoryStacks(this.inventory);
+    if (this.playMode === 'creative' && blockStacks.length === 0) {
+      const cat = getBlockCatalogItem(this.selectedBuildBlockId);
+      items.push({
+        id: `slot_blk_${this.selectedBuildBlockId}`,
+        label: cat?.name ?? 'Build Block',
+        shortLabel: 'BUILD',
+        kind: 'block',
+        blockId: this.selectedBuildBlockId,
+        wytexTileId: cat?.voxelBlock?.wytexTileId ?? 0,
+        count: 99,
+        accentColor: '#7b9468',
+      });
+    } else {
+      for (const blk of blockStacks) {
+        if (blk.blockId === undefined) continue;
+        items.push({
+          id: `slot_blk_${blk.blockId}`,
+          label: blk.name,
+          shortLabel: blk.name.slice(0, 9),
+          kind: 'block',
+          blockId: blk.blockId,
+          wytexTileId: blk.wytexTileId ?? 0,
+          count: blk.quantity,
+          accentColor: '#7b9468',
+        });
+      }
+    }
+
+    const prevId = this.hotbarWheel[this.activeHotbarIndex]?.id;
+    this.hotbarWheel = items;
+    if (prevId) {
+      const nextIdx = items.findIndex((x) => x.id === prevId);
+      if (nextIdx >= 0) this.activeHotbarIndex = nextIdx;
+    }
+    this.activeHotbarIndex = Math.max(0, Math.min(items.length - 1, this.activeHotbarIndex));
+    this.applyActiveHotbarToViewmodel();
+  }
+
+  private applyActiveHotbarToViewmodel(): void {
+    const slot = this.hotbarWheel[this.activeHotbarIndex];
+    if (!slot) {
+      this.viewmodel.setMode('empty_hand');
+      return;
+    }
+    if (slot.kind === 'empty_hand') {
+      this.viewmodel.setMode('empty_hand');
+    } else if (slot.kind === 'melee' && slot.meleeId) {
+      this.viewmodel.setMode(slot.meleeId);
+    } else if (slot.kind === 'weapon' && slot.weaponCode) {
+      this.viewmodel.setMode(getWeaponViewmodelMode(slot.weaponCode));
+    } else if (slot.kind === 'block' && slot.blockId !== undefined) {
+      this.selectedBuildBlockId = slot.blockId;
+      this.viewmodel.setMode('build');
+      this.viewmodel.setBuildBlockTile(
+        this.wytexGpu.albedoTexture,
+        this.wytexGpu.normalTexture,
+        this.wytexGpu.roughnessTexture,
+        slot.wytexTileId ?? 0,
+        Boolean(getBlockTrait(slot.blockId)?.isGlass),
+      );
+    } else {
+      this.viewmodel.setMode('medkit');
+    }
+  }
+
+  selectHotbarIndex(idx: number): void {
+    if (this.hotbarWheel.length === 0) return;
+    const len = this.hotbarWheel.length;
+    this.activeHotbarIndex = ((idx % len) + len) % len;
+    this.miningTargetKey = null;
+    this.miningElapsed = 0;
+    this.isDrawingBow = false;
+    this.bowDrawTime = 0;
+    this.applyActiveHotbarToViewmodel();
+    this.audio.playWeaponCycle('bolt');
+    this.emitHud();
+  }
+
+  selectBuildBlock(blockId: number): void {
+    this.selectedBuildBlockId = blockId;
+    if (this.playMode === 'creative') {
+      const existing = getBlockInventoryStacks(this.inventory).find((s) => s.blockId === blockId);
+      if (!existing) {
+        addItemToGrid(this.inventory.slots, makeBlockInventoryItem(blockId, 64));
+      }
+    }
+    this.rebuildHotbarWheel();
+    const blkIdx = this.hotbarWheel.findIndex((h) => h.kind === 'block' && h.blockId === blockId);
+    if (blkIdx >= 0) {
+      this.activeHotbarIndex = blkIdx;
+      this.applyActiveHotbarToViewmodel();
+    }
+    this.emitHud();
+  }
+
+  private getActiveWeaponState(): WeaponRuntimeState | null {
+    const slot = this.hotbarWheel[this.activeHotbarIndex];
+    if (slot?.kind === 'weapon' && slot.weaponCode) {
+      const w = this.weaponsByCode[slot.weaponCode];
+      if (w) {
+        w.reserveAmmo = this.ammoReserves[getWeaponAmmoKey(w.code)] ?? 0;
+      }
+      return w ?? null;
+    }
+    return null;
+  }
+
+  private getActiveMeleeId(): MeleeWeaponId {
+    const slot = this.hotbarWheel[this.activeHotbarIndex];
+    if (slot?.kind === 'melee' && slot.meleeId) return slot.meleeId;
+    return 'empty_hand';
+  }
+
+  private getActiveScopeType(): ScopeType {
+    const w = this.getActiveWeaponState();
+    if (!w) return 'iron';
+    const cat = getCatalogItemByCode(w.code);
+    return cat?.firearm?.scopeType ?? 'iron';
+  }
+
+  private grantInventoryItemToPlayer(item: InventorySlotItem): boolean {
+    if (item.category === 'ammo' && item.ammoKey) {
+      this.ammoReserves[item.ammoKey] = (this.ammoReserves[item.ammoKey] ?? 0) + item.quantity;
+      this.pushFeed(`+${item.quantity} ${item.name}`);
+      return true;
+    }
+    if (item.category === 'material' && item.resourceKey) {
+      const rk = item.resourceKey;
+      if (rk in this.pouch) {
+        (this.pouch as unknown as Record<string, number>)[rk] += item.quantity;
+      }
+      this.pushFeed(`+${item.quantity} ${item.name}`);
+      return true;
+    }
+    if (item.category === 'weapon' && item.weaponCode) {
+      if (!this.ownedWeaponCodes.includes(item.weaponCode)) {
+        this.ownedWeaponCodes.push(item.weaponCode);
+      }
+    }
+    const leftover = addItemToGrid(this.inventory.slots, item);
+    this.syncEquippedPassivesFromInventory();
+    this.rebuildHotbarWheel();
+    return leftover < item.quantity;
+  }
+
+  private syncEquippedPassivesFromInventory(): void {
+    // Auto-sync ammo/weapon/light/watch upgrades found in backpack if not yet upgraded
+    this.syncOwnedWeaponsFromInventory();
+  }
+
+  private syncOwnedWeaponsFromInventory(): void {
+    for (const s of this.inventory.slots) {
+      if (!s) continue;
+      if (s.category === 'weapon' && s.weaponCode && !this.ownedWeaponCodes.includes(s.weaponCode)) {
+        this.ownedWeaponCodes.push(s.weaponCode);
+      }
+    }
+  }
+
+  useInventorySlot(slotIdx: number): void {
+    const item = this.inventory.slots[slotIdx];
+    if (!item) return;
+
+    if (item.category === 'equipable' && item.equipKind && item.equipValue) {
+      if (item.equipKind === 'watch') {
+        this.equipables.watchEquipped = true;
+        this.inventory.slots[slotIdx] = null;
+        this.pushBanner('Field Wristwatch Equipped — Clock & Moon Phase Active');
+        this.audio.playQuestChime();
+      } else if (item.equipKind === 'backpack') {
+        const tierId = item.equipValue as keyof typeof BACKPACK_TIERS;
+        const def = BACKPACK_TIERS[tierId];
+        if (def) {
+          this.equipables.backpackTier = tierId;
+          this.inventory.slots[slotIdx] = null;
+          resizeInventoryCapacity(this.inventory, def.slots);
+          this.pushBanner(`Equipped ${def.name} (${def.slots} Slots)`);
+          this.audio.playQuestChime();
+        }
+      } else if (item.equipKind === 'armor') {
+        const armorId = item.equipValue as keyof typeof ARMOR_TIERS;
+        const def = ARMOR_TIERS[armorId];
+        if (def) {
+          this.equipables.armorTier = armorId;
+          this.inventory.slots[slotIdx] = null;
+          this.pushBanner(`Equipped ${def.name}`);
+          this.audio.playWeaponCycle('reload');
+        }
+      } else if (item.equipKind === 'light') {
+        const lightId = item.equipValue as keyof typeof HANDHELD_LIGHTS;
+        grantOwnedLight(this.equipables, lightId);
+        this.equipables.activeLight = lightId;
+        this.equipables.lightOn = true;
+        this.inventory.slots[slotIdx] = null;
+        this.pushBanner(`Equipped ${HANDHELD_LIGHTS[lightId].name} [L]`);
+      }
+      this.rebuildHotbarWheel();
+      this.emitHud();
+      return;
+    }
+
+    if (item.category === 'ammo' && item.ammoKey) {
+      this.ammoReserves[item.ammoKey] = (this.ammoReserves[item.ammoKey] ?? 0) + item.quantity;
+      this.pushFeed(`Loaded +${item.quantity} ${item.name} into reserve pouches.`);
+      this.inventory.slots[slotIdx] = null;
+      this.audio.playWeaponCycle('reload');
+      this.emitHud();
+      return;
+    }
+
+    if (item.category === 'weapon' && item.weaponCode) {
+      if (!this.ownedWeaponCodes.includes(item.weaponCode)) {
+        this.ownedWeaponCodes.push(item.weaponCode);
+      }
+      this.rebuildHotbarWheel();
+      const idx = this.hotbarWheel.findIndex((h) => h.weaponCode === item.weaponCode);
+      if (idx >= 0) this.selectHotbarIndex(idx);
+      return;
+    }
+
+    if (item.category === 'block' && item.blockId !== undefined) {
+      this.selectBuildBlock(item.blockId);
+      return;
+    }
+
+    if (item.effectKind) {
+      this.consumeMedicalOrFoodEffect(item.effectKind);
+      item.quantity -= 1;
+      if (item.quantity <= 0) this.inventory.slots[slotIdx] = null;
+      this.emitHud();
+    }
+  }
+
+  private consumeMedicalOrFoodEffect(effectKind: NonNullable<InventorySlotItem['effectKind']>): void {
+    const cookMult = 1 + this.skills.cooking.level * 0.05;
+    if (effectKind === 'bandage' || effectKind === 'splint' || effectKind === 'ki_tablet' || effectKind === 'ration') {
+      const msg = applyMedicalTreatment(this.player, effectKind);
+      this.pushFeed(msg);
+      this.audio.playGatherChime();
+      return;
+    }
+    if (effectKind === 'painkillers') {
+      this.player.painkillerTimer = 60;
+      for (const z of Object.values(this.player.bio.zones)) {
+        z.hp = Math.min(100, z.hp + 12);
+      }
+      this.pushFeed('Painkillers active (60s) — boosted stamina & steadier aim.');
+    } else if (effectKind === 'cbd_oil') {
+      this.player.cbdHealTimer = 40;
+      this.player.hempCalmTimer = Math.max(this.player.hempCalmTimer, 35);
+      this.pushFeed('CBD Tincture Oil soothing wounds & lowering pulse.');
+    } else if (effectKind === 'rolled_joint') {
+      this.player.hempCalmTimer = 45;
+      this.player.bio.adrenaline = Math.max(0, this.player.bio.adrenaline - 0.5);
+      this.pushFeed('Rolled Hemp Joint calms nerves & cuts aim sway (45s).');
+    } else if (effectKind === 'psilocybin_mushroom') {
+      this.player.psilocybinTimer = 75;
+      this.psilocybinPermanentBonus = Math.min(4, this.psilocybinPermanentBonus + 0.35);
+      const lv = addSkillXp(this.skills, 'perception', 45);
+      this.pushBanner('PSILOCYBIN VISION — Depth-of-Field & Contrast Shifted');
+      if (lv.leveledUp) this.pushFeed(`${lv.skillLabel} leveled up to Lv.${lv.newLevel}!`);
+    } else if (effectKind === 'huckleberries') {
+      this.player.bio.calories = Math.min(2500, this.player.bio.calories + 160 * cookMult);
+      this.player.bio.hydration = Math.min(100, this.player.bio.hydration + 18 * cookMult);
+      this.player.bio.zones.thorax.hp = Math.min(100, this.player.bio.zones.thorax.hp + 8);
+      this.pushFeed('Ate Wild Huckleberries (+18% H2O, +160 kcal).');
+    } else if (effectKind === 'cooked_meat') {
+      this.player.bio.calories = Math.min(2500, this.player.bio.calories + 640 * cookMult);
+      this.player.bio.coreTempC = Math.min(37.2, this.player.bio.coreTempC + 0.7);
+      for (const z of Object.values(this.player.bio.zones)) z.hp = Math.min(100, z.hp + 20);
+      this.pushFeed('Ate Seared Venison Jerky (+640 kcal, +20 HP).');
+    } else if (effectKind === 'water_bottle') {
+      this.player.bio.hydration = Math.min(100, this.player.bio.hydration + 42);
+      this.pushFeed('Drank Snowmelt Canteen (+42% H2O).');
+    }
+    this.audio.playGatherChime();
+  }
+
+  dropInventorySlot(slotIdx: number): void {
+    const item = this.inventory.slots[slotIdx];
+    if (!item) return;
+    this.inventory.slots[slotIdx] = null;
+    this.pushFeed(`Dropped ${item.name}.`);
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  dragTransferLoot(
+    fromSide: 'player' | 'container',
+    fromIdx: number,
+    toSide: 'player' | 'container',
+    toIdx: number,
+  ): void {
+    if (!this.openLootRef || !this.openLootTarget) return;
+    const fromGrid = fromSide === 'player' ? this.inventory.slots : this.openLootRef.grid;
+    const toGrid = toSide === 'player' ? this.inventory.slots : this.openLootRef.grid;
+    transferBetweenSlotGrids(fromGrid, fromIdx, toGrid, toIdx);
+    this.afterLootContainerTransfer();
+  }
+
+  quickTransferLoot(fromSide: 'player' | 'container', idx: number): void {
+    if (!this.openLootRef || !this.openLootTarget) return;
+    const fromGrid = fromSide === 'player' ? this.inventory.slots : this.openLootRef.grid;
+    const toGrid = fromSide === 'player' ? this.openLootRef.grid : this.inventory.slots;
+    const item = fromGrid[idx];
+    if (!item) return;
+
+    // Auto-absorb ammo or raw crafting materials directly if moving into player
+    if (fromSide === 'container' && item.category === 'ammo' && item.ammoKey) {
+      this.ammoReserves[item.ammoKey] = (this.ammoReserves[item.ammoKey] ?? 0) + item.quantity;
+      fromGrid[idx] = null;
+      this.audio.playGatherChime();
+      this.pushFeed(`Looted +${item.quantity} ${item.name}`);
+      this.afterLootContainerTransfer();
+      return;
+    }
+    if (fromSide === 'container' && item.category === 'material' && item.resourceKey) {
+      const rk = item.resourceKey;
+      if (rk in this.pouch) {
+        (this.pouch as unknown as Record<string, number>)[rk] += item.quantity;
+      }
+      fromGrid[idx] = null;
+      this.audio.playGatherChime();
+      this.pushFeed(`Looted +${item.quantity} ${item.name}`);
+      this.afterLootContainerTransfer();
+      return;
+    }
+
+    if (quickTransferSlot(fromGrid, idx, toGrid)) {
+      this.audio.playGatherChime();
+      this.afterLootContainerTransfer();
+    } else {
+      this.pushBanner('Backpack full — drop or equip an item!');
+    }
+  }
+
+  takeAllLoot(): void {
+    if (!this.openLootRef || !this.openLootTarget) return;
+    const grid = this.openLootRef.grid;
+    for (let i = 0; i < grid.length; i++) {
+      if (grid[i]) {
+        this.quickTransferLoot('container', i);
+      }
+    }
+  }
+
+  private afterLootContainerTransfer(): void {
+    if (this.openLootRef && this.openLootTarget) {
+      this.openLootTarget.slots = [...this.openLootRef.grid];
+      if (this.openLootRef.container) {
+        this.openLootRef.container.opened = true;
+      }
+    }
+    this.syncOwnedWeaponsFromInventory();
+    this.checkQuestInventoryProgress();
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  // =========================================================================
+  // Crafting, Quests, Map Waypoints & Fast Travel
+  // =========================================================================
+
+  craftRecipeById(recipeId: string): void {
+    const recipe = CRAFTING_RECIPES.find((r) => r.id === recipeId);
+    if (!recipe) return;
+    const stationOk = recipe.station === 'hand' || recipe.station === this.nearBench || this.playMode === 'creative';
+    if (!stationOk) {
+      this.pushFeed(`Stand near a ${recipe.station} bench to craft ${recipe.name}.`);
+      return;
+    }
+    if (this.playMode !== 'creative' && !deductRecipeCost(this.pouch, recipe)) {
+      this.pushFeed(`Missing materials for ${recipe.name}.`);
+      return;
+    }
+
+    const out = recipe.output;
+    if (out.kind === 'resource') {
+      this.pouch[out.resource] += out.amount;
+      this.pushFeed(`Crafted +${out.amount} ${out.resource}.`);
+    } else if (out.kind === 'ammo') {
+      const bonus = this.skills.crafting.level >= 3 ? 2 : 0;
+      this.ammoReserves[out.ammoKey] = (this.ammoReserves[out.ammoKey] ?? 0) + out.amount + bonus;
+      this.pushFeed(`Crafted +${out.amount + bonus} rounds.`);
+    } else if (out.kind === 'block') {
+      addItemToGrid(this.inventory.slots, makeBlockInventoryItem(out.blockId, out.amount));
+      this.selectBuildBlock(out.blockId);
+      this.pushFeed(`Crafted ${recipe.name}.`);
+    } else if (out.kind === 'heal') {
+      const mult = 1 + this.skills.cooking.level * 0.06;
+      for (const z of Object.values(this.player.bio.zones)) {
+        z.hp = Math.min(100, z.hp + out.hp * 0.45 * mult);
+        if (out.hp >= 24) z.bleeding = Math.max(0, z.bleeding - 0.5);
+      }
+      this.player.bio.bloodMl = Math.min(5000, this.player.bio.bloodMl + out.hp * 8);
+      this.player.bio.calories = Math.min(2500, this.player.bio.calories + out.calories * mult);
+      this.player.bio.hydration = Math.min(100, this.player.bio.hydration + out.hydration * mult);
+      this.player.bio.coreTempC = Math.min(37.2, this.player.bio.coreTempC + out.warmthC);
+      const ck = addSkillXp(this.skills, 'cooking', 24);
+      if (ck.leveledUp) this.pushFeed(`${ck.skillLabel} Lv.${ck.newLevel}!`);
+    } else if (out.kind === 'tool') {
+      addItemToGrid(this.inventory.slots, makeMeleeInventoryItem(out.meleeId));
+      this.pushFeed(`Crafted ${MELEE_WEAPONS[out.meleeId].name}.`);
+    } else if (out.kind === 'weapon') {
+      if (!this.ownedWeaponCodes.includes(out.weaponCode)) {
+        this.ownedWeaponCodes.push(out.weaponCode);
+      }
+      addItemToGrid(this.inventory.slots, makeWeaponInventoryItem(out.weaponCode, FIREARM_DISPLAY_LABELS[out.weaponCode] ?? out.weaponCode));
+      this.pushFeed(`Crafted ${FIREARM_DISPLAY_LABELS[out.weaponCode] ?? out.weaponCode}.`);
+    } else if (out.kind === 'armor') {
+      this.equipables.armorTier = out.armorTier;
+      this.pushBanner(`Crafted & Equipped ${ARMOR_TIERS[out.armorTier].name}`);
+    } else if (out.kind === 'backpack') {
+      this.equipables.backpackTier = out.backpackTier;
+      resizeInventoryCapacity(this.inventory, BACKPACK_TIERS[out.backpackTier].slots);
+      this.pushBanner(`Crafted & Equipped ${BACKPACK_TIERS[out.backpackTier].name}`);
+    } else if (out.kind === 'light') {
+      grantOwnedLight(this.equipables, out.lightId);
+      this.equipables.lightOn = true;
+      this.pushBanner(`Crafted ${HANDHELD_LIGHTS[out.lightId].name} [L]`);
+    } else if (out.kind === 'medical_item') {
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem(out.effectKind, out.amount));
+      this.pushFeed(`Crafted ${recipe.name}.`);
+    }
+
+    const cr = addSkillXp(this.skills, 'crafting', 22);
+    if (cr.leveledUp) this.pushFeed(`${cr.skillLabel} Lv.${cr.newLevel}!`);
+    this.audio.playQuestChime();
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  private checkQuestInventoryProgress(): void {
+    const hasMedcase = this.inventory.slots.some((s) => s?.code === 'qst_ambulance_medcase');
+    for (const q of this.quests) {
+      if (q.status === 'completed') continue;
+      if (q.kind === 'gather_hemp_yarrow') {
+        q.currentCount = Math.min(q.targetCount, this.pouch.hemp + Math.min(2, this.pouch.yarrowHerbs));
+      } else if (q.kind === 'ambulance_medcase') {
+        q.currentCount = hasMedcase ? 1 : 0;
+      } else if (q.kind === 'bring_venison') {
+        q.currentCount = Math.min(q.targetCount, this.pouch.rawVenison);
+      }
+    }
+  }
+
+  acceptNpcQuest(questId: string): void {
+    const q = this.quests.find((x) => x.id === questId);
+    if (!q || q.status !== 'available') return;
+    q.status = 'active';
+    this.checkQuestInventoryProgress();
+    this.audio.playQuestChime();
+    this.pushFeed(`Quest Accepted: ${q.title}`);
+    if (this.activeNpcDialogue) {
+      this.activeNpcDialogue = {
+        ...this.activeNpcDialogue,
+        quests: this.quests.filter((x) => this.activeNpcDialogue && x.giverNpcId === this.activeNpcDialogue.npcId),
+      };
+    }
+    this.emitHud();
+  }
+
+  completeNpcQuest(questId: string): void {
+    const q = this.quests.find((x) => x.id === questId);
+    if (!q || q.status !== 'active' || q.currentCount < q.targetCount) return;
+
+    if (q.kind === 'gather_hemp_yarrow') {
+      this.pouch.hemp = Math.max(0, this.pouch.hemp - 2);
+      this.equipables.watchEquipped = true;
+      if (BACKPACK_TIERS[this.equipables.backpackTier].slots < 18) {
+        this.equipables.backpackTier = 'daypack';
+        resizeInventoryCapacity(this.inventory, 18);
+      }
+      addSkillXp(this.skills, 'crafting', 120);
+      this.pushBanner('Quest Complete: Trail Daypack & Wristwatch!');
+    } else if (q.kind === 'ambulance_medcase') {
+      removeItemCodeFromGrid(this.inventory.slots, 'qst_ambulance_medcase', 1);
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('cbd_oil', 3));
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('painkillers', 3));
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('ki_tablet', 2));
+      addSkillXp(this.skills, 'endurance', 140);
+      this.pushBanner('Quest Complete: Trauma Supplies Granted!');
+    } else if (q.kind === 'clear_raiders') {
+      if (!this.ownedWeaponCodes.includes('wpn_3030_lever')) {
+        this.ownedWeaponCodes.push('wpn_3030_lever');
+      }
+      addItemToGrid(this.inventory.slots, makeWeaponInventoryItem('wpn_3030_lever', FIREARM_DISPLAY_LABELS.wpn_3030_lever));
+      this.ammoReserves.rifle3006 += 24;
+      addSkillXp(this.skills, 'zombies', 160);
+      this.pushBanner('Quest Complete: Model 94 .30-30 Lever Rifle!');
+    } else if (q.kind === 'bring_venison') {
+      this.pouch.rawVenison = Math.max(0, this.pouch.rawVenison - 3);
+      if (!this.ownedWeaponCodes.includes('wpn_hunting_bow')) {
+        this.ownedWeaponCodes.push('wpn_hunting_bow');
+      }
+      addItemToGrid(this.inventory.slots, makeWeaponInventoryItem('wpn_hunting_bow', FIREARM_DISPLAY_LABELS.wpn_hunting_bow));
+      this.ammoReserves.arrows += 16;
+      addSkillXp(this.skills, 'hunting', 150);
+      this.pushBanner('Quest Complete: Compound Hunting Bow!');
+    }
+
+    q.status = 'completed';
+    this.audio.playQuestChime();
+    this.rebuildHotbarWheel();
+    if (this.activeNpcDialogue) {
+      this.activeNpcDialogue = {
+        ...this.activeNpcDialogue,
+        quests: this.quests.filter((x) => this.activeNpcDialogue && x.giverNpcId === this.activeNpcDialogue.npcId),
+      };
+    }
+    this.emitHud();
+  }
+
+  setWaypoint(x: number, z: number, label: string): void {
+    this.waypoint = { x, z, label };
+    this.pushFeed(`Waypoint set: ${label}`);
+    this.emitHud();
+  }
+
+  clearWaypoint(): void {
+    this.waypoint = null;
+    this.emitHud();
+  }
+
+  fastTravelToPoi(poiId: string): void {
+    const idx = parseInt(poiId.replace('poi_', ''), 10);
+    const poi = Number.isFinite(idx) ? this.genWorld.pois[idx] : undefined;
+    if (!poi || !this.discoveredPoiIds.has(poiId)) return;
+
+    const tx = poi.x + 2;
+    const tz = poi.z + 2;
+    this.world.ensureColumn(Math.floor(tx / 8), Math.floor(tz / 8));
+    const ty = this.world.getGroundHeightAt(tx, tz) + 0.1;
+    this.player.x = tx;
+    this.player.y = ty;
+    this.player.z = tz;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.vz = 0;
+    this.updateDiscoveryAroundPlayer();
+    this.pushBanner(`Fast-Traveled to ${poi.name}`);
+    this.resumeFromModal();
+  }
+
+  // =========================================================================
+  // Toggles, Weather, Actions
+  // =========================================================================
+
+  toggleLight(): void {
+    if (this.equipables.ownedLights.length === 0) {
+      if (this.playMode === 'creative') {
+        grantOwnedLight(this.equipables, 'flashlight');
+      } else {
+        this.pushFeed('Find or craft a Flashlight, Hand Torch, or Glowstick first.');
+        return;
+      }
+    }
+    const next = cycleOwnedLight(this.equipables);
+    this.audio.playWeaponCycle('bolt');
+    this.pushFeed(next === 'none' ? 'Handheld light turned OFF.' : `Light active: ${HANDHELD_LIGHTS[next].name}`);
+    this.emitHud();
+  }
+
+  isMuted(): boolean {
+    return this.audio.muted;
+  }
+
+  toggleMute(): void {
+    this.audio.setMuted(!this.audio.muted);
+    this.emitHud();
+  }
+
+  setWeather(preset: WeatherPreset): void {
+    applyWeatherPreset(this.climate, preset, true);
+    const moon = getMoonPhase(this.climate.dayCount);
+    applyMoonPhaseHpScaling(this.infected, moon.zombieHpMult);
+    this.remeshAllDirtySubchunks();
+    this.emitHud();
+  }
+
+  igniteNearbyTimberDemo(): void {
+    const fwdX = -Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
+    const fwdY = Math.sin(this.player.pitch);
+    const fwdZ = -Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
+    const hit = this.world.raycast(
+      this.player.x,
+      this.player.y + this.player.eyeHeight,
+      this.player.z,
+      fwdX,
+      fwdY,
+      fwdZ,
+      5.5,
+      true,
+      false,
+    );
+    const cx = hit ? hit.vx : Math.floor((this.player.x + fwdX * 2) / VOXEL_SIZE);
+    const cy = hit ? hit.vy : Math.floor((this.player.y + 0.5) / VOXEL_SIZE);
+    const cz = hit ? hit.vz : Math.floor((this.player.z + fwdZ * 2) / VOXEL_SIZE);
+
+    let burntCrops = 0;
+    let ignited = 0;
+    for (let dy = -2; dy <= 3; dy++) {
+      for (let dz = -4; dz <= 4; dz++) {
+        for (let dx = -4; dx <= 4; dx++) {
+          const vx = cx + dx;
+          const vy = cy + dy;
+          const vz = cz + dz;
+          if (!this.world.inBounds(vx, vy, vz)) continue;
+          const bId = this.world.getBlock(vx, vy, vz);
+          if (bId === BLOCK_IDS.CANNABIS_CROP) {
+            this.world.setBlock(vx, vy, vz, BLOCK_IDS.BURNT_CROP, true);
+            this.recordVoxelDelta(vx, vy, vz, BLOCK_IDS.BURNT_CROP);
+            burntCrops++;
+            this.spawnParticles((vx + 0.5) * VOXEL_SIZE, (vy + 0.6) * VOXEL_SIZE, (vz + 0.5) * VOXEL_SIZE, 6, 0x3b3530, 2.2, 0.08);
+          } else {
+            const tr = getBlockTrait(bId);
+            if (tr && tr.ignitionTempK > 0 && this.propagation.igniteVoxel(this.world, vx, vy, vz)) {
+              ignited++;
+            }
+          }
+        }
+      }
+    }
+    if (burntCrops > 0) {
+      this.pushFeed(`Fire scorched ${burntCrops} hemp plants into smoldering burnt crops.`);
+      this.audio.playFireCrackle();
+    } else if (ignited > 0) {
+      this.pushFeed(`Ignited ${ignited} flammable timber voxels.`);
+      this.audio.playFireCrackle();
+    }
+    this.remeshAllDirtySubchunks();
+  }
+
+  private recordVoxelDelta(vx: number, vy: number, vz: number, blockId: number): void {
+    const existing = this.voxelDeltas.find((d) => d.vx === vx && d.vy === vy && d.vz === vz);
+    if (existing) existing.blockId = blockId;
+    else this.voxelDeltas.push({ vx, vy, vz, blockId });
+  }
+
+  // =========================================================================
+  // Event Binding (Half-Life Raw Mouse Look + Smooth Wheel + Keyboard)
+  // =========================================================================
+
+  private bindEvents(): void {
+    const unlockOnce = () => {
+      this.audio.unlock();
+      if (this.mode === 'title') {
+        this.audio.startTitleMusic();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      unlockOnce();
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) {
+        return;
+      }
+
+      const code = e.code;
+
+      if (code === 'F11') {
+        e.preventDefault();
+        this.toggleFullscreen();
+        return;
+      }
+
+      if (this.mode === 'title' || this.mode === 'dead') return;
+
+      if (code === 'Escape') {
+        e.preventDefault();
+        if (this.hasAnyModalOpen()) {
+          this.onModalAction?.('close_modals');
+          this.resumeFromModal();
+        } else if (this.mode === 'paused') {
+          this.resumeFromModal();
+        } else {
+          this.pauseGame();
+        }
+        return;
+      }
+
+      if (code === 'Tab' || code === 'KeyI') {
+        e.preventDefault();
+        this.onModalAction?.('toggle_drawer');
+        return;
+      }
+      if (code === 'KeyM') {
+        e.preventDefault();
+        this.onModalAction?.('toggle_map');
+        return;
+      }
+      if (code === 'KeyJ') {
+        e.preventDefault();
+        this.onModalAction?.('toggle_notepad');
+        return;
+      }
+      if (code === 'KeyB') {
+        e.preventDefault();
+        this.onModalAction?.('toggle_blocks');
+        return;
+      }
+
+      if (this.hasAnyModalOpen() || this.mode !== 'playing') return;
+
+      this.keys.add(code);
+
+      if (code === 'Space') this.jumpJustPressed = true;
+      if (code === 'KeyC') {
+        this.crouchToggled = !this.crouchToggled;
+        if (this.crouchToggled) this.proneToggled = false;
+      }
+      if (code === 'KeyZ') {
+        this.proneToggled = !this.proneToggled;
+        if (this.proneToggled) this.crouchToggled = false;
+      }
+      if (code === 'KeyL') {
+        this.toggleLight();
+      }
+      if (code === 'KeyK') {
+        this.igniteNearbyTimberDemo();
+      }
+      if (code === 'KeyR') {
+        this.startReload();
+      }
+      if (code === 'KeyF') {
+        this.performCrosshairInteract();
+      }
+      if (code === 'KeyG') {
+        this.buildShape =
+          this.buildShape === 'single'
+            ? 'wall2x2'
+            : this.buildShape === 'wall2x2'
+              ? 'floor3x1'
+              : this.buildShape === 'floor3x1'
+                ? 'post3'
+                : 'single';
+        this.pushFeed(`Build pattern: ${BUILD_SHAPE_LABELS[this.buildShape]}`);
+        this.emitHud();
+      }
+
+      // Direct number keys 1..9 select hotbar index
+      if (code.startsWith('Digit')) {
+        const n = parseInt(code.replace('Digit', ''), 10);
+        if (n >= 1 && n <= 9) {
+          const idx = n - 1;
+          if (idx < this.hotbarWheel.length) {
+            this.selectHotbarIndex(idx);
+          }
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      this.keys.delete(e.code);
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      unlockOnce();
+      if (this.mode !== 'playing' || this.hasAnyModalOpen()) return;
+      if (e.target !== this.renderer.domElement && !this.pointerLocked) return;
+
+      if (!this.pointerLocked && typeof this.renderer.domElement.requestPointerLock === 'function') {
+        this.acquirePointerLock();
+      }
+      this.draggingLook = true;
+      this.lastPointerX = e.clientX;
+      this.lastPointerY = e.clientY;
+
+      if (e.button === 0) {
+        this.mouseLeftDown = true;
+        const active = this.hotbarWheel[this.activeHotbarIndex];
+        if (active?.kind === 'weapon') {
+          if (active.weaponCode === 'wpn_hunting_bow') {
+            this.isDrawingBow = true;
+            this.bowDrawTime = 0;
+          } else {
+            this.fireCurrentWeapon();
+          }
+        } else if (active?.kind === 'block') {
+          this.tryPlaceSelectedBlock();
+        } else {
+          // Melee / tool charge starts; quick tap swings on release or hits voxel progressively
+          this.isChargingMelee = true;
+          this.meleeChargeTime = 0;
+        }
+      } else if (e.button === 2) {
+        this.mouseRightDown = true;
+        const active = this.hotbarWheel[this.activeHotbarIndex];
+        if (active?.kind === 'block') {
+          this.tryRemoveTargetedBlock();
+        }
+      }
+    };
+
+    const onMouseUp = (e: MouseEvent) => {
+      this.draggingLook = false;
+      if (e.button === 0) {
+        this.mouseLeftDown = false;
+        if (this.isDrawingBow) {
+          this.releaseHuntingBow();
+          this.isDrawingBow = false;
+          this.bowDrawTime = 0;
+        }
+        if (this.isChargingMelee) {
+          const active = this.hotbarWheel[this.activeHotbarIndex];
+          if (active && (active.kind === 'melee' || active.kind === 'empty_hand')) {
+            if (this.miningElapsed < 0.08) {
+              this.performMeleeSwing(this.meleeChargeTime >= 0.42);
+            }
+          }
+          this.isChargingMelee = false;
+          this.meleeChargeTime = 0;
+        }
+        this.miningTargetKey = null;
+        this.miningElapsed = 0;
+      } else if (e.button === 2) {
+        this.mouseRightDown = false;
+      }
+    };
+
+    const onMouseMove = (e: MouseEvent) => {
+      if (this.mode !== 'playing' || this.hasAnyModalOpen()) return;
+      if (!this.pointerLocked && !this.draggingLook) return;
+
+      let dx = 0;
+      let dy = 0;
+      if (this.pointerLocked) {
+        dx = e.movementX;
+        dy = e.movementY;
+      } else {
+        dx = e.movementX || (e.clientX - this.lastPointerX);
+        dy = e.movementY || (e.clientY - this.lastPointerY);
+        this.lastPointerX = e.clientX;
+        this.lastPointerY = e.clientY;
+      }
+
+      // Snappy Half-Life raw mouse response (zero lerp lag!)
+      const activeWpn = this.getActiveWeaponState();
+      const adsNow = this.mouseRightDown && activeWpn !== null;
+      const scopeZoom = adsNow && this.getActiveScopeType() === 'hunting_4x' ? 0.36 : adsNow ? 0.56 : 1.0;
+      const sens = 0.0022 * this.settings.mouseSensitivity * scopeZoom;
+      this.player.yaw -= dx * sens;
+      this.player.pitch = Math.max(-1.52, Math.min(1.52, this.player.pitch - dy * sens));
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (this.mode !== 'playing' || this.hasAnyModalOpen()) return;
+      e.preventDefault();
+      if (Math.abs(e.deltaY) < 2) return;
+      const dir = e.deltaY > 0 ? 1 : -1;
+      this.selectHotbarIndex(this.activeHotbarIndex + dir);
+    };
+
+    const onPointerLockChange = () => {
+      const nowLocked = document.pointerLockElement === this.renderer.domElement;
+      const wasLocked = this.pointerLocked;
+      this.pointerLocked = nowLocked;
+      if (wasLocked && !nowLocked && this.mode === 'playing' && !this.hasAnyModalOpen()) {
+        if (performance.now() > this.pointerLockGraceUntil) {
+          this.pauseGame();
+        }
+      }
+      this.emitHud();
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      if (this.mode === 'playing') e.preventDefault();
+    };
+
+    const onFullscreenChange = () => {
+      this.settings.fullscreen = Boolean(document.fullscreenElement);
+      this.emitHud();
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mousemove', onMouseMove);
+    this.renderer.domElement.addEventListener('wheel', onWheel, { passive: false });
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    this.renderer.domElement.addEventListener('contextmenu', onContextMenu);
+
+    this.resizeObserver = new ResizeObserver(() => {
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(w, h);
+    });
+    this.resizeObserver.observe(this.container);
+
+    // Store cleanup handle on instance
+    this.cleanupListeners = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      this.renderer.domElement.removeEventListener('wheel', onWheel);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      this.renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+      this.resizeObserver?.disconnect();
+    };
+  }
+
+  private cleanupListeners: () => void = () => {};
+
+  // =========================================================================
+  // Weapons, Ballistics, Explosive Barrels, Melee Cleave & Progressive Mining
+  // =========================================================================
+
+  private startReload(): void {
+    const w = this.getActiveWeaponState();
+    if (!w || w.reloadTimer > 0) return;
+    if (w.ammoInMag >= w.magCapacity) return;
+    const ammoKey = getWeaponAmmoKey(w.code);
+    const avail = this.playMode === 'creative' ? 999 : this.ammoReserves[ammoKey] ?? 0;
+    if (avail <= 0) {
+      this.pushFeed('No spare ammunition in pouches.');
+      return;
+    }
+    const zSkillSpeed = Math.max(0.65, 1 - this.skills.zombies.level * 0.032);
+    w.reloadTimer = (w.code === 'wpn_hunting_bow' ? 0.65 : w.code === 'wpn_12ga_pump' ? 1.45 : 1.75) * zSkillSpeed;
+    this.audio.playWeaponCycle(w.code === 'wpn_12ga_pump' ? 'pump' : w.code === 'wpn_3030_lever' ? 'lever' : 'reload');
+    this.emitHud();
+  }
+
+  private releaseHuntingBow(): void {
+    const w = this.weaponsByCode['wpn_hunting_bow'];
+    if (!w) return;
+    if (w.ammoInMag <= 0) {
+      this.startReload();
+      return;
+    }
+    const drawFactor = Math.min(1, 0.35 + (this.bowDrawTime / 0.65) * 0.65);
+    const cat = getCatalogItemByCode('wpn_hunting_bow');
+    if (!cat?.firearm) return;
+
+    w.ammoInMag -= 1;
+    this.audio.playBowRelease();
+    this.viewmodel.triggerFire(0.55, true);
+
+    const arrowTrait: FirearmTrait = {
+      ...cat.firearm,
+      muzzleVelocityMs: cat.firearm.muzzleVelocityMs * drawFactor,
+      spreadRad: cat.firearm.spreadRad * (1.5 - drawFactor * 0.9),
+    };
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eyePos = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const bloom = getAccuracyBloomFactor(this.player);
+    const spawned = spawnFirearmProjectiles(
+      arrowTrait,
+      eyePos.x,
+      eyePos.y,
+      eyePos.z,
+      fwd.x,
+      fwd.y,
+      fwd.z,
+      this.climate.ambientTempC,
+      0.002 + bloom * 0.008,
+    );
+    this.projectiles.push(...spawned);
+    if (w.ammoInMag === 0 && (this.ammoReserves.arrows > 0 || this.playMode === 'creative')) {
+      this.startReload();
+    }
+  }
+
+  private fireCurrentWeapon(): void {
+    const w = this.getActiveWeaponState();
+    if (!w || w.fireCooldown > 0 || w.reloadTimer > 0) return;
+    if (w.ammoInMag <= 0) {
+      this.startReload();
+      return;
+    }
+    const cat = getCatalogItemByCode(w.code);
+    if (!cat?.firearm) return;
+    const firearm = cat.firearm;
+
+    w.ammoInMag -= 1;
+    w.fireCooldown = 60 / Math.max(30, firearm.rpm);
+
+    // Perception skill tightens recoil; ~2s post-sprint bloom affects hip/aim spread
+    const perc = getPerceptionModifiers(
+      this.skills.perception.level,
+      this.psilocybinPermanentBonus,
+      this.player.psilocybinTimer > 0,
+    );
+    const recoil = computeFirearmRecoil(
+      firearm,
+      cat.massKg,
+      this.player.stance,
+      this.mouseRightDown,
+      Math.max(0.1, this.player.bio.stamina / 100),
+    );
+    this.player.pitch = Math.min(1.5, this.player.pitch + recoil.pitchKickRad * perc.recoilMult * (this.mouseRightDown ? 0.65 : 1));
+    this.player.yaw += recoil.yawKickRad * perc.recoilMult;
+    this.trauma = Math.min(1, this.trauma + recoil.pitchKickRad * 2.8);
+    this.viewmodel.triggerFire(Math.min(1.6, 0.55 + recoil.pitchKickRad * 8), firearm.suppressed);
+
+    const ac = computeShotAcoustics(firearm, this.climate.ambientTempC);
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eyePos = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+
+    const bloom = getAccuracyBloomFactor(this.player);
+    const adsFactor = this.mouseRightDown ? 0.25 : 1.0;
+    const calmFactor = this.player.hempCalmTimer > 0 ? 0.68 : 1.0;
+    const swayRad = (firearm.baseSway * perc.swayMult * adsFactor + bloom * 0.018) * calmFactor;
+
+    const spawned = spawnFirearmProjectiles(
+      firearm,
+      eyePos.x,
+      eyePos.y,
+      eyePos.z,
+      fwd.x,
+      fwd.y,
+      fwd.z,
+      this.climate.ambientTempC,
+      swayRad,
+    );
+    this.projectiles.push(...spawned);
+
+    // Sound stimuli for zombies & wildlife
+    this.soundStimuli.push({
+      x: eyePos.x,
+      y: eyePos.y,
+      z: eyePos.z,
+      db: ac.muzzleReportDb,
+      age: 0,
+    });
+    spookWildlifeByNoise(this.wildlife, this.birds, eyePos.x, eyePos.z, firearm.suppressed ? 16 : 44);
+
+    // Realistic Raider hearing within 30 blocks!
+    notifyRaidersOfGunshot(this.raiders, eyePos.x, eyePos.z, firearm.suppressed && firearm.subsonic);
+
+    // Loud punchy caliber-matched gunshot audio
+    this.audio.playGunshot(
+      firearm.suppressed,
+      ac.hasSupersonicCrack,
+      Boolean(firearm.pellets && firearm.pellets > 1),
+      firearm.action,
+    );
+
+    // Muzzle smoke + flash sparks
+    this.spawnParticles(eyePos.x + fwd.x * 0.6, eyePos.y - 0.05 + fwd.y * 0.6, eyePos.z + fwd.z * 0.6, 5, 0xf2bf6d, 3.2, 0.06);
+
+    if (w.ammoInMag === 0) {
+      const ammoKey = getWeaponAmmoKey(w.code);
+      if (this.playMode === 'creative' || (this.ammoReserves[ammoKey] ?? 0) > 0) {
+        this.startReload();
+      }
+    }
+    this.emitHud();
+  }
+
+  private performMeleeSwing(heavyCleave: boolean): void {
+    if (this.meleeCooldown > 0) return;
+    const toolId = this.getActiveMeleeId();
+    const spec = MELEE_WEAPONS[toolId];
+    const staminaCost = heavyCleave ? spec.heavyStamina : spec.lightStamina;
+    if (this.player.bio.stamina < staminaCost * 0.5 && this.playMode !== 'creative') return;
+
+    this.player.bio.stamina = Math.max(0, this.player.bio.stamina - staminaCost * 0.7);
+    this.meleeCooldown = spec.swingSec;
+    this.viewmodel.triggerSwing();
+    this.audio.playMeleeCleave();
+
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+
+    const reach = spec.reachM + (heavyCleave ? 0.35 : 0);
+    const maxHits = heavyCleave ? spec.maxTargets : 1;
+    const damageScale = 1 + this.skills.zombies.level * 0.06;
+    const dmg = (heavyCleave ? spec.heavyDamage : spec.lightDamage) * damageScale;
+
+    let hitCount = 0;
+
+    // 1. Check infected targets in cleave arc
+    for (const inf of this.infected) {
+      if (!inf.alive || hitCount >= maxHits) continue;
+      const dx = inf.x - eye.x;
+      const dy = inf.y + (inf.archetype === 'crawler' ? 0.35 : 1.15) - eye.y;
+      const dz = inf.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > reach + 0.35) continue;
+      const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
+      if (dot < (heavyCleave ? 0.42 : 0.7)) continue;
+
+      const zone = dy > 0.12 ? 'head' : 'torso';
+      const ke = dmg * 22;
+      const res = applyInfectedBallisticHit(inf, zone, ke, 2, fwd.x, fwd.z);
+      this.spawnParticles(inf.x, inf.y + 1.1, inf.z, 7, 0x8a2420, 3.0, 0.06);
+      this.hitMarkerTimer = 0.2;
+      hitCount++;
+      if (res.killed) {
+        this.handleInfectedKilled(inf);
+      } else {
+        this.audio.playImpact('flesh');
+      }
+    }
+
+    // 2. Check raiders in cleave arc
+    for (const r of this.raiders) {
+      if (!r.alive || hitCount >= maxHits) continue;
+      const dx = r.x - eye.x;
+      const dy = r.y + 1.1 - eye.y;
+      const dz = r.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > reach + 0.35) continue;
+      const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
+      if (dot < (heavyCleave ? 0.42 : 0.7)) continue;
+      const res = applyRaiderHit(r, dy > 0.15 ? 'head' : 'torso', dmg * 20);
+      this.spawnParticles(r.x, r.y + 1.1, r.z, 7, 0x8f2420, 3.2, 0.06);
+      this.hitMarkerTimer = 0.2;
+      hitCount++;
+      if (res.killed) this.handleRaiderKilled(r);
+    }
+
+    // 3. Check animals in cleave arc
+    for (const a of this.wildlife) {
+      if (!a.alive || hitCount >= maxHits) continue;
+      const dx = a.x - eye.x;
+      const dy = a.y + 0.6 - eye.y;
+      const dz = a.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > reach + 0.4) continue;
+      const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
+      if (dot < (heavyCleave ? 0.45 : 0.72)) continue;
+      const res = applyAnimalHit(a, dmg * 20, eye.x, eye.z);
+      this.spawnParticles(a.x, a.y + 0.6, a.z, 6, 0x912622, 2.8, 0.06);
+      this.hitMarkerTimer = 0.18;
+      hitCount++;
+      if (res.killed) {
+        this.pushFeed(`Felled ${ANIMAL_SPECS[a.species].label} — press [F] to skin/loot.`);
+        addSkillXp(this.skills, 'hunting', 26);
+      }
+    }
+
+    // 4. Voxel hit (explosive barrel or instant fragile glass/foliage break)
+    const vox = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, reach + 0.4, true, false);
+    if (vox && hitCount === 0) {
+      if (vox.blockId === BLOCK_IDS.EXPLOSIVE_FUEL_BARREL) {
+        this.triggerBarrelExplosion(vox.vx, vox.vy, vox.vz);
+      } else {
+        const tr = getBlockTrait(vox.blockId);
+        if (tr && (tr.isFoliage || tr.isGlass || tr.isCrop || tr.isPickupNode)) {
+          this.breakVoxelAndCollect(vox.vx, vox.vy, vox.vz, vox.blockId, toolId);
+        }
+      }
+    }
+  }
+
+  private stepProgressiveBlockMining(dt: number): void {
+    const active = this.hotbarWheel[this.activeHotbarIndex];
+    const isMiningSlot = active && (active.kind === 'melee' || active.kind === 'empty_hand');
+    if (!this.mouseLeftDown || !isMiningSlot || this.isDrawingBow) {
+      this.miningTargetKey = null;
+      this.miningElapsed = 0;
+      this.miningBlockName = null;
+      return;
+    }
+
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 3.8, true, true);
+    if (!hit) {
+      this.miningTargetKey = null;
+      this.miningElapsed = 0;
+      this.miningBlockName = null;
+      return;
+    }
+
+    const toolId = this.getActiveMeleeId();
+    const key = `${hit.vx},${hit.vy},${hit.vz}`;
+    if (this.miningTargetKey !== key) {
+      this.miningTargetKey = key;
+      this.miningElapsed = 0;
+      this.miningTotalSec =
+        this.playMode === 'creative'
+          ? 0.08
+          : getBlockBreakTimeSec(hit.blockId, toolId, this.skills.woodcutting.level);
+      this.miningBlockName = getBlockCatalogItem(hit.blockId)?.name ?? 'Block';
+    }
+
+    this.miningElapsed += dt;
+
+    // Handsaw push-pull audio OR pickaxe/axe mining chips
+    if (toolId === 'handsaw') {
+      this.sawingAudioAccum -= dt;
+      if (this.sawingAudioAccum <= 0) {
+        this.sawingAudioAccum = 0.34;
+        this.audio.playHandsawStroke();
+      }
+    } else {
+      this.miningAudioAccum -= dt;
+      if (this.miningAudioAccum <= 0) {
+        this.miningAudioAccum = 0.28;
+        this.audio.playMiningChip();
+        this.spawnParticles(hit.hitX, hit.hitY, hit.hitZ, 3, 0xb5a488, 2.0, 0.045);
+      }
+    }
+
+    if (this.miningElapsed >= this.miningTotalSec) {
+      this.breakVoxelAndCollect(hit.vx, hit.vy, hit.vz, hit.blockId, toolId);
+      this.miningTargetKey = null;
+      this.miningElapsed = 0;
+      this.miningBlockName = null;
+    }
+  }
+
+  private breakVoxelAndCollect(
+    vx: number,
+    vy: number,
+    vz: number,
+    blockId: number,
+    toolId: MeleeWeaponId,
+  ): void {
+    const tr = getBlockTrait(blockId);
+    if (blockId === BLOCK_IDS.EXPLOSIVE_FUEL_BARREL) {
+      this.triggerBarrelExplosion(vx, vy, vz);
+      return;
+    }
+
+    this.world.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
+    this.recordVoxelDelta(vx, vy, vz, BLOCK_IDS.AIR);
+
+    // Pop any grass/flowers directly above
+    this.world.breakUnsupportedFoliageAbove(vx, vy, vz);
+
+    // Immediate canopy & trunk collapse when chopping any tree log!
+    if (tr?.isTreeLog) {
+      const removed = this.world.collapseUnsupportedTreeLeaves(vx, vy, vz);
+      if (removed > 0) {
+        const cx = (vx + 0.5) * VOXEL_SIZE;
+        const cy = (vy + 4) * VOXEL_SIZE;
+        const cz = (vz + 0.5) * VOXEL_SIZE;
+        this.spawnParticles(cx, cy, cz, 12, 0x4f7545, 2.8, 0.08);
+      }
+
+      if (toolId === 'handsaw') {
+        // Handsaw yields clean Milled Lumber planks!
+        const yieldCount = 3 + (this.skills.woodcutting.level >= 2 ? 1 : 0);
+        this.pouch.lumber += yieldCount;
+        this.pushFeed(`Handsawed log into +${yieldCount} Milled Lumber.`);
+      } else {
+        const yieldWood = 2 + (toolId === 'fire_axe' ? 1 : 0);
+        this.pouch.wood += yieldWood;
+        this.pushFeed(`Chopped +${yieldWood} Timber Logs.`);
+      }
+      const wc = addSkillXp(this.skills, 'woodcutting', 22);
+      if (wc.leveledUp) this.pushFeed(`${wc.skillLabel} Lv.${wc.newLevel}!`);
+    } else if (blockId === BLOCK_IDS.ROLL_FRONT_URANIUM_ORE || blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
+      if (blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
+        this.pouch.coal += 3;
+        this.pushFeed('Mined +3 Coal.');
+      } else {
+        this.pouch.lead += 2;
+        this.pushFeed('Extracted Uranium-Lead Ore (+2 Lead).');
+      }
+    } else if (blockId === BLOCK_IDS.CANNABIS_CROP) {
+      this.pouch.hemp += 2;
+      this.checkQuestInventoryProgress();
+      this.pushFeed('Harvested +2 Wild Hemp.');
+    } else if (blockId === BLOCK_IDS.PSILOCYBIN_MUSHROOM) {
+      this.pouch.mushrooms += 1;
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('psilocybin_mushroom', 1));
+      this.pushFeed('Collected Psilocybin Meadow Cap.');
+    } else if (blockId === BLOCK_IDS.YARROW) {
+      this.pouch.yarrowHerbs += 2;
+      this.checkQuestInventoryProgress();
+      this.pushFeed('Gathered +2 Mountain Yarrow.');
+    } else if (blockId === BLOCK_IDS.GROUND_ROCK_NODE) {
+      this.pouch.stone += 2;
+      this.pushFeed('Picked up +2 Field Stone.');
+    } else if (blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
+      this.pouch.wood += 2;
+      this.pushFeed('Gathered +2 Dry Pine Branches.');
+    } else if (!tr?.isTreeLeaf && !tr?.isFoliage) {
+      // 1-slot-per-block-type EFT stack!
+      const leftover = addItemToGrid(this.inventory.slots, makeBlockInventoryItem(blockId, 1));
+      if (leftover === 0) {
+        const cat = getBlockCatalogItem(blockId);
+        this.pushFeed(`Collected ${cat?.name ?? 'Block'} (stacked up to 64).`);
+      }
+    }
+
+    // Structural collapse check for walls/pillars
+    const res = solveStructuralCollapse(this.world, [{ vx, vy, vz }]);
+    if (res.detachedBodies.length > 0) {
+      this.detachedBodies.push(...res.detachedBodies);
+      this.spawnDebrisMeshes(res.detachedBodies);
+    }
+
+    if (tr?.isGlass) {
+      this.audio.playGlassShatter();
+    } else {
+      this.audio.playImpact(tr?.isTreeLog ? 'wood' : 'stone');
+    }
+    this.rebuildHotbarWheel();
+    this.remeshAllDirtySubchunks();
+    this.emitHud();
+  }
+
+  private triggerBarrelExplosion(vx: number, vy: number, vz: number, depth = 0): void {
+    if (depth > 3) return;
+    const res = this.world.detonateExplosion(vx, vy, vz, 4);
+    const wx = (vx + 0.5) * VOXEL_SIZE;
+    const wy = (vy + 0.5) * VOXEL_SIZE;
+    const wz = (vz + 0.5) * VOXEL_SIZE;
+
+    if (depth === 0) {
+      this.audio.playExplosionBoom();
+      this.trauma = Math.min(1, this.trauma + 0.75);
+      this.pushBanner('FUEL BARREL DETONATION!');
+    }
+    this.spawnParticles(wx, wy, wz, 28, 0xf28c3d, 7.5, 0.14);
+    this.spawnParticles(wx, wy + 0.5, wz, 16, 0x3b3530, 5.2, 0.18);
+
+    // Blast damage to zombies, raiders & player
+    for (const inf of this.infected) {
+      if (!inf.alive) continue;
+      const d = Math.hypot(inf.x - wx, inf.z - wz);
+      if (d < 5.5) {
+        const hit = applyInfectedBallisticHit(inf, 'torso', (1 - d / 6) * 4500, 4, (inf.x - wx) || 1, (inf.z - wz) || 1);
+        if (hit.killed) this.handleInfectedKilled(inf);
+      }
+    }
+    for (const r of this.raiders) {
+      if (!r.alive) continue;
+      const d = Math.hypot(r.x - wx, r.z - wz);
+      if (d < 5.5) {
+        const hit = applyRaiderHit(r, 'torso', (1 - d / 6) * 4500);
+        if (hit.killed) this.handleRaiderKilled(r);
+      }
+    }
+    const playerD = Math.hypot(this.player.x - wx, this.player.z - wz);
+    if (playerD < 5.5 && this.playMode !== 'creative') {
+      const armor = ARMOR_TIERS[this.equipables.armorTier];
+      const dmg = Math.round((1 - playerD / 6) * 58 * (1 - armor.damageReduction));
+      applyPlayerTrauma(this.player, 'thorax', dmg, 0.3, 0);
+      this.damageFlashTimer = 0.45;
+    }
+
+    if (res.burntCrops > 0) {
+      this.pushFeed(`Explosion scorched ${res.burntCrops} hemp plants into smoldering ash.`);
+    }
+
+    for (const next of res.chainCenters) {
+      this.triggerBarrelExplosion(next.vx, next.vy, next.vz, depth + 1);
+    }
+    this.remeshAllDirtySubchunks();
+  }
+
+  private tryPlaceSelectedBlock(): void {
+    const active = this.hotbarWheel[this.activeHotbarIndex];
+    const blockId = active?.kind === 'block' && active.blockId ? active.blockId : this.selectedBuildBlockId;
+    const blkCode = `block_${blockId}`;
+    const hasCount =
+      this.playMode === 'creative'
+        ? 99
+        : this.inventory.slots.reduce((acc, s) => acc + (s?.code === blkCode ? s.quantity : 0), 0);
+    if (hasCount <= 0) {
+      this.pushFeed('No remaining blocks of that type in backpack.');
+      return;
+    }
+
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, false, false);
+    if (!hit) return;
+
+    const px = hit.vx + hit.nx;
+    const py = hit.vy + hit.ny;
+    const pz = hit.vz + hit.nz;
+    if (!this.world.inBounds(px, py, pz)) return;
+
+    // Don't trap player inside placed solid voxel
+    const wx = (px + 0.5) * VOXEL_SIZE;
+    const wy = py * VOXEL_SIZE;
+    const wz = (pz + 0.5) * VOXEL_SIZE;
+    if (Math.hypot(wx - this.player.x, wz - this.player.z) < 0.42 && wy >= this.player.y - 0.1 && wy <= this.player.y + this.player.eyeHeight + 0.15) {
+      return;
+    }
+
+    this.world.setBlock(px, py, pz, blockId, true);
+    this.recordVoxelDelta(px, py, pz, blockId);
+    if (this.playMode !== 'creative') {
+      removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
+    }
+    this.audio.playImpact('wood');
+    this.rebuildHotbarWheel();
+    this.remeshAllDirtySubchunks();
+    this.emitHud();
+  }
+
+  private tryRemoveTargetedBlock(): void {
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, true, true);
+    if (!hit) return;
+    this.breakVoxelAndCollect(hit.vx, hit.vy, hit.vz, hit.blockId, this.playMode === 'creative' ? 'fire_axe' : 'crowbar');
+  }
+
+  // =========================================================================
+  // STRICT Crosshair-Only [F] Interact Prompt & Execution
+  // =========================================================================
+
+  private computeCrosshairTarget(): {
+    prompt: string | null;
+    action: (() => void) | null;
+  } {
+    const eyeX = this.player.x;
+    const eyeY = this.player.y + this.player.eyeHeight;
+    const eyeZ = this.player.z;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+
+    const voxHit = this.world.raycast(eyeX, eyeY, eyeZ, fwd.x, fwd.y, fwd.z, 3.8, true, true);
+    const maxOcclusionDist = voxHit ? voxHit.distanceM + 0.22 : 3.8;
+
+    // Helper for strict center-crosshair alignment (must aim cleanly at target + occluded by walls!)
+    const checkAimRay = (tx: number, ty: number, tz: number, maxRange: number, minDot = 0.945): number | null => {
+      const dx = tx - eyeX;
+      const dy = ty - eyeY;
+      const dz = tz - eyeZ;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > maxRange || dist > maxOcclusionDist || dist < 0.2) return null;
+      const dot = (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist;
+      if (dot < minDot) return null;
+      return dist;
+    };
+
+    let bestDist = Infinity;
+    let bestPrompt: string | null = null;
+    let bestAction: (() => void) | null = null;
+
+    // 1. Searchable World Containers (Luggage, Dressers, Shelves, Vault Lockers, Gun Cases, Ambulance Cabinet)
+    for (const c of this.containers) {
+      if (!c.searchable) continue;
+      const d = checkAimRay(c.x, c.y + 0.45, c.z, 3.4, 0.935);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Search ${c.label}`;
+        bestAction = () => this.openContainerModal(c);
+      }
+    }
+
+    // 2. Living Frontier Townsfolk NPCs
+    for (const npc of this.npcs) {
+      const d = checkAimRay(npc.x, npc.y + 1.25, npc.z, 3.6, 0.945);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Talk to ${npc.name} (${npc.role})`;
+        bestAction = () => this.openNpcDialogue(npc);
+      }
+    }
+
+    // 3. Fallen Corpses (Infected, Raiders, Animals, Grounded Birds)
+    for (const r of this.raiders) {
+      if (r.alive) continue;
+      const d = checkAimRay(r.x, r.y + 0.3, r.z, 3.4, 0.93);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Loot ${r.name}`;
+        bestAction = () => this.openCorpseLootModal(r.id, r.name, 'Outlaw Raider Corpse', r.lootGrid);
+      }
+    }
+    for (const inf of this.infected) {
+      if (inf.alive) continue;
+      const d = checkAimRay(inf.x, inf.y + 0.3, inf.z, 3.4, 0.93);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Loot ${inf.archetype.replace(/_/g, ' ')}`;
+        bestAction = () => {
+          const refInf = inf as InfectedEntity & { lootGrid?: Array<InventorySlotItem | null> };
+          if (!refInf.lootGrid) {
+            const kind: CorpseLootKind = inf.archetype === 'uranium_ghoul' ? 'ghoul' : 'zombie';
+            refInf.lootGrid = generateCorpseLootGrid(kind, inf.id, inf.archetype);
+          }
+          this.openCorpseLootModal(`inf_${inf.id}`, 'Infected Corpse', 'Search pockets & torn gear', refInf.lootGrid);
+        };
+      }
+    }
+    for (const a of this.wildlife) {
+      if (a.alive) continue;
+      const d = checkAimRay(a.x, a.y + 0.35, a.z, 3.4, 0.93);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        const spec = ANIMAL_SPECS[a.species];
+        bestPrompt = `[F] Harvest ${spec.label}`;
+        bestAction = () => {
+          const refA = a as WildlifeEntity & { lootGrid?: Array<InventorySlotItem | null> };
+          if (!refA.lootGrid) {
+            refA.lootGrid = generateCorpseLootGrid(a.species as CorpseLootKind, a.id);
+          }
+          this.openCorpseLootModal(`ani_${a.id}`, spec.label, 'Field dress carcass', refA.lootGrid);
+        };
+      }
+    }
+    for (const b of this.birds) {
+      if (b.alive || !b.grounded || b.harvested) continue;
+      const d = checkAimRay(b.x, b.y + 0.15, b.z, 3.4, 0.93);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Gather ${BIRD_SPECS[b.species].label}`;
+        bestAction = () => {
+          b.harvested = true;
+          this.pouch.rawPoultry += 1;
+          this.pouch.feathers += BIRD_SPECS[b.species].yieldFeathers;
+          addSkillXp(this.skills, 'hunting', 20);
+          this.audio.playGatherChime();
+          this.pushFeed(`Plucked ${BIRD_SPECS[b.species].label} (+1 Raw Fowl, +${BIRD_SPECS[b.species].yieldFeathers} Feathers).`);
+          this.wildlifeRenderer.sync(this.wildlife, this.birds);
+          this.emitHud();
+        };
+      }
+    }
+
+    // 4. Ground Pickup Loot Items
+    for (const l of this.worldLoot) {
+      if (l.pickedUp) continue;
+      const d = checkAimRay(l.x, l.y + 0.25, l.z, 3.4, 0.935);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Pick Up ${l.label}`;
+        bestAction = () => this.collectWorldLootItem(l);
+      }
+    }
+
+    // 5. Readable Wall Decals
+    for (const dec of this.genWorld.wallDecals) {
+      const d = checkAimRay(dec.x, dec.y, dec.z, 3.2, 0.95);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        bestPrompt = `[F] Read "${dec.title}"`;
+        bestAction = () => {
+          this.inspectedNote = dec;
+          this.setExternalModalOpen(false);
+          if (document.pointerLockElement === this.renderer.domElement) {
+            document.exitPointerLock?.();
+          }
+          this.emitHud();
+        };
+      }
+    }
+
+    // 6. Interactive Voxel Blocks Directly Under Center Crosshair!
+    if (voxHit && voxHit.distanceM < bestDist) {
+      const tr = getBlockTrait(voxHit.blockId);
+      if (tr?.isDoor || tr?.isTrapdoor) {
+        bestPrompt = `[F] ${tr.doorOpen ? 'Close' : 'Open'} ${getBlockCatalogItem(voxHit.blockId)?.name ?? 'Door'}`;
+        bestAction = () => this.toggleDoorOrTrapdoorAt(voxHit.vx, voxHit.vy, voxHit.vz);
+      } else if (tr?.workstationKind) {
+        const wk = tr.workstationKind;
+        bestPrompt = `[F] Use ${wk.toUpperCase()} Bench`;
+        bestAction = () => {
+          this.nearBench = wk;
+          this.onModalAction?.('toggle_drawer');
+        };
+      } else if (
+        voxHit.blockId === BLOCK_IDS.BERRY_BUSH_RIPE ||
+        voxHit.blockId === BLOCK_IDS.HUCKLEBERRY_BUSH_RIPE
+      ) {
+        bestPrompt = `[F] Harvest Berries`;
+        bestAction = () => {
+          this.world.setBlock(voxHit.vx, voxHit.vy, voxHit.vz, BLOCK_IDS.BERRY_BUSH_BARE, true);
+          this.world.berryRegrowQueue.push({ vx: voxHit.vx, vy: voxHit.vy, vz: voxHit.vz, timer: 45 });
+          this.pouch.berries += 2;
+          addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('huckleberries', 2));
+          this.audio.playGatherChime();
+          this.pushFeed('Gathered +2 Wild Berries.');
+          this.remeshAllDirtySubchunks();
+        };
+      } else if (voxHit.blockId === BLOCK_IDS.CANNABIS_CROP) {
+        bestPrompt = `[F] Harvest Wild Hemp`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      } else if (voxHit.blockId === BLOCK_IDS.PSILOCYBIN_MUSHROOM) {
+        bestPrompt = `[F] Pick Psilocybin Cap`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      } else if (voxHit.blockId === BLOCK_IDS.YARROW) {
+        bestPrompt = `[F] Gather Yarrow Herb`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      } else if (voxHit.blockId === BLOCK_IDS.GROUND_ROCK_NODE) {
+        bestPrompt = `[F] Pick Up Rock`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      } else if (voxHit.blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
+        bestPrompt = `[F] Pick Up Fallen Branch`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      }
+    }
+
+    return { prompt: bestPrompt, action: bestAction };
+  }
+
+  private performCrosshairInteract(): void {
+    const res = this.computeCrosshairTarget();
+    if (res.action) res.action();
+  }
+
+  private openContainerModal(cnt: WorldContainer): void {
+    if (!cnt.slots) {
+      const tier = mapContainerToLootTier(cnt);
+      const seed = Math.abs(Math.round(cnt.x * 131 + cnt.z * 977 + this.genWorld.seed));
+      cnt.slots = generateContainerLootGrid(tier, seed, 12);
+    }
+    this.openLootRef = { grid: cnt.slots, container: cnt };
+    this.openLootTarget = {
+      targetId: cnt.id,
+      kind: 'container',
+      title: cnt.label,
+      subtitle: 'Drag & drop or double-click items to move to your backpack',
+      slots: [...cnt.slots],
+    };
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.audio.playGatherChime();
+    this.emitHud();
+  }
+
+  private openCorpseLootModal(
+    id: string | number,
+    title: string,
+    subtitle: string,
+    grid: Array<InventorySlotItem | null>,
+  ): void {
+    this.openLootRef = { grid };
+    this.openLootTarget = {
+      targetId: String(id),
+      kind: 'corpse',
+      title,
+      subtitle,
+      slots: [...grid],
+    };
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.audio.playGatherChime();
+    this.emitHud();
+  }
+
+  private openNpcDialogue(npc: FrontierNpc): void {
+    this.checkQuestInventoryProgress();
+    const npcQuests = this.quests.filter((q) => npc.questIds.includes(q.id));
+    const idleText = npc.idleLines[Math.floor(Math.random() * npc.idleLines.length)] ?? npc.greeting;
+    this.activeNpcDialogue = {
+      npcId: npc.id,
+      npcName: npc.name,
+      npcRole: npc.role,
+      text: npcQuests.some((q) => q.status === 'available' || (q.status === 'active' && q.currentCount >= q.targetCount))
+        ? npc.greeting
+        : `${npc.greeting} ${idleText}`,
+      quests: npcQuests,
+    };
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    if (document.pointerLockElement === this.renderer.domElement) {
+      document.exitPointerLock?.();
+    }
+    this.emitHud();
+  }
+
+  private collectWorldLootItem(l: WorldLootItem): void {
+    l.pickedUp = true;
+    this.audio.playGatherChime();
+    if (l.kind === 'gun' && l.weaponCode) {
+      if (!this.ownedWeaponCodes.includes(l.weaponCode)) {
+        this.ownedWeaponCodes.push(l.weaponCode);
+      }
+      const w = this.weaponsByCode[l.weaponCode];
+      if (w && l.ammoInMag !== undefined) {
+        w.ammoInMag = Math.min(w.magCapacity, w.ammoInMag + l.ammoInMag);
+      }
+      const aKey = getWeaponAmmoKey(l.weaponCode);
+      this.ammoReserves[aKey] = (this.ammoReserves[aKey] ?? 0) + (l.reserveAmmo ?? 10);
+      addItemToGrid(this.inventory.slots, makeWeaponInventoryItem(l.weaponCode, l.label));
+      this.rebuildHotbarWheel();
+      const idx = this.hotbarWheel.findIndex((h) => h.weaponCode === l.weaponCode);
+      if (idx >= 0) this.selectHotbarIndex(idx);
+      this.pushBanner(`Picked Up ${l.label}!`);
+    } else if (l.kind === 'ammo') {
+      this.ammoReserves.rifle3006 += l.ammoAmount ?? 10;
+      this.ammoReserves.pistol9mm += l.ammoAmount ?? 10;
+      this.pushFeed(`Picked up +${l.ammoAmount ?? 10} mixed ammunition.`);
+    } else if (l.kind === 'bandage') {
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('bandage', 2));
+      this.pushFeed('Picked up 2× Hemostatic Bandage.');
+    } else if (l.kind === 'medkit') {
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('painkillers', 1));
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('bandage', 2));
+      this.pushFeed('Picked up Field First-Aid Kit.');
+    } else if (l.kind === 'ration') {
+      addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('ration', 1));
+      this.pushFeed('Picked up Canned Ranch Stew.');
+    } else {
+      this.pouch.iron += 2;
+      this.pouch.brass += 3;
+      this.pushFeed('Salvaged scrap iron & brass.');
+    }
+    this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
+    this.emitHud();
+  }
+
+  private toggleDoorOrTrapdoorAt(vx: number, vy: number, vz: number): void {
+    const id = this.world.getBlock(vx, vy, vz);
+    const swapMap: Record<number, number> = {
+      [BLOCK_IDS.PINE_DOOR_PANEL]: BLOCK_IDS.PINE_DOOR_OPEN,
+      [BLOCK_IDS.PINE_DOOR_OPEN]: BLOCK_IDS.PINE_DOOR_PANEL,
+      [BLOCK_IDS.IRON_DOOR_CLOSED]: BLOCK_IDS.IRON_DOOR_OPEN,
+      [BLOCK_IDS.IRON_DOOR_OPEN]: BLOCK_IDS.IRON_DOOR_CLOSED,
+      [BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED]: BLOCK_IDS.VAULT_BLAST_DOOR_OPEN,
+      [BLOCK_IDS.VAULT_BLAST_DOOR_OPEN]: BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED,
+      [BLOCK_IDS.WOOD_TRAPDOOR_CLOSED]: BLOCK_IDS.WOOD_TRAPDOOR_OPEN,
+      [BLOCK_IDS.WOOD_TRAPDOOR_OPEN]: BLOCK_IDS.WOOD_TRAPDOOR_CLOSED,
+      [BLOCK_IDS.VAULT_TRAPDOOR_CLOSED]: BLOCK_IDS.VAULT_TRAPDOOR_OPEN,
+      [BLOCK_IDS.VAULT_TRAPDOOR_OPEN]: BLOCK_IDS.VAULT_TRAPDOOR_CLOSED,
+    };
+
+    const nextId = swapMap[id];
+    if (nextId === undefined) return;
+
+    const queue: Array<[number, number, number]> = [[vx, vy, vz]];
+    const seen = new Set<string>([`${vx},${vy},${vz}`]);
+    while (queue.length > 0 && seen.size < 18) {
+      const [cx, cy, cz] = queue.shift()!;
+      this.world.setBlock(cx, cy, cz, nextId, false);
+      this.recordVoxelDelta(cx, cy, cz, nextId);
+      const dirs: Array<[number, number, number]> = [
+        [0, 1, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+      ];
+      for (const [dx, dy, dz] of dirs) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const nz = cz + dz;
+        const k = `${nx},${ny},${nz}`;
+        if (!seen.has(k) && this.world.getBlock(nx, ny, nz) === id) {
+          seen.add(k);
+          queue.push([nx, ny, nz]);
+        }
+      }
+    }
+
+    const opening =
+      nextId === BLOCK_IDS.PINE_DOOR_OPEN ||
+      nextId === BLOCK_IDS.IRON_DOOR_OPEN ||
+      nextId === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN ||
+      nextId === BLOCK_IDS.WOOD_TRAPDOOR_OPEN ||
+      nextId === BLOCK_IDS.VAULT_TRAPDOOR_OPEN;
+    this.audio.playDoorToggle(opening, id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN);
+    this.remeshAllDirtySubchunks();
+  }
+
+  // =========================================================================
+  // Main Loop & System Steps
+  // =========================================================================
+
+  private loop = (nowMs: number): void => {
+    if (this.disposed) return;
+    this.frameId = requestAnimationFrame(this.loop);
+
+    const rawDt = (nowMs - this.lastFrameMs) / 1000;
+    this.lastFrameMs = nowMs;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    this.simTime += dt;
+    this.fpsAvg = this.fpsAvg * 0.92 + (1 / Math.max(0.005, dt)) * 0.08;
+
+    if (this.mode === 'title') {
+      this.stepTitleOrbit(dt);
+    } else if (this.mode === 'playing') {
+      this.stepPlaying(dt);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  };
+
+  private stepTitleOrbit(dt: number): void {
+    const cx = this.genWorld.crashBeacon.x;
+    const cz = this.genWorld.crashBeacon.z;
+    const angle = this.simTime * 0.095;
+    const radius = 28;
+    const camX = cx + Math.cos(angle) * radius;
+    const camZ = cz + Math.sin(angle) * radius;
+
+    // Sample local max ground/tree canopy height so high-altitude orbit ALWAYS clears 2x2 giant pines!
+    let highestCanopyY = this.genWorld.crashBeacon.y + 17;
+    const cvx = Math.floor(cx / VOXEL_SIZE);
+    const cvz = Math.floor(cz / VOXEL_SIZE);
+    for (let dx = -24; dx <= 24; dx += 6) {
+      for (let dz = -24; dz <= 24; dz += 6) {
+        const g = this.world.getGroundHeightAt((cvx + dx) * VOXEL_SIZE, (cvz + dz) * VOXEL_SIZE);
+        if (g + 4.5 > highestCanopyY) highestCanopyY = g + 4.5;
+      }
+    }
+
+    this.camera.position.set(camX, highestCanopyY, camZ);
+    this.camera.lookAt(cx, this.genWorld.crashBeacon.y + 1.5, cz);
+    this.viewmodel.root.visible = false;
+
+    const moon = getMoonPhase(this.climate.dayCount);
+    this.skyAndClouds.update(dt, this.climate, this.camera.position, this.sunLight, this.hemiLight, this.fog, this.scene.background as THREE.Color, moon);
+    this.updateToneMappingExposure(dt);
+    this.syncCampfireMeshes();
+    this.propsRenderer.update(dt, this.simTime, cx, highestCanopyY, cz, false, true);
+  }
+
+  private stepPlaying(dt: number): void {
+    this.viewmodel.root.visible = true;
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    // Stream unlimited chunks gently around player
+    this.streamAccum += dt;
+    if (this.streamAccum >= 0.25) {
+      this.streamAccum = 0;
+      const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, 6, 13, 3);
+      for (const evicted of streamRes.evictedChunkKeys) {
+        this.removeSubchunkMeshes(evicted);
+      }
+      if (streamRes.newWallDecals.length > 0) {
+        this.decalManager.loadWallDecals(this.genWorld.wallDecals);
+      }
+      if (streamRes.newLoot.length > 0) {
+        this.worldLoot.push(...streamRes.newLoot);
+        this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
+      }
+      if (streamRes.newContainers.length > 0) {
+        this.containers.push(...streamRes.newContainers);
+        this.furnitureRenderer.sync(this.containers);
+      }
+      if (streamRes.newProps.length > 0) {
+        this.props.push(...streamRes.newProps);
+        this.propsRenderer.sync(this.props);
+      }
+      maintainInfiniteInfected(this.infected, this.world, this.player.x, this.player.z);
+      maintainInfiniteWildlife(this.wildlife, this.birds, this.world, this.player.x, this.player.z);
+    }
+
+    const prevDay = this.climate.dayCount;
+    stepClimate(this.climate, dt);
+    const moonPhase = getMoonPhase(this.climate.dayCount);
+    if (this.climate.dayCount !== prevDay) {
+      applyMoonPhaseHpScaling(this.infected, moonPhase.zombieHpMult);
+      if (moonPhase.isFullMoon) {
+        this.pushBanner('FULL MOON RISES — Infected & Wolves Empowered!');
+      }
+    }
+
+    // Active Weapon & Reload Tick
+    const activeWpn = this.getActiveWeaponState();
+    if (activeWpn) {
+      if (activeWpn.fireCooldown > 0) activeWpn.fireCooldown = Math.max(0, activeWpn.fireCooldown - dt);
+      if (activeWpn.reloadTimer > 0) {
+        activeWpn.reloadTimer -= dt;
+        if (activeWpn.reloadTimer <= 0) {
+          activeWpn.reloadTimer = 0;
+          const ammoKey = getWeaponAmmoKey(activeWpn.code);
+          const avail = this.playMode === 'creative' ? activeWpn.magCapacity : this.ammoReserves[ammoKey] ?? 0;
+          const needed = Math.max(0, activeWpn.magCapacity - activeWpn.ammoInMag);
+          const take = Math.min(avail, needed);
+          activeWpn.ammoInMag += take;
+          if (this.playMode !== 'creative') {
+            this.ammoReserves[ammoKey] = Math.max(0, avail - take);
+          }
+        }
+      }
+    }
+    if (this.meleeCooldown > 0) this.meleeCooldown = Math.max(0, this.meleeCooldown - dt);
+    if (this.isChargingMelee && this.mouseLeftDown) {
+      this.meleeChargeTime = Math.min(1.0, this.meleeChargeTime + dt);
+    }
+    if (this.isDrawingBow && this.mouseLeftDown) {
+      this.bowDrawTime = Math.min(0.65, this.bowDrawTime + dt);
+    }
+
+    // Character Input & Physics (Pause movement cleanly if UI modal is open!)
+    const pausedByUi = this.hasAnyModalOpen();
+    let moveForward = 0;
+    let moveRight = 0;
+    let leanTarget = 0;
+    let stanceTarget: Stance = 'stand';
+    let sprint = false;
+
+    if (!pausedByUi) {
+      if (this.keys.has('KeyW')) moveForward += 1;
+      if (this.keys.has('KeyS')) moveForward -= 1;
+      if (this.keys.has('KeyD')) moveRight += 1;
+      if (this.keys.has('KeyA')) moveRight -= 1;
+      if (this.keys.has('KeyQ')) leanTarget -= 1;
+      if (this.keys.has('KeyE')) leanTarget += 1;
+      if (this.keys.has('ControlLeft') || this.crouchToggled) stanceTarget = 'crouch';
+      if (this.proneToggled) stanceTarget = 'prone';
+      sprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && moveForward > 0 && !this.mouseRightDown;
+    }
+
+    const armorDef = ARMOR_TIERS[this.equipables.armorTier];
+    const packDef = BACKPACK_TIERS[this.equipables.backpackTier];
+    this.player.bio.clothingClo = 0.75 + armorDef.cloBonus;
+    this.player.bio.carriedMassKg = Math.max(2, this.inventory.slots.filter(Boolean).length * 0.85 - packDef.carryBonusKg * 0.25);
+
+    const phys = stepCharacterPhysics(
+      this.player,
+      {
+        moveForward,
+        moveRight,
+        sprint,
+        jumpJustPressed: this.jumpJustPressed,
+        jumpHeld: !pausedByUi && this.keys.has('Space'),
+        leanTarget,
+        stanceTarget,
+        enduranceLevel: this.skills.endurance.level,
+      },
+      this.world,
+      dt,
+    );
+    this.jumpJustPressed = false;
+
+    // Reward Endurance XP naturally as player sprints, swims, jumps & climbs
+    if (this.player.isSprinting || this.player.isSwimming || this.player.onLadder) {
+      const ex = addSkillXp(this.skills, 'endurance', dt * (this.player.isSwimming ? 4.5 : 2.6));
+      if (ex.leveledUp) this.pushFeed(`${ex.skillLabel} Lv.${ex.newLevel}!`);
+    }
+
+    if (phys.stepped) {
+      const under = this.world.getSurfaceBlockUnder(this.player.x, this.player.y, this.player.z);
+      const underTr = getBlockTrait(under);
+      const surfaceName = this.player.inWater
+        ? 'Water'
+        : under === BLOCK_IDS.SNOW_DRIFT || under === BLOCK_IDS.PACKED_SNOW
+          ? 'Snow'
+          : under === BLOCK_IDS.PINE_FLOOR_PLANK || under === BLOCK_IDS.PINE_LUMBER_WALL
+            ? 'Pine Lumber'
+            : under === BLOCK_IDS.WET_BENTONITE_CLAY || under === BLOCK_IDS.DRY_BENTONITE_CLAY
+              ? 'Bentonite'
+              : underTr && underTr.frictionMu >= 0.78
+                ? 'Granite'
+                : 'Dirt';
+      this.audio.playFootstep(surfaceName);
+      if (blockLeavesFootprint(under) && !this.player.inWater) {
+        this.decalManager.spawnFootprint(
+          this.player.x,
+          this.player.y,
+          this.player.z,
+          this.player.yaw,
+          under === BLOCK_IDS.SNOW_DRIFT || under === BLOCK_IDS.PACKED_SNOW
+            ? 'snow'
+            : under === BLOCK_IDS.WET_BENTONITE_CLAY || under === BLOCK_IDS.RIVER_SILT
+              ? 'mud'
+              : 'soil',
+        );
+      }
+    }
+    if (phys.swimStroke) this.audio.playSwimStroke();
+    if (phys.foliageRustle) this.audio.playFoliageRustle();
+    if (this.player.onLadder && Math.abs(this.player.vy) > 0.6 && Math.random() < dt * 3.5) {
+      this.audio.playLadderStep();
+    }
+
+    // Progressive Block Mining while holding LMB on tool/hand
+    if (!pausedByUi) {
+      this.stepProgressiveBlockMining(dt);
+    }
+
+    // Biometrics, Radiation & Thermal Coupling
+    const radShield = 1 - armorDef.radProtection;
+    const rawRad = this.propagation.sampleRadiationMsvH(this.world, this.player.x, this.player.y + 0.9, this.player.z);
+    const ambientRad = rawRad * radShield;
+    const activeLightDef = HANDHELD_LIGHTS[this.equipables.activeLight];
+    const lightWarmth = this.equipables.lightOn ? activeLightDef.warmthC : 0;
+    const radiantWarmth = this.propagation.sampleRadiantWarmthC(this.world, this.player.x, this.player.y + 0.8, this.player.z) + lightWarmth;
+
+    stepCharacterBiometrics(this.player, this.climate, radiantWarmth, ambientRad, this.world, dt);
+
+    // Torch ignition of nearby weed crops!
+    if (this.equipables.lightOn && activeLightDef.ignitesCrops && Math.random() < dt * 2.5) {
+      const cvx = Math.floor(this.player.x / VOXEL_SIZE);
+      const cvy = Math.floor((this.player.y + 0.6) / VOXEL_SIZE);
+      const cvz = Math.floor(this.player.z / VOXEL_SIZE);
+      for (let dz = -2; dz <= 2; dz++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          if (this.world.getBlock(cvx + dx, cvy, cvz + dz) === BLOCK_IDS.CANNABIS_CROP) {
+            this.world.setBlock(cvx + dx, cvy, cvz + dz, BLOCK_IDS.BURNT_CROP, true);
+            this.audio.playFireCrackle();
+            this.remeshAllDirtySubchunks();
+          }
+        }
+      }
+    }
+
+    // Barbed Wire / Spike Trap self/AI hazards
+    const pFootBlock = this.world.getBlock(Math.floor(this.player.x / VOXEL_SIZE), Math.floor((this.player.y + 0.2) / VOXEL_SIZE), Math.floor(this.player.z / VOXEL_SIZE));
+    if (this.playMode !== 'creative' && (pFootBlock === BLOCK_IDS.BARBED_WIRE_TRAP || pFootBlock === BLOCK_IDS.SPIKE_TRAP) && Math.random() < dt * 1.4) {
+      applyPlayerTrauma(this.player, 'leftLeg', 6, 0.2, 0);
+    }
+
+    if (!this.player.bio.alive && this.playMode !== 'creative') {
+      this.mode = 'dead';
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+      this.emitHud();
+      return;
+    }
+
+    // Geiger counter clicks near uranium / nuclear sludge
+    if (this.player.bio.currentRadRateMsvH > 0.4) {
+      this.geigerAccum -= dt * Math.min(18, 2 + this.player.bio.currentRadRateMsvH * 0.45);
+      if (this.geigerAccum <= 0) {
+        this.geigerAccum = 1;
+        this.audio.playGeigerClick();
+      }
+    }
+
+    // Player Handheld Light PointLight
+    if (this.equipables.lightOn && this.equipables.activeLight !== 'none') {
+      this.playerLight.color.setHex(activeLightDef.colorHex);
+      this.playerLight.intensity = activeLightDef.intensity;
+      this.playerLight.distance = activeLightDef.distance;
+    } else {
+      this.playerLight.intensity = 0;
+    }
+
+    // Voxel Water Flow, Fire, Leaf Decay & Regrowth
+    const waterMoved = this.propagation.stepWaterFlow(this.world, dt);
+    const fireParts = this.propagation.stepFire(this.world, dt, this.climate.windX, this.climate.windZ, this.climate.rainIntensity);
+    for (const fp of fireParts) {
+      this.spawnParticles(fp.x, fp.y, fp.z, 1, fp.type === 'ember' ? 0xf2a544 : 0x5c5854, 1.4, 0.08);
+    }
+    const decayedLeaves = this.propagation.stepLeafDecayAndRegrowth(this.world, dt);
+    for (const dl of decayedLeaves) {
+      this.spawnParticles(dl.x, dl.y, dl.z, 2, dl.colorHex, 1.2, 0.07);
+    }
+    if (waterMoved > 0 || decayedLeaves.length > 0 || this.world.dirtyKeys.size > 0) {
+      this.remeshAllDirtySubchunks();
+    }
+
+    // Periodic scent node for blood tracking
+    this.scentAccum += dt;
+    if (this.scentAccum >= 1.5) {
+      this.scentAccum = 0;
+      const totalBleed = Object.values(this.player.bio.zones).reduce((s, z) => s + z.bleeding, 0);
+      if (totalBleed > 0.05) {
+        this.scentNodes.push({ x: this.player.x, z: this.player.z, intensity: Math.min(1, totalBleed), age: 0 });
+        if (this.scentNodes.length > 24) this.scentNodes.shift();
+      }
+    }
+    for (let i = this.soundsAgeTick(dt); i >= 0; i--) {
+      void i;
+    }
+
+    // Projectiles vs Raiders check BEFORE stepBallistics advances positions
+    this.checkProjectilesAgainstRaiders(dt);
+
+    // Ballistics Step (Infected + Wildlife + Birds + Voxels)
+    const ballEvents = stepBallistics(
+      this.projectiles,
+      this.world,
+      this.infected,
+      this.climate.windX,
+      this.climate.windZ,
+      dt,
+      this.wildlife,
+      this.birds,
+    );
+    for (const ev of ballEvents) {
+      if (ev.type === 'infected_flesh' || ev.type === 'infected_kill') {
+        this.spawnParticles(ev.x, ev.y, ev.z, 9, 0x8f221e, 3.8, 0.06);
+        this.decalManager.spawnBloodDecal(ev.x, Math.max(0.2, ev.y - 0.5), ev.z, 0, 1, 0, 0.55);
+        this.hitMarkerTimer = 0.22;
+        this.audio.playImpact('flesh');
+        if (ev.type === 'infected_kill' && ev.infectedId !== undefined) {
+          const inf = this.infected.find((x) => x.id === ev.infectedId);
+          if (inf) this.handleInfectedKilled(inf);
+        }
+      } else if (ev.type === 'infected_armor_stop') {
+        this.spawnParticles(ev.x, ev.y, ev.z, 6, 0xf2c96d, 4.5, 0.045);
+        this.audio.playArmorClang();
+      } else if (ev.type === 'wildlife_hit' || ev.type === 'wildlife_kill') {
+        this.spawnParticles(ev.x, ev.y, ev.z, 8, 0x912420, 3.2, 0.06);
+        this.hitMarkerTimer = 0.2;
+        if (ev.type === 'wildlife_kill') {
+          this.pushFeed('Game downed — aim at carcass & press [F] to harvest.');
+          const h = addSkillXp(this.skills, 'hunting', 32);
+          if (h.leveledUp) this.pushFeed(`${h.skillLabel} Lv.${h.newLevel}!`);
+        }
+      } else if (ev.type === 'bird_kill') {
+        this.spawnParticles(ev.x, ev.y, ev.z, 8, 0x948978, 2.8, 0.06);
+        this.hitMarkerTimer = 0.2;
+        this.pushFeed('Bird shot down!');
+      } else if (ev.type === 'glass_shatter') {
+        this.spawnParticles(ev.x, ev.y, ev.z, 12, 0xa8d4e0, 4.2, 0.06);
+        this.audio.playGlassShatter();
+      } else if (ev.type === 'voxel_hit' || ev.type === 'voxel_penetrate' || ev.type === 'ricochet') {
+        if (ev.blockId === BLOCK_IDS.EXPLOSIVE_FUEL_BARREL && ev.brokenVoxel) {
+          this.triggerBarrelExplosion(ev.brokenVoxel.vx, ev.brokenVoxel.vy, ev.brokenVoxel.vz);
+        } else {
+          this.spawnParticles(ev.x, ev.y, ev.z, 5, ev.type === 'ricochet' ? 0xf2c96d : 0xa39580, 3.5, 0.045);
+          if (ev.type === 'ricochet') this.audio.playArmorClang();
+          else this.audio.playImpact('stone');
+        }
+      }
+    }
+
+    // AI Steps: Infected <-> Raiders <-> Townsfolk Mutual Faction Combat + Wildlife
+    const playerVuln = this.playMode !== 'creative';
+    const diffDmgMult = this.difficulty === 'scavenger' ? 0.72 : this.difficulty === 'hardcore' ? 1.45 : 1.0;
+    const diffDetectMult = this.difficulty === 'scavenger' ? 0.75 : this.difficulty === 'hardcore' ? 1.3 : 1.0;
+
+    const infRes = stepInfectedAI(
+      this.infected,
+      this.player,
+      this.world,
+      this.climate,
+      this.soundStimuli,
+      this.scentNodes,
+      dt,
+      playerVuln,
+      diffDmgMult,
+      this.raiders,
+      this.npcs,
+    );
+    if (infRes.playerHit) {
+      this.damageFlashTimer = 0.35;
+      this.trauma = Math.min(1, this.trauma + 0.35);
+      this.audio.playInfectedTelegraph();
+    }
+    if (infRes.raiderKilledId !== undefined) {
+      const deadRaider = this.raiders.find((x) => x.id === infRes.raiderKilledId);
+      if (deadRaider) {
+        this.spawnParticles(deadRaider.x, deadRaider.y + 1.0, deadRaider.z, 10, 0x8a2420, 3.2, 0.06);
+        this.pushFeed(`Infected mauled ${deadRaider.name}.`);
+      }
+    }
+    if (infRes.telegraphTriggered) {
+      this.audio.playInfectedTelegraph();
+    }
+    if (infRes.woodBreached) {
+      this.audio.playImpact('wood');
+      this.remeshAllDirtySubchunks();
+    }
+
+    const raiderRes = stepRaidersAI(
+      this.raiders,
+      this.player,
+      this.world,
+      dt,
+      playerVuln,
+      armorDef.damageReduction,
+      this.infected,
+      this.npcs,
+      diffDmgMult,
+      diffDetectMult,
+    );
+    this.raiderDetection = raiderRes.maxDetectionMeter;
+    this.raiderAlerted = this.raiders.some((r) => r.alive && r.state === 'combat' && Math.hypot(r.x - this.player.x, r.z - this.player.z) < 38);
+    for (const sh of raiderRes.shots) {
+      this.audio.playGunshot(false, true, false, 'semi');
+      this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2b55c, 2.8, 0.05);
+      if (sh.hitPlayer) {
+        this.damageFlashTimer = 0.4;
+        this.trauma = Math.min(1, this.trauma + 0.34);
+      } else if (sh.hitInfectedId !== undefined) {
+        this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
+        this.audio.playImpact('flesh');
+        if (sh.killedInfectedId !== undefined) {
+          const deadInf = this.infected.find((x) => x.id === sh.killedInfectedId);
+          if (deadInf) this.pushFeed(`${sh.raiderName} dropped an infected nearby.`);
+        }
+      }
+    }
+
+    // Armed Frontier Townsfolk Plaza Patrol & Defensive Rifle Fire
+    const npcShots = stepTownNpcsCombat(this.npcs, this.infected, this.raiders, this.world, dt);
+    for (const sh of npcShots) {
+      this.audio.playGunshot(false, true, false, 'semi');
+      this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2cb6c, 2.8, 0.05);
+      if (sh.hitInfectedId !== undefined || sh.hitRaiderId !== undefined) {
+        this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
+        if (sh.killedInfectedId !== undefined) {
+          this.pushFeed(`${sh.npcName} shot down an infected at the town perimeter.`);
+        } else if (sh.killedRaiderId !== undefined) {
+          const deadRaider = this.raiders.find((x) => x.id === sh.killedRaiderId);
+          if (deadRaider) this.handleRaiderKilled(deadRaider);
+        }
+      }
+    }
+
+    const isNight = this.climate.timeOfDayHours < 5.5 || this.climate.timeOfDayHours >= 19.5 || this.climate.preset === 'night' || this.climate.preset === 'full_moon';
+    const wildRes = stepWildlifeAndBirds(
+      this.wildlife,
+      this.birds,
+      this.world,
+      this.player,
+      this.infected,
+      dt,
+      isNight,
+      moonPhase.isFullMoon,
+      playerVuln,
+      armorDef.damageReduction,
+      diffDmgMult,
+    );
+    if (wildRes.predatorHit) {
+      this.damageFlashTimer = 0.35;
+      this.trauma = Math.min(1, this.trauma + 0.3);
+      this.pushFeed(`${wildRes.predatorHit.label} bit your ${wildRes.predatorHit.zone}!`);
+    }
+    if (wildRes.pattyDropped) {
+      const { vx: pvx, vy: gvy, vz: pvz, sproutedMushroom } = wildRes.pattyDropped;
+      if (this.world.getBlock(pvx, gvy, pvz) === BLOCK_IDS.AIR) {
+        this.world.setBlock(
+          pvx,
+          gvy,
+          pvz,
+          sproutedMushroom ? BLOCK_IDS.PSILOCYBIN_MUSHROOM : BLOCK_IDS.COW_PATTY,
+          true,
+        );
+        this.remeshAllDirtySubchunks();
+      }
+    }
+
+    // Check nearby workbench for crafting recipes
+    this.nearBench = this.detectNearbyWorkbench();
+
+    // Update Discovery & Map Fog of War
+    this.updateDiscoveryAroundPlayer();
+
+    // Update Crosshair-Only Interact Prompt
+    const crossTarget = this.computeCrosshairTarget();
+    this.collidesWithLootPrompt = crossTarget.prompt;
+
+    // Step Falling Structural Debris
+    if (this.detachedBodies.length > 0) {
+      stepDetachedBodies(this.world, this.detachedBodies, dt);
+      for (const b of this.detachedBodies) {
+        const grp = this.debrisMeshes.get(b.id);
+        if (grp) {
+          grp.position.set(b.cx, b.cy, b.cz);
+          grp.rotation.set(b.rotX, b.rotY, b.rotZ);
+        }
+      }
+    }
+
+    // Sync Dynamic Entity & Animated Prop Renderers
+    this.infectedRenderer.sync(this.infected);
+    this.wildlifeRenderer.sync(this.wildlife, this.birds);
+    this.raiderRenderer.sync(this.raiders);
+    this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, this.simTime);
+    this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
+    this.syncCampfireMeshes();
+    const isCalmWeather = this.climate.rainIntensity < 0.25 && this.climate.snowIntensity < 0.25;
+    this.propsRenderer.update(dt, this.simTime, this.player.x, this.player.y, this.player.z, isNight, isCalmWeather);
+
+    // Particles, Falling Needles & Precipitation
+    this.stepParticles(dt);
+    this.stepFallingLeaves(dt);
+    this.stepPrecipitation(dt);
+
+    // Camera Placement, Scope FOV Zoom & Viewmodel Rig
+    const activeSlotMode = this.hotbarWheel[this.activeHotbarIndex];
+    const isAimingNow = this.mouseRightDown && activeSlotMode?.kind === 'weapon' && !pausedByUi;
+    const scopeType = this.getActiveScopeType();
+    const targetFov = isAimingNow
+      ? scopeType === 'hunting_4x' ? 22 : scopeType === 'scout_3x' ? 32 : scopeType === 'red_dot' ? 58 : 54
+      : this.player.psilocybinTimer > 0
+        ? this.settings.fov + 5
+        : this.settings.fov;
+    this.currentFov += (targetFov - this.currentFov) * Math.min(1, dt * 14);
+    if (Math.abs(this.camera.fov - this.currentFov) > 0.05) {
+      this.camera.fov = this.currentFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    // Camera world transform with trauma shake & smooth visual step-up
+    const eyeY = this.player.y + this.player.eyeHeight + this.player.visualStepOffset;
+    const shakeMag = this.trauma * this.trauma * 0.065;
+    const shakePitch = shakeMag * Math.sin(this.simTime * 47);
+    const shakeYaw = shakeMag * Math.cos(this.simTime * 53);
+    this.trauma = Math.max(0, this.trauma - dt * 1.9);
+
+    this.camera.position.set(
+      this.player.x + this.player.leanOffsetX + this.player.bobOffsetX,
+      eyeY + this.player.bobOffsetY,
+      this.player.z + this.player.leanOffsetZ,
+    );
+    _euler.set(this.player.pitch + shakePitch, this.player.yaw + shakeYaw, this.player.bobRoll - this.player.lean * 0.08, 'YXZ');
+    this.camera.quaternion.setFromEuler(_euler);
+
+    // Measure muzzle wall distance for viewmodel cover tuck
+    const fwdCam = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const wallHit = this.world.raycast(this.camera.position.x, this.camera.position.y, this.camera.position.z, fwdCam.x, fwdCam.y, fwdCam.z, 1.5, false, false);
+    this.lastWallDist = wallHit ? wallHit.distanceM : 5;
+
+    const wpnReloadAlpha = activeWpn && activeWpn.reloadTimer > 0 ? 1 - activeWpn.reloadTimer / 1.7 : 0;
+    this.viewmodel.update({
+      dt,
+      ads: isAimingNow,
+      wallDistanceM: this.lastWallDist,
+      bobOffsetX: this.player.bobOffsetX,
+      bobOffsetY: this.player.bobOffsetY,
+      bobRoll: this.player.bobRoll,
+      heartRateBpm: this.player.bio.heartRateBpm,
+      leanAmount: this.player.lean,
+      timeSec: this.simTime,
+      isSwimming: this.player.isSwimming,
+      swimPhase: this.player.swimPhase,
+      onLadder: this.player.onLadder,
+      ladderPhase: this.player.ladderAnimPhase,
+      isSprinting: this.player.isSprinting,
+      reloadAlpha: wpnReloadAlpha,
+      chargeAlpha: this.isChargingMelee ? Math.min(1, this.meleeChargeTime / 0.5) : 0,
+      bowDrawAlpha: this.isDrawingBow ? Math.min(1, this.bowDrawTime / 0.65) : 0,
+      sawingActive: this.getActiveMeleeId() === 'handsaw' && this.mouseLeftDown && this.miningTargetKey !== null,
+      miningActive: this.miningTargetKey !== null && this.getActiveMeleeId() !== 'handsaw',
+      activeLight: this.equipables.activeLight,
+      lightOn: this.equipables.lightOn,
+      scopedHideViewmodel: isAimingNow && (scopeType === 'hunting_4x' || scopeType === 'scout_3x'),
+    });
+
+    // Sky, Clouds, Moon Lighting & Dynamic Exposure
+    this.skyAndClouds.update(dt, this.climate, this.camera.position, this.sunLight, this.hemiLight, this.fog, this.scene.background as THREE.Color, moonPhase);
+    this.updateToneMappingExposure(dt);
+
+    // Dynamic weather texture re-bake when snow/wetness changes significantly
+    if (Math.abs(this.climate.surfaceWetness - this.lastRemeshWeather.wet) > 0.25 || Math.abs(this.climate.surfaceSnowDust - this.lastRemeshWeather.snow) > 0.25) {
+      this.lastRemeshWeather = { wet: this.climate.surfaceWetness, snow: this.climate.surfaceSnowDust };
+    }
+
+    // Audio & Wilderness Ambience
+    const distRiverM = Math.abs(this.player.x - riverCenterVx(Math.floor(this.player.z / VOXEL_SIZE)) * VOXEL_SIZE);
+    let underRoof = false;
+    const pvx = Math.floor(this.player.x / VOXEL_SIZE);
+    const pvz = Math.floor(this.player.z / VOXEL_SIZE);
+    for (let vy = Math.floor((this.player.y + 1.8) / VOXEL_SIZE); vy < Math.min(this.world.sizeY, Math.floor((this.player.y + 8) / VOXEL_SIZE)); vy++) {
+      if (this.world.isSolid(pvx, vy, pvz)) {
+        underRoof = true;
+        break;
+      }
+    }
+    this.audio.updateAmbience(
+      this.climate.windSpeedMs,
+      underRoof,
+      distRiverM,
+      this.climate.rainIntensity > 0.25 || this.climate.snowIntensity > 0.25,
+      this.hasAnyModalOpen(),
+      dt,
+      isNight,
+    );
+
+    // Crash ELT quiet alarm beep when near crash clearing
+    const crashD = Math.hypot(this.player.x - this.genWorld.crashBeacon.x, this.player.z - this.genWorld.crashBeacon.z);
+    if (crashD < 32) {
+      this.eltBeepAccum -= dt;
+      if (this.eltBeepAccum <= 0) {
+        this.eltBeepAccum = 2.6;
+        this.audio.playPlaneEltBeep(crashD);
+      }
+    }
+
+    // Fire Crackle near campfires/active fires
+    if (this.propagation.activeFires.length > 0 || this.world.campfireVoxels.length > 0) {
+      this.fireAudioAccum -= dt;
+      if (this.fireAudioAccum <= 0) {
+        this.fireAudioAccum = 1.6;
+        const nearFire =
+          this.propagation.activeFires.some((f) => Math.hypot(f.vx * 0.5 - this.player.x, f.vz * 0.5 - this.player.z) < 9) ||
+          this.world.campfireVoxels.some((c) => Math.hypot(c.vx * 0.5 - this.player.x, c.vz * 0.5 - this.player.z) < 8);
+        if (nearFire) this.audio.playFireCrackle();
+      }
+    }
+
+    // Atmospheric Distant Woods Screams & Wolf Howls (2.2x more frequent on Full Moon!)
+    this.distantScreamAccum -= dt;
+    if (this.distantScreamAccum <= 0) {
+      this.distantScreamAccum = 28 + Math.random() * 24;
+      this.audio.playDistantWoodsScream(Math.random() < 0.5 ? 0 : 1);
+    }
+    this.distantWolfAccum -= dt * moonPhase.wolfHowlMult;
+    if (this.distantWolfAccum <= 0) {
+      this.distantWolfAccum = 22 + Math.random() * 20;
+      this.audio.playDistantWolfHowl(Math.random() < 0.5 ? 0 : 1);
+    }
+    this.zombieRaspAccum -= dt;
+    if (this.zombieRaspAccum <= 0) {
+      this.zombieRaspAccum = 5.5 + Math.random() * 5;
+      let nearestInf = 99;
+      for (const inf of this.infected) {
+        if (!inf.alive) continue;
+        const d = Math.hypot(inf.x - this.player.x, inf.z - this.player.z);
+        if (d < nearestInf) nearestInf = d;
+      }
+      if (nearestInf < 22) this.audio.playZombieAmbientRasp(nearestInf);
+    }
+
+    if (this.bannerTimer > 0) {
+      this.bannerTimer = Math.max(0, this.bannerTimer - dt);
+      if (this.bannerTimer === 0) this.bannerMsg = null;
+    }
+    if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
+    if (this.damageFlashTimer > 0) this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+
+    // Emit React HUD Snapshot at ~16 Hz
+    this.hudAccum += dt;
+    if (this.hudAccum >= 0.06) {
+      this.hudAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private soundsAgeTick(dt: number): number {
+    for (let i = this.soundStimuli.length - 1; i >= 0; i--) {
+      this.soundStimuli[i].age += dt;
+      if (this.soundStimuli[i].age > 2.5) this.soundStimuli.splice(i, 1);
+    }
+    for (let i = this.scentNodes.length - 1; i >= 0; i--) {
+      this.scentNodes[i].age += dt;
+      if (this.scentNodes[i].age > 18) this.scentNodes.splice(i, 1);
+    }
+    return -1;
+  }
+
+  private checkProjectilesAgainstRaiders(dt: number): void {
+    for (let pi = this.projectiles.length - 1; pi >= 0; pi--) {
+      const p = this.projectiles[pi];
+      if (!p.alive) continue;
+      const nx = p.x + p.vx * dt;
+      const ny = p.y + p.vy * dt;
+      const nz = p.z + p.vz * dt;
+      const dx = nx - p.x;
+      const dy = ny - p.y;
+      const dz = nz - p.z;
+      const segLen = Math.hypot(dx, dy, dz);
+      if (segLen < 1e-4) continue;
+      const ndx = dx / segLen;
+      const ndy = dy / segLen;
+      const ndz = dz / segLen;
+
+      for (const r of this.raiders) {
+        if (!r.alive) continue;
+        const proj = (r.x - p.x) * ndx + (r.z - p.z) * ndz;
+        if (proj < -0.2 || proj > segLen + 0.3) continue;
+        const ct = Math.max(0, Math.min(segLen, proj));
+        const cx = p.x + ndx * ct;
+        const cy = p.y + ndy * ct;
+        const cz = p.z + ndz * ct;
+        if (Math.hypot(cx - r.x, cz - r.z) <= 0.42 && cy >= r.y && cy <= r.y + 1.82) {
+          const speed = Math.hypot(p.vx, p.vy, p.vz);
+          const keJ = 0.5 * p.bulletMassKg * speed * speed;
+          const zone: 'head' | 'torso' | 'limbs' = cy - r.y > 1.44 ? 'head' : cy - r.y > 0.78 ? 'torso' : 'limbs';
+          const res = applyRaiderHit(r, zone, keJ);
+          this.spawnParticles(cx, cy, cz, 9, 0x8f221e, 3.6, 0.06);
+          this.hitMarkerTimer = 0.22;
+          this.audio.playImpact('flesh');
+          p.alive = false;
+          if (res.killed) this.handleRaiderKilled(r);
+          break;
+        }
+      }
+    }
+  }
+
+  private handleInfectedKilled(inf: InfectedEntity): void {
+    this.kills += 1;
+    const zSkill = addSkillXp(this.skills, 'zombies', 28);
+    if (zSkill.leveledUp) this.pushFeed(`${zSkill.skillLabel} Lv.${zSkill.newLevel}!`);
+    const drop = rollInfectedCorpseLoot(inf.archetype, inf.id);
+    if (drop.ammoRounds > 0) {
+      this.ammoReserves.pistol9mm += Math.max(1, Math.floor(drop.ammoRounds * 0.5));
+    }
+    this.pushFeed(`Downed ${inf.archetype.replace(/_/g, ' ')} — [F] loot corpse.`);
+  }
+
+  private handleRaiderKilled(r: RaiderEntity): void {
+    this.kills += 1;
+    addSkillXp(this.skills, 'zombies', 45);
+    for (const q of this.quests) {
+      if (q.status === 'active' && q.kind === 'clear_raiders') {
+        q.currentCount = Math.min(q.targetCount, q.currentCount + 1);
+      }
+    }
+    this.pushFeed(`Defeated ${r.name} — aim & press [F] to loot EFT gear!`);
+  }
+
+  private detectNearbyWorkbench(): WorkstationKind | null {
+    const pvx = Math.floor(this.player.x / VOXEL_SIZE);
+    const pvy = Math.floor((this.player.y + 0.5) / VOXEL_SIZE);
+    const pvz = Math.floor(this.player.z / VOXEL_SIZE);
+    for (let dy = -2; dy <= 3; dy++) {
+      for (let dz = -5; dz <= 5; dz++) {
+        for (let dx = -5; dx <= 5; dx++) {
+          const tr = getBlockTrait(this.world.getBlock(pvx + dx, pvy + dy, pvz + dz));
+          if (tr?.workstationKind) return tr.workstationKind;
+        }
+      }
+    }
+    return null;
+  }
+
+  private updateDiscoveryAroundPlayer(): void {
+    const cellX = Math.floor(this.player.x / 16);
+    const cellZ = Math.floor(this.player.z / 16);
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
+        this.discoveredCells.add(`${cellX + dx},${cellZ + dz}`);
+      }
+    }
+    this.genWorld.pois.forEach((poi, idx) => {
+      if (Math.hypot(poi.x - this.player.x, poi.z - this.player.z) < 42) {
+        const pid = `poi_${idx}`;
+        if (!this.discoveredPoiIds.has(pid)) {
+          this.discoveredPoiIds.add(pid);
+          this.pushFeed(`Discovered ${poi.name}!`);
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // Meshing, Lights, Particles & Debris Helpers
+  // =========================================================================
+
+  private clearMeshes(): void {
+    for (const key of Array.from(this.subchunkMeshes.keys())) {
+      this.removeSubchunkMeshes(key);
+    }
+    for (const grp of this.debrisMeshes.values()) {
+      this.debrisGroup.remove(grp);
+    }
+    this.debrisMeshes.clear();
+    for (const l of this.campfireLights) this.scene.remove(l);
+    this.campfireLights.length = 0;
+    for (const l of this.sludgeLights) this.scene.remove(l);
+    this.sludgeLights.length = 0;
+    for (const l of this.streetLampLights) this.scene.remove(l);
+    this.streetLampLights.length = 0;
+  }
+
+  private removeSubchunkMeshes(key: string): void {
+    const b = this.subchunkMeshes.get(key);
+    if (!b) return;
+    for (const m of [b.solid, b.cutout, b.glass, b.water]) {
+      if (m) {
+        this.terrainGroup.remove(m);
+        m.geometry.dispose();
+      }
+    }
+    this.subchunkMeshes.delete(key);
+  }
+
+  private remeshAllDirtySubchunks(): void {
+    if (this.world.dirtyKeys.size === 0) return;
+    const keys = Array.from(this.world.dirtyKeys);
+    for (const k of keys) {
+      const sc = this.world.chunkMap.get(k);
+      this.removeSubchunkMeshes(k);
+      if (!sc || (sc.isHomogeneous() && sc.uniformBlockId === BLOCK_IDS.AIR)) {
+        this.world.dirtyKeys.delete(k);
+        continue;
+      }
+      const geos = buildSubchunkGeometry(
+        this.world,
+        sc,
+        this.wytexArchive,
+        this.climate.surfaceWetness,
+        this.climate.surfaceSnowDust,
+      );
+      const bundle: SubchunkMeshBundle = {
+        centerX: (sc.cx + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
+        centerZ: (sc.cz + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
+      };
+      if (geos.solidGeo) {
+        const m = new THREE.Mesh(geos.solidGeo, this.wytexGpu.solidMaterial);
+        m.castShadow = !this.isSoftwareGl;
+        m.receiveShadow = true;
+        this.terrainGroup.add(m);
+        bundle.solid = m;
+      }
+      if (geos.cutoutGeo) {
+        const m = new THREE.Mesh(geos.cutoutGeo, this.wytexGpu.cutoutMaterial);
+        m.castShadow = !this.isSoftwareGl;
+        m.receiveShadow = true;
+        this.terrainGroup.add(m);
+        bundle.cutout = m;
+      }
+      if (geos.glassGeo) {
+        const m = new THREE.Mesh(geos.glassGeo, this.wytexGpu.glassMaterial);
+        m.renderOrder = 2;
+        this.terrainGroup.add(m);
+        bundle.glass = m;
+      }
+      if (geos.waterGeo) {
+        const m = new THREE.Mesh(geos.waterGeo, this.wytexGpu.waterMaterial);
+        m.renderOrder = 1;
+        m.receiveShadow = true;
+        this.terrainGroup.add(m);
+        bundle.water = m;
+      }
+      this.subchunkMeshes.set(k, bundle);
+      sc.dirty = false;
+      this.world.dirtyKeys.delete(k);
+    }
+  }
+
+  private syncWorldPointLights(): void {
+    for (const cf of this.world.campfireVoxels.slice(0, 6)) {
+      const pl = new THREE.PointLight(0xf5a24a, 2.2, 12, 1.8);
+      pl.position.set((cf.vx + 0.5) * VOXEL_SIZE, (cf.vy + 1.2) * VOXEL_SIZE, (cf.vz + 0.5) * VOXEL_SIZE);
+      this.scene.add(pl);
+      this.campfireLights.push(pl);
+    }
+    for (const cave of this.genWorld.ghoulCaves.slice(0, 4)) {
+      const sl = new THREE.PointLight(0x5ee05c, 1.65, 11, 1.6);
+      sl.position.set(cave.x, cave.y + 1.2, cave.z);
+      this.scene.add(sl);
+      this.sludgeLights.push(sl);
+    }
+    const streetLamps = this.props.filter((p) => p.kind === 'street_lamp');
+    for (const lamp of streetLamps.slice(0, 6)) {
+      const lp = new THREE.PointLight(0xffb963, 2.0, 14, 1.6);
+      lp.position.set(lamp.x, lamp.y + 3.2, lamp.z);
+      this.scene.add(lp);
+      this.streetLampLights.push(lp);
+    }
+  }
+
+  private syncCampfireMeshes(): void {
+    const active = this.world.campfireVoxels
+      .filter((c) => this.world.getBlock(c.vx, c.vy, c.vz) === BLOCK_IDS.CAMPFIRE_HEARTH)
+      .map((c) => ({
+        key: `${c.vx},${c.vy},${c.vz}`,
+        x: (c.vx + 0.5) * VOXEL_SIZE,
+        y: c.vy * VOXEL_SIZE,
+        z: (c.vz + 0.5) * VOXEL_SIZE,
+      }));
+    this.propsRenderer.syncCampfires(active, this.simTime);
+  }
+
+  private updateToneMappingExposure(dt: number): void {
+    const h = this.climate.timeOfDayHours;
+    const isDarkPreset = this.climate.preset === 'night' || this.climate.preset === 'full_moon';
+    const isDaytime = !isDarkPreset && h >= 7.5 && h <= 17.5;
+    const target = isDaytime
+      ? (this.climate.preset === 'blizzard' || this.climate.preset === 'fog' ? 1.12 : 1.24)
+      : (isDarkPreset || h < 5.5 || h >= 20 ? 0.98 : 1.12);
+    this.renderer.toneMappingExposure += (target - this.renderer.toneMappingExposure) * Math.min(1, dt * 2.5);
+  }
+
+  private spawnDebrisMeshes(bodies: DetachedCompoundBody[]): void {
+    const geo = new THREE.BoxGeometry(VOXEL_SIZE, VOXEL_SIZE, VOXEL_SIZE);
+    for (const b of bodies) {
+      const grp = new THREE.Group();
+      for (const rel of b.cells) {
+        const m = new THREE.Mesh(geo, this.wytexGpu.solidMaterial);
+        m.position.set(rel.rx, rel.ry, rel.rz);
+        grp.add(m);
+      }
+      grp.position.set(b.cx, b.cy, b.cz);
+      this.debrisGroup.add(grp);
+      this.debrisMeshes.set(b.id, grp);
+    }
+  }
+
+  private spawnParticles(x: number, y: number, z: number, count: number, colorHex: number, speed = 3.0, size = 0.06): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.z = z;
+      p.vx = (Math.random() - 0.5) * speed * 2;
+      p.vy = Math.random() * speed * 1.1;
+      p.vz = (Math.random() - 0.5) * speed * 2;
+      p.life = 0;
+      p.maxLife = 0.35 + Math.random() * 0.45;
+      p.size = size;
+      p.gravity = 9.5;
+      p.colorHex = colorHex;
+    }
+  }
+
+  private stepParticles(dt: number): void {
+    let any = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      any = true;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        _m4.makeTranslation(0, -999, 0);
+        this.particleMesh.setMatrixAt(i, _m4);
+        continue;
+      }
+      p.vy -= p.gravity * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      const sc = p.size * (1 - p.life / p.maxLife);
+      _m4.makeTranslation(p.x, p.y, p.z).scale(_s.set(sc, sc, sc));
+      this.particleMesh.setMatrixAt(i, _m4);
+      this.particleMesh.setColorAt(i, _c.setHex(p.colorHex));
+    }
+    if (any) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private stepFallingLeaves(dt: number): void {
+    this.leafSpawnAccum += dt;
+    if (this.leafSpawnAccum >= 0.14) {
+      this.leafSpawnAccum = 0;
+      const lx = this.player.x + (Math.random() - 0.5) * 26;
+      const lz = this.player.z + (Math.random() - 0.5) * 26;
+      const ly = this.player.y + 7 + Math.random() * 6;
+      const f = this.fallingLeaves[this.leafCursor];
+      this.leafCursor = (this.leafCursor + 1) % MAX_FALLING_LEAVES;
+      f.active = true;
+      f.x = lx;
+      f.y = ly;
+      f.z = lz;
+      f.vy = -0.55 - Math.random() * 0.4;
+      f.phase = Math.random() * 6.28;
+      f.spinX = (Math.random() - 0.5) * 2.2;
+      f.spinY = (Math.random() - 0.5) * 2.2;
+      f.spinZ = (Math.random() - 0.5) * 2.2;
+      f.life = 0;
+      f.maxLife = 5.5;
+      f.colorHex = Math.random() < 0.35 ? 0xb09644 : 0x527345;
+    }
+
+    for (let i = 0; i < MAX_FALLING_LEAVES; i++) {
+      const f = this.fallingLeaves[i];
+      if (!f.active) continue;
+      f.life += dt;
+      if (f.life >= f.maxLife || f.y < this.player.y - 2) {
+        f.active = false;
+        _m4.makeTranslation(0, -999, 0);
+        this.fallingLeafMesh.setMatrixAt(i, _m4);
+        continue;
+      }
+      f.phase += dt * 2.4;
+      f.x += (this.climate.windX * 0.12 + Math.sin(f.phase) * 0.45) * dt;
+      f.z += (this.climate.windZ * 0.12 + Math.cos(f.phase * 0.8) * 0.45) * dt;
+      f.y += f.vy * dt;
+      f.rx += f.spinX * dt;
+      f.ry += f.spinY * dt;
+      f.rz += f.spinZ * dt;
+      _euler.set(f.rx, f.ry, f.rz);
+      _q.setFromEuler(_euler);
+      _m4.compose(_v1.set(f.x, f.y, f.z), _q, _s.set(1, 1, 1));
+      this.fallingLeafMesh.setMatrixAt(i, _m4);
+      this.fallingLeafMesh.setColorAt(i, _c.setHex(f.colorHex));
+    }
+    this.fallingLeafMesh.instanceMatrix.needsUpdate = true;
+    if (this.fallingLeafMesh.instanceColor) this.fallingLeafMesh.instanceColor.needsUpdate = true;
+  }
+
+  private stepPrecipitation(dt: number): void {
+    const rain = this.climate.rainIntensity;
+    const snow = this.climate.snowIntensity;
+    this.precipPoints.visible = rain > 0.05 || snow > 0.05;
+    if (!this.precipPoints.visible) return;
+
+    const fallSpeed = snow > rain ? 2.8 : 13.5;
+    const mat = this.precipPoints.material as THREE.PointsMaterial;
+    mat.color.setHex(snow > rain ? 0xe8eff5 : 0x99aebc);
+    mat.size = snow > rain ? 0.14 : 0.09;
+
+    const arr = this.precipPositions;
+    const n = arr.length / 3;
+    const cx = this.player.x;
+    const cz = this.player.z;
+    for (let i = 0; i < n; i++) {
+      let x = arr[i * 3];
+      let y = arr[i * 3 + 1] - fallSpeed * dt;
+      let z = arr[i * 3 + 2];
+      x += this.climate.windX * 0.25 * dt;
+      z += this.climate.windZ * 0.25 * dt;
+      if (y < this.player.y - 2) {
+        y = this.player.y + 12 + Math.random() * 6;
+        x = cx + (Math.random() - 0.5) * 44;
+        z = cz + (Math.random() - 0.5) * 44;
+      }
+      if (x - cx > 22) x -= 44;
+      if (x - cx < -22) x += 44;
+      if (z - cz > 22) z -= 44;
+      if (z - cz < -22) z += 44;
+      arr[i * 3] = x;
+      arr[i * 3 + 1] = y;
+      arr[i * 3 + 2] = z;
+    }
+    this.precipPoints.geometry.attributes.position.needsUpdate = true;
+  }
+
+  // =========================================================================
+  // HUD Snapshot Emission
+  // =========================================================================
+
+  private pushBanner(msg: string): void {
+    this.bannerMsg = msg;
+    this.bannerTimer = 4.2;
+  }
+
+  private pushFeed(msg: string): void {
+    this.feedLog.unshift(msg);
+    if (this.feedLog.length > 6) this.feedLog.length = 6;
+  }
+
+  private emitHud(): void {
+    const activeSlot = this.hotbarWheel[this.activeHotbarIndex];
+    const activeWpn = this.getActiveWeaponState();
+    const biomeId = getBiomeAt(Math.floor(this.player.x / VOXEL_SIZE), Math.floor(this.player.z / VOXEL_SIZE), this.genWorld.seed);
+    const compassDeg = ((Math.round((-this.player.yaw * 180) / Math.PI) % 360) + 360) % 360;
+
+    let nearestPoi = 'Wilderness';
+    let bestPoiD = Infinity;
+    const mapPois: MapPoiEntry[] = this.genWorld.pois.map((p, idx) => {
+      const pid = `poi_${idx}`;
+      const d = Math.hypot(p.x - this.player.x, p.z - this.player.z);
+      if (d < bestPoiD) {
+        bestPoiD = d;
+        nearestPoi = `${p.name} (${Math.round(d)}m)`;
+      }
+      return {
+        id: pid,
+        name: p.name,
+        role: p.role,
+        kind: p.kind,
+        x: p.x,
+        z: p.z,
+        discovered: this.discoveredPoiIds.has(pid),
+        canFastTravel: p.kind === 'town' || p.kind === 'watchtower' || p.kind === 'crash',
+      };
+    });
+
+    let waypointBearingDeg: number | null = null;
+    let waypointDistM: number | null = null;
+    if (this.waypoint) {
+      const dx = this.waypoint.x - this.player.x;
+      const dz = this.waypoint.z - this.player.z;
+      waypointDistM = Math.hypot(dx, dz);
+      waypointBearingDeg = ((Math.round((Math.atan2(dx, -dz) * 180) / Math.PI) % 360) + 360) % 360;
+    }
+
+    const worldMap: WorldMapSnapshot = {
+      playerX: this.player.x,
+      playerZ: this.player.z,
+      playerYaw: this.player.yaw,
+      discoveredCells: Array.from(this.discoveredCells),
+      pois: mapPois,
+      npcs: this.npcs.map((n) => ({
+        id: n.id,
+        name: n.name,
+        role: n.role,
+        x: n.x,
+        z: n.z,
+        hasQuest: this.quests.some((q) => q.giverNpcId === n.id && q.status !== 'completed'),
+      })),
+      waypoint: this.waypoint,
+    };
+
+    const hWhole = Math.floor(this.climate.timeOfDayHours) % 24;
+    const mWhole = Math.floor((this.climate.timeOfDayHours % 1) * 60);
+    const timeOfDayStr = `${String(hWhole).padStart(2, '0')}:${String(mWhole).padStart(2, '0')}`;
+    const selectedBlkCat = getBlockCatalogItem(this.selectedBuildBlockId);
+    const usedSlots = this.inventory.slots.filter(Boolean).length;
+    const bloom = getAccuracyBloomFactor(this.player);
+
+    const isAimingNow = this.mouseRightDown && activeSlot?.kind === 'weapon' && !this.hasAnyModalOpen();
+
+    const snap: HudSnapshot = {
+      mode: this.mode,
+      playMode: this.playMode,
+      difficulty: this.difficulty,
+      fps: Math.round(this.fpsAvg),
+      pointerLocked: this.pointerLocked,
+      isFullscreen: Boolean(document.fullscreenElement),
+      bio: this.player.bio,
+      skills: this.skills,
+      equipables: this.equipables,
+      moonPhase: getMoonPhase(this.climate.dayCount),
+      inventorySlots: [...this.inventory.slots],
+      inventoryCapacity: this.inventory.capacity,
+      inventoryUsed: usedSlots,
+      hotbar: this.hotbarWheel,
+      activeHotbarIndex: this.activeHotbarIndex,
+      weaponCode: activeWpn?.code ?? '',
+      weaponName: activeSlot?.label ?? 'Empty Hands',
+      activeMeleeId: this.getActiveMeleeId(),
+      scopeType: this.getActiveScopeType(),
+      ammoInMag: activeWpn?.ammoInMag ?? 0,
+      magCapacity: activeWpn?.magCapacity ?? 0,
+      ammoReserve: activeWpn ? (this.ammoReserves[getWeaponAmmoKey(activeWpn.code)] ?? 0) : 0,
+      reloadProgress: activeWpn && activeWpn.reloadTimer > 0 ? Math.min(1, Math.max(0, 1 - activeWpn.reloadTimer / 1.7)) : 0,
+      bowDrawPct: this.isDrawingBow ? Math.min(1, this.bowDrawTime / 0.65) : 0,
+      chargeCleavePct: this.isChargingMelee ? Math.min(1, this.meleeChargeTime / 0.42) : 0,
+      isAiming: isAimingNow,
+      accuracyBloomPx: 8 + bloom * 22,
+      miningProgress: this.miningTargetKey ? Math.min(1, this.miningElapsed / Math.max(0.05, this.miningTotalSec)) : 0,
+      miningBlockName: this.miningBlockName,
+      buildMode: activeSlot?.kind === 'block',
+      selectedBlockId: this.selectedBuildBlockId,
+      selectedBlockName: selectedBlkCat?.name ?? 'Block',
+      selectedBlockTileId: selectedBlkCat?.voxelBlock?.wytexTileId ?? 0,
+      weatherPreset: this.climate.preset,
+      weatherLabel: this.climate.preset.replace(/_/g, ' ').toUpperCase(),
+      timeOfDayStr,
+      dayCount: this.climate.dayCount,
+      ambientTempC: this.climate.ambientTempC,
+      windSpeedMs: this.climate.windSpeedMs,
+      biomeId,
+      biomeLabel: BIOME_LABELS[biomeId],
+      nearestPoi,
+      compassDeg,
+      waypointBearingDeg,
+      waypointDistM,
+      raiderDetection: this.raiderDetection,
+      raiderAlerted: this.raiderAlerted,
+      infectedAlive: this.infected.filter((i) => i.alive).length,
+      infectedEliminated: this.kills,
+      raidersAlive: this.raiders.filter((r) => r.alive).length,
+      wildlifeAlive: this.wildlife.filter((w) => w.alive).length,
+      playerX: this.player.x,
+      playerY: this.player.y,
+      playerZ: this.player.z,
+      playerInWater: this.player.inWater,
+      isUnderwater: this.player.isUnderwater,
+      oxygenPct: this.player.oxygenPct,
+      onLadder: this.player.onLadder,
+      isCrouching: this.player.stance !== 'stand',
+      isSprinting: this.player.isSprinting,
+      stealthLevel: this.player.stealthVisibility,
+      stealthLabel:
+        this.player.stealthVisibility < 0.35
+          ? 'HIDDEN'
+          : this.player.stealthVisibility < 0.7
+            ? 'CONCEALED'
+            : 'EXPOSED',
+      psilocybinActive: this.player.psilocybinTimer > 0,
+      psilocybinSec: this.player.psilocybinTimer,
+      hempCalmSec: this.player.hempCalmTimer,
+      painkillerSec: this.player.painkillerTimer,
+      cbdHealSec: this.player.cbdHealTimer,
+      nearCraftingBench: this.nearBench,
+      pouch: { ...this.pouch },
+      hitMarkerTimer: this.hitMarkerTimer,
+      damageFlashTimer: this.damageFlashTimer,
+      interactPrompt: this.collidesWithLootPrompt,
+      activeBanner: this.bannerMsg,
+      feedLog: [...this.feedLog],
+      activeQuestsCount: this.quests.filter((q) => q.status === 'active').length,
+      quests: this.quests.map((q) => ({ ...q })),
+      openLootTarget: this.openLootTarget,
+      activeNpcDialogue: this.activeNpcDialogue,
+      worldMap,
+      characterName: this.characterName,
+      worldName: this.worldName,
+      worldSeed: this.genWorld.seed,
+    };
+
+    this.onHudUpdate(snap);
+  }
+
+  getInspectedNote(): WallDecalPlacement | null {
+    return this.inspectedNote;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    this.cleanupListeners();
+    this.audio.stopTitleMusic();
+    this.clearMeshes();
+    this.skyAndClouds.dispose();
+    this.furnitureRenderer.dispose();
+    this.propsRenderer.dispose();
+    this.raiderRenderer.dispose();
+    this.npcRenderer.dispose();
+    this.doorRenderer.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

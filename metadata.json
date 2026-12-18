@@ -1,0 +1,6 @@
+{
+  "name": "Highline — Wyoming Half-Voxel Survival",
+  "description": "A systemic 0.5m³ half-voxel Wyoming survival sandbox with custom .wytex LUT rendering, structural collapse physics, 2,000-item master catalog, realistic ballistics, coupled biometrics, and 10 grounded infected types.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

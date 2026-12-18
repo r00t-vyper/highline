@@ -1,0 +1,175 @@
+/**
+ * Shared UI Snapshot, Settings, Hotbar, Loot, Map & Dialogue Types
+ * Keeps React UI components and the Three.js GameEngine cleanly decoupled with zero circular imports.
+ */
+
+import { CharacterBiometrics } from './character';
+import { WorkstationKind, ResourcePouch } from './crafting';
+import { InventorySlotItem } from './inventory';
+import { FrontierQuest } from './npcs';
+import { EquipablesState, MoonPhaseInfo, SkillsState } from './progression';
+import { BiomeId, WeatherPreset, WorldPoiMetadata } from './worldGen';
+import { MeleeWeaponId, ScopeType } from './catalog';
+
+export type GameMode = 'title' | 'playing' | 'paused' | 'dead';
+export type PlayMode = 'survival' | 'creative';
+export type DifficultyMode = 'scavenger' | 'frontier' | 'hardcore';
+
+export interface GameSettings {
+  fov: number; // 65..105
+  mouseSensitivity: number; // 0.35..2.4
+  masterVolume: number; // 0..1
+  shadowsEnabled: boolean;
+  normalDofEnabled: boolean;
+  fullscreen: boolean;
+}
+
+export const DEFAULT_GAME_SETTINGS: GameSettings = {
+  fov: 76,
+  mouseSensitivity: 1.0,
+  masterVolume: 0.88,
+  shadowsEnabled: true,
+  normalDofEnabled: true,
+  fullscreen: false,
+};
+
+export interface HotbarWheelItem {
+  id: string;
+  label: string;
+  shortLabel: string;
+  kind: 'empty_hand' | 'melee' | 'weapon' | 'block' | 'medkit';
+  weaponCode?: string;
+  meleeId?: MeleeWeaponId;
+  blockId?: number;
+  wytexTileId?: number;
+  count?: number;
+  accentColor: string;
+}
+
+export interface OpenLootTarget {
+  targetId: string;
+  kind: 'container' | 'corpse';
+  title: string;
+  subtitle: string;
+  slots: Array<InventorySlotItem | null>;
+}
+
+export interface MapPoiEntry {
+  id: string;
+  name: string;
+  role: string;
+  kind: WorldPoiMetadata['kind'];
+  x: number;
+  z: number;
+  discovered: boolean;
+  canFastTravel: boolean;
+}
+
+export interface MapWaypoint {
+  x: number;
+  z: number;
+  label: string;
+}
+
+export interface WorldMapSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  discoveredCells: string[]; // "cx,cz" in 16m map cells
+  pois: MapPoiEntry[];
+  npcs: Array<{ id: string; name: string; role: string; x: number; z: number; hasQuest: boolean }>;
+  waypoint: MapWaypoint | null;
+}
+
+export interface NpcDialogueState {
+  npcId: string;
+  npcName: string;
+  npcRole: string;
+  text: string;
+  quests: FrontierQuest[];
+}
+
+export interface HudSnapshot {
+  mode: GameMode;
+  playMode: PlayMode;
+  difficulty: DifficultyMode;
+  fps: number;
+  pointerLocked: boolean;
+  isFullscreen: boolean;
+  bio: CharacterBiometrics;
+  skills: SkillsState;
+  equipables: EquipablesState;
+  moonPhase: MoonPhaseInfo;
+  inventorySlots: Array<InventorySlotItem | null>;
+  inventoryCapacity: number;
+  inventoryUsed: number;
+  hotbar: HotbarWheelItem[];
+  activeHotbarIndex: number;
+  weaponCode: string;
+  weaponName: string;
+  activeMeleeId: MeleeWeaponId;
+  scopeType: ScopeType;
+  ammoInMag: number;
+  magCapacity: number;
+  ammoReserve: number;
+  reloadProgress: number; // 0..1 when reloading
+  bowDrawPct: number; // 0..1 when drawing bow
+  chargeCleavePct: number; // 0..1 when charging melee cleave
+  isAiming: boolean;
+  accuracyBloomPx: number; // live crosshair spread pixels (~2s post-sprint settle)
+  miningProgress: number; // 0..1 Terraria progressive block break bar
+  miningBlockName: string | null;
+  buildMode: boolean;
+  selectedBlockId: number;
+  selectedBlockName: string;
+  selectedBlockTileId: number;
+  weatherPreset: WeatherPreset;
+  weatherLabel: string;
+  timeOfDayStr: string;
+  dayCount: number;
+  ambientTempC: number;
+  windSpeedMs: number;
+  biomeId: BiomeId;
+  biomeLabel: string;
+  nearestPoi: string;
+  compassDeg: number;
+  waypointBearingDeg: number | null;
+  waypointDistM: number | null;
+  raiderDetection: number; // 0..1 stealth meter when spotted by raiders
+  raiderAlerted: boolean;
+  infectedAlive: number;
+  infectedEliminated: number;
+  raidersAlive: number;
+  wildlifeAlive: number;
+  playerX: number;
+  playerY: number;
+  playerZ: number;
+  playerInWater: boolean;
+  isUnderwater: boolean;
+  oxygenPct: number;
+  onLadder: boolean;
+  isCrouching: boolean;
+  isSprinting: boolean;
+  stealthLevel: number; // 0 hidden .. 1 exposed
+  stealthLabel: string;
+  psilocybinActive: boolean;
+  psilocybinSec: number;
+  hempCalmSec: number;
+  painkillerSec: number;
+  cbdHealSec: number;
+  nearCraftingBench: WorkstationKind | null;
+  pouch: ResourcePouch;
+  hitMarkerTimer: number;
+  damageFlashTimer: number;
+  interactPrompt: string | null; // STRICT crosshair-only prompt
+  activeBanner: string | null;
+  feedLog: string[];
+  activeQuestsCount: number;
+  quests: FrontierQuest[];
+  openLootTarget: OpenLootTarget | null;
+  activeNpcDialogue: NpcDialogueState | null;
+  worldMap: WorldMapSnapshot;
+  characterName: string;
+  worldName: string;
+  worldSeed: number;
+}

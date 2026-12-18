@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Barlow Condensed', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    font-family: var(--font-sans);
+    background-color: #181715;
+    color: #ede7dc;
+    user-select: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-text-shadow {
+  text-shadow: 0 1px 3px rgba(12, 11, 10, 0.92), 0 0 1px rgba(12, 11, 10, 0.98);
+}
+
+/* Custom thin dark scrollbars for Field Kit / Catalog drawer */
+.highline-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.highline-scroll::-webkit-scrollbar-track {
+  background: rgba(24, 23, 21, 0.65);
+}
+.highline-scroll::-webkit-scrollbar-thumb {
+  background: rgba(168, 152, 130, 0.35);
+  border-radius: 3px;
+}
+.highline-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(198, 134, 72, 0.6);
+}

@@ -1,0 +1,274 @@
+# Project Specification: Systemic Half-Voxel Zombie Survival Sandbox (Wyoming)
+
+## 1. Core Philosophy: Non-Illusionary Simulation
+Design an open-world, first-person voxel survival sandbox combining the emergent building and destruction of Minecraft and 7 Days to Die with the gritty, grounded realism of DayZ and Project Zomboid, engineered to the systemic micro-detail standard of Red Dead Redemption 2 and GTA 6.
+- **Zero Illusionary Features:** Every mechanic must emerge from real underlying physical, thermodynamic, ballistic, acoustic, or biological rules—never scripted fakes or cosmetic stat bars.
+- **Modular, Data-Driven Architecture:** Every subsystem (custom texture renderer, world generation, structural physics, item catalog, ballistics, character physiology, infected AI) must be strictly decoupled, schema-driven, and built for effortless long-term expansion.
+
+## 2. World Scale & Voxel Physics
+- **Half-Scale Voxels (0.5m³):** Use 0.5m × 0.5m × 0.5m voxels (8x volumetric density compared to 1m voxel games) for authentic waist-high cover, doorways, firing ports, snowdrifts, and granular terrain deformation.
+- **Structural Load & Collapse:** Calculate real mass, compressive load, and shear stress across connected blocks. Destroying load-bearing supports causes realistic fracturing and physical debris collapse.
+- **Voxel Propagation:** Simulate material-dependent heat/fire spread, smoke airflow, fluid flow, snow accumulation, and radiation attenuation directly through the voxel grid.
+
+## 3. Custom Texture Renderer & Proprietary File Format
+- **Proprietary Binary Texture Format:** Architect a custom texture file format and dedicated voxel texture renderer optimized for high-density 0.5m worlds.
+- **Constrained RGB Color Space:** Encode pixel data using an optimized, bounded RGB value range / quantized palette lookup table (LUT) that eliminates unrestricted full-spectrum bloat, reduces VRAM bandwidth, and strictly enforces the cohesive, grounded color palette of the Wyoming high plains and Rockies.
+- **Dynamic Surface Channels:** Pack lightweight material metadata (roughness, porosity, hardness) alongside color indices to render procedural wetness, mud splatter, snow dusting, fire char, moss, and blood overlays without duplicating texture assets.
+
+## 4. Setting & Modular World Generation Platform (Wyoming)
+Build a deterministic, multi-pass procedural generation platform modeled after **Wyoming**, where each generation layer is an independent, swappable module:
+1. **Macro Tectonics & Elevation:** High plains, sagebrush basins, mountain ranges, river valleys, and eroded badlands.
+2. **Wyoming Geological Stratification:** Realistic depth and basin placement of **20 stone/mineral blocks** and **12 ore types** (including iron, copper, tin, coal, sulfur, lead, silver/gold, trona, advanced alloys, and roll-front uranium deposits).
+3. **Hydrology & Erosion:** Watersheds, creeks, alkaline flats, snowmelt rivers, and erosion gullies.
+4. **Pedology & Biomes:** Moisture- and elevation-driven distribution of **20 soil/ground types** (including slick wet bentonite clay and alpine scree), **6 native wood/leaf species** (Lodgepole Pine, Ponderosa Pine, Spruce, Douglas Fir, Aspen, Cottonwood), **12 grasses/ferns/shrubs** (sagebrush, prairie grasses, juniper), and **6 native flowers** (with medicinal/foraging properties).
+5. **Civil Infrastructure & Decay:** Procedural dirt/paved highway networks, cattle ranches, small rural towns, timber camps, coal/uranium mines, fire lookouts, missile silos, and National Guard checkpoints built natively at 0.5m scale.
+6. **Extreme Climate Simulation:** Severe diurnal temperature swings, high-velocity wind (affecting wind chill, audio carry, and bullet drift), blizzards with accumulating voxel snow, and dry-lightning wildfires.
+
+## 5. Data-Driven 2,000-Item Master Catalog
+Implement a unified, component-based item and block schema supporting **2,000 distinct items/blocks** (each carrying mass, volume, durability, thermal insulation, material hardness, and acoustic properties):
+- **82 Core Natural Voxel Blocks** (12 grass/fern, 6 flowers, 6 leaf blocks, 6 wood logs, 20 dirt/grass/soil, 20 stone/mineral, 12 ores).
+- **318 Processed & Architectural Blocks** (lumber, steel, concrete, tin, insulation, doors, windows, traps, lead shielding).
+- **260 Firearms, Melee Weapons, Ammunition Loads & Attachments** (civilian/ranch, LE, rare military, handloaded ammo, optics, mags, suppressors).
+- **260 Layered Clothing, Cold-Weather Gear, Armor & Load-Bearing Rigs.**
+- **240 Raw Materials, Smelted Ingots, Alloys, Chemicals & Nuclear/Utility Components.**
+- **220 Tools, Hardware, Smithing/Reloading Gear, Electronics & Camp Utilities.**
+- **220 Food, Potable/Snowmelt Water, Native Game Cuts, Wild Herbs & Crops.**
+- **180 Vehicle, Generator & Machinery Parts.**
+- **120 Medical, Trauma & Radiation Treatment Supplies.**
+- **100 Workstations, Forges, Containers & World Furniture.**
+
+## 6. In-Depth Character Controller
+Build a physics-grounded first-person character controller featuring:
+- **Full-Body Presence & Micro-Terrain Kinematics:** Procedural foot IK across 0.5m steps/slopes, smooth vaulting/mantling, stand/crouch/prone stances, and granular left/right leaning that shifts physical posture, camera pivot, and hitbox exposure.
+- **Weight, Inertia & Traction:** Acceleration, deceleration, turn inertia, stamina drain, and footstep volume scale dynamically with carried mass, gear bulk, and ground surface traction (wet bentonite mud, deep snow, gravel, dry stone).
+- **Biometrics & Localized Trauma:** Per-limb health, bleeding, fractures, core body temperature/hypothermia, wetness, calorie/hydration balance, heart rate, adrenaline effects on steadiness, and radiation exposure.
+
+## 7. Realistic Weapon & Ballistics System
+Design a grounded firearm framework modeled on real-world Wyoming weapon availability (abundant hunting/ranch bolt-actions, lever-actions, shotguns, revolvers, civilian ARs; rare LE/National Guard gear; late-game smithed/hand-reloaded ammo):
+- **Dynamic Handling & Viewmodel:** Customizable ADS/hipfire FOV scaling, procedural sway, breathing cycles, weight-based inertia lag, and physical barrel collision/tucking against 0.5m cover.
+- **Physical Recoil & Ergonomics:** Multi-axis recoil (camera kick, muzzle climb, rearward impulse, stance/lean stability) governed by cartridge energy, rifle weight, attachments, and character fatigue.
+- **Authentic Mechanics & Terminal Ballistics:** Real height-over-bore projectile origin, detachable/internal/tube magazine loading, chambered rounds, fouling/cold-weather jamming, realistic suppressor acoustics (supersonic crack vs. subsonic rounds), bullet drop, wind drift, ricochet, and material-accurate penetration across all voxel densities.
+
+## 8. Grounded Infected System (10 DayZ-Style Types — No Sci-Fi Specials)
+Implement **10 strictly realistic infected types** with zero supernatural or L4D2-style "special" abilities. Behavior is governed strictly by human biomechanics, infection stiffness, physical mass, and worn clothing/armor:
+1. **Fresh Sprinter** (fast, erratic, agile over 0.5m obstacles, low protection)
+2. **Shambler** (slow, stiff, relentless endurance)
+3. **Brisk Walker / Jogger** (medium pace, bursts into lunging jog on sight)
+4. **Crawler / Crippled** (leg-damaged, low profile in sagebrush/rubble)
+5. **Frail / Exposed** (lightweight, quiet, easily staggered, slowed by freezing weather)
+6. **Ranch Hand / Heavy** (high mass, stagger-resistant, strong door/barricade breaching)
+7. **Winter-Clad / Trapper** (heavy insulated layers absorb blunt/slash/birdshot damage)
+8. **Miner / Industrial** (hard hat deflects weak head hits, loud steel-toe boots, reflective vest)
+9. **County Sheriff / Deputy** (soft Kevlar vest stops handgun/buckshot torso shots)
+10. **National Guard / Military** (ballistic plates and helmet stop standard rifle rounds on protected zones; loud gear rattle; rare military POIs)
+- **Sensory Perception Only:** Infected rely exclusively on line-of-sight, voxel-occluded sound propagation, light levels, and blood/scent trails—never omniscient tracking.
+
+This specification defines a true systemic simulation—no scripted shortcuts, unified physical rules, and a cohesive Wyoming setting at **8× standard voxel resolution (0.5m³)**. 
+
+Below is the **Master Technical Design Document (TDD) & System Architecture Blueprint** translating all eight pillars into concrete data layouts, algorithms, memory budgets, file specifications, and module boundaries.
+
+---
+
+## 1. Engine Architecture & 0.5m³ Memory Strategy
+
+At 0.5m³ resolution, a 16m × 16m × 16m volume contains $32^3 = 32,768$ voxels. Naive flat arrays or per-voxel heap objects will immediately exhaust RAM and cache bandwidth.
+
+### Core Architectural Rules
+- **ECS / Data-Oriented Design (DOD):** Strict separation between static immutable asset definitions (read-only lookup tables), chunked voxel storage (Structure-of-Arrays), and active dynamic entities.
+- **Chunk Topology:** Divide the world into **32³ Subchunks** (`16m × 16m × 16m` world space), grouped vertically into **Columns** (`16m × 256m × 16m`, or 16 subchunks tall) for worldgen/weather, and spatially indexed via **Regions** (`512m × 512m` on disk).
+- **Palette-Compressed Subchunk Storage:**
+  - *Homogeneous subchunks* (deep bedrock, open sky): **0 bytes** of voxel array (1 header flag + `uint16_t uniform_block_id`).
+  - *Heterogeneous subchunks*: Local subchunk palette mapping `0..K` local indices to global `uint16_t block_id`. Bit-pack indices (`1, 2, 4, 8, or 12 bits/voxel`) dynamically based on `K`.
+  - *Sparse Sidecar Channels* (allocated only when non-default values exist in a subchunk):
+    - `Integrity[32³]` (`uint8_t`, fraction of block's max HP)
+    - `OrientationAndState[32³]` (`uint8_t`, 3-bit rotation + 5-bit block-specific state like door angle/snow height/fluid level)
+    - `EnvField[32³]` (`uint32_t` packed: `10-bit temp_kelvin`, `6-bit moisture`, `6-bit char/soot`, `5-bit smoke_density`, `5-bit radiation_log`)
+
+### Cross-Subsystem Event & Tick Cadence
+| Subsystem | Update Frequency | Execution Model |
+| :--- | :--- | :--- |
+| Character Physics, Ballistics, Audio Ray/Portal | Fixed `60–120 Hz` | Multithreaded job graph |
+| Structural Load Solver & Collapse | Budgeted `2.0 ms/frame` | Dirty-island priority queue |
+| Voxel Propagation (Fire, Heat, Smoke, Water) | Staggered `4–10 Hz` (active chunks) | Cellular automata / Staggered PDE |
+| Climate & Wind Grid | `0.5–1 Hz` | Coarse 4m–16m grid + local occlusion |
+| Character Biometrics & Infected Sensory AI | `2–10 Hz` (distance-LOD scaled) | Batch-updated SoA arrays |
+
+---
+
+## 2. Structural Physics & Voxel Propagation
+
+### Incremental Load & Fracture Solver (No Fake Flood-Fill)
+To simulate real compressive load and shear stress at 60 FPS without solving a global finite-element matrix every frame:
+1. **Material Structural Constants:** Every voxel block defines `density_kg_m3`, `compressive_limit_kpa`, `shear_limit_kpa`, and `tensile_transfer_ratio` (e.g., steel beams carry high lateral tension/cantilever; dry-stacked stone carries high compression but near-zero tension).
+2. **Dirty-Island Relaxation:** When a block is destroyed, damaged, or placed, enqueue connected non-bedrock neighbors into a **Load Island Solver** (bounded by frame budget):
+   - **Pass 1 (Top-Down Gravity Accumulation):** Each voxel accumulates its own mass ($0.125 \times \rho \times g$) plus downward force from voxels above, distributing load downward and laterally across valid shear connections weighted by stiffness.
+   - **Pass 2 (Support Reaction & Stress Check):** Bedrock/terrain-anchored voxels act as infinite sinks. Calculate per-voxel axial compressive stress $\sigma_c$ and lateral shear stress $\tau$.
+   - **Pass 3 (Fracture & Detachment):**
+     - If $\sigma_c > \sigma_{\text{max}}$ (e.g., wooden wall crushed under concrete roof), the overstressed block shatters into rubble/debris.
+     - Any connected sub-graph with zero path to anchored ground—or whose cantilever shear exceeds $\tau_{\text{max}}$—detaches cleanly into a **Voxel Compound Rigid Body** (computing real center of mass and inertia tensor $I$), falling, rotating, and fracturing upon impact velocity.
+
+### Non-Illusionary Voxel Propagation
+- **Thermodynamics & Fire:** Conduction uses each material's thermal conductivity $k$; upward convection transfers heat into air voxels above. When a flammable voxel exceeds `ignition_temp` and neighboring air has `oxygen > threshold`, combustion triggers—consuming fuel mass, generating heat + buoyant smoke, and degrading the block texture into char before turning to ash/air.
+- **Snow Accumulation & Drifts:** Wind vector $\vec{W}$ advects snow particles over terrain/roof heightfields. Snow settles preferentially in leeward wind-shadows (behind 0.5m ridges, fences, and walls) and slides down slopes exceeding the block's angle of repose.
+- **Radiation Attenuation:** Sources (uranium ore pockets, breached nuclear/silo components) emit flux attenuated per step through the voxel grid using Beer-Lambert absorption ($I = I_0 e^{-\mu \Delta x}$) parameterized by each block's atomic density (air $\approx 0$, pine wood low, concrete moderate, lead shielding near-total).
+
+---
+
+## 3. Custom Texture Renderer & Proprietary Format (`.wytex`)
+
+### Binary Container Layout (`.wytex`)
+Designed for zero-bloat VRAM footprint and strict color cohesion across thousands of 0.5m surfaces:
+
+```text
+[Header: 32 bytes]
+  magic[4]         = "WYTX"
+  version          = uint16
+  flags            = uint16 (tiling_mode, cutout_alpha, emissive)
+  tile_resolution  = uint16 (e.g., 16x16 or 32x32 per 0.5m face)
+  tile_count       = uint16 (number of textures in atlas/array)
+  mip_count        = uint8
+  lut_id           = uint8  (references master Wyoming palette)
+  reserved[18]
+
+[Master Wyoming LUT Chunk] (if embedded/override)
+  256 entries × 3 bytes (RGB8 bounded) = 768 bytes
+  (Constrained via OKLab perceptual quantization to realistic Wyoming hues:
+   iron oxides, granite grays, sage greens, weathered timber, snow/ash—zero neon/oversaturated RGB)
+
+[Per-Tile Metadata Table: tile_count × 8 bytes]
+  base_roughness, base_porosity, hardness, normal_strength, flags
+
+[Texel Payload per Tile + Mips: 2 bytes per texel]
+  Byte 0: uint8  palette_index     (0..255 into constrained Wyoming LUT)
+  Byte 1: uint8  packed_channels:
+          [bits 0..2] local_roughness_offset (3 bits)
+          [bits 3..4] local_porosity         (2 bits: drives wetness darkening & mud cling)
+          [bits 5..6] micro_height / AO      (2 bits: used for crevice snow/dirt settling & normal deriv)
+          [bit  7]    cutout / emissive_flag (1 bit)
+```
+
+### Rendering Pipeline & Dynamic Surface Overlays
+- **Memory Cost:** At `16×16` texels per 0.5m face (3.1cm/texel crispness), each texture tile + full mip chain takes **~682 bytes** uncompressed in a single `R16_UINT` `Texture2DArray`! Even 1,000 unique block textures occupy **< 700 KB** in VRAM.
+- **Meshing:** Greedy meshing across homogeneous `(block_id, face_normal)` planes, splitting only when dynamic state differs significantly, or using **per-face dynamic overlay buffers** (packing 4×4 or 1×1 per-voxel `wetness`, `char`, `snow`, `blood`, `moss` intensities via chunk SSBO lookup in the fragment shader).
+- **Shader Evaluation (Zero Duplicate Assets):**
+  1. Decode `palette_index` $\to$ constrained RGB; reconstruct micro-normal from `micro_height` neighbors.
+  2. Apply **Wetness**: Darken albedo proportional to `porosity` (sandstone/dirt darkens up to 55%; slick wet bentonite clay drops roughness to `0.08` for mirror puddles).
+  3. Apply **Snow Dusting**: Accumulate on `world_normal.y > 0.4` masked into low `micro_height` crevices first.
+  4. Apply **Fire Char / Blood / Moss**: Procedurally masked via noise + `EnvField` voxel values without storing extra texture variants.
+
+---
+
+## 4. Wyoming Modular World Generation Platform
+
+Each pass operates deterministically from `WorldSeed64` through a strict `IWorldGenModule` interface writing to layered spatial buffers (`MacroGrid 16m` $\to$ `MesoGrid 2m` $\to$ `VoxelSubchunk 0.5m`):
+
+1. **Macro Tectonics & Elevation:**
+   - Generates Laramide fault-block uplifts (Wind River / Tetons analogs), flat sagebrush basins (Great Divide / Red Desert), deeply incised canyons, and wind-eroded badlands.
+2. **Geological Stratification (20 Stones + 12 Ores):**
+   - Simulates tilted/folded sedimentary strata over igneous/metamorphic basement: *granite, basalt, gneiss, quartzite, sandstone, siltstone, mudstone, shale, oil shale, limestone, dolomite, travertine, chert, obsidian, pumice, tuff, evaporite, trona beds, coal-bearing clastics, scoria/clinker*.
+   - Places **12 ore types** by geological genesis rather than random noise: *hematite/magnetite (iron), chalcopyrite/malachite (copper), cassiterite (tin), bituminous/sub-bituminous coal seams, native sulfur (geothermal vents), galena (lead), native silver/gold (quartz veins), trona (evaporite basins), nickel/chromite/molybdenum (deep igneous alloys), and roll-front uranium (sandstone redox boundaries)*.
+3. **Hydrology & Erosion:**
+   - Hydraulic flow accumulation carves snowmelt creeks, braided rivers, oxbows, and endorheic alkaline flats. Shales intersecting water tables generate exposed **wet bentonite clay** pockets.
+4. **Pedology & Ecology (20 Soils, 6 Trees, 12 Shrubs/Grasses, 6 Flowers):**
+   - Elevation + solar aspect + soil moisture + alkalinity map 20 ground blocks (loam, sandy sage soil, alkaline crust, bentonite clay, alpine scree, peat, permafrost, ash, gravel, etc.).
+   - Vegetation rules place **Lodgepole Pine, Ponderosa Pine, Engelmann Spruce, Douglas Fir, Quaking Aspen** (clonal groves), and **Plains Cottonwood** (strictly riparian corridors), plus 12 grasses/shrubs (*big sagebrush, rabbitbrush, buffalo grass, juniper, etc.*) and 6 native flowers (*yarrow, wild bergamot, arnica, fireweed, purple coneflower, lupine*).
+5. **Civil Infrastructure & Decay (Native 0.5m):**
+   - Minimum-slope A* spline generator routes paved highways and gravel ranch roads across passes and bridges.
+   - Structural-grammar POI builder stamps towns, cattle ranches, timber camps, open-pit coal / underground uranium mines, fire lookouts, Minuteman-style ICBM missile silos, and National Guard checkpoints—each validated against the structural load solver and aged via moisture/decay passes.
+6. **Extreme Climate Simulation:**
+   - Coarse atmospheric solver simulates intense Wyoming diurnal swings (hot dry afternoons $\to$ freezing nights), strong prevailing westerlies/chinooks, blizzards with drifting voxel snow, and summer dry-lightning storms igniting crown/grass wildfires.
+
+---
+
+## 5. Data-Driven 2,000-Item Master Catalog
+
+All 2,000 entries compile from human-authored TOML/YAML definitions into a single binary `catalog.pak` validated at build time. Items use **Composition over Inheritance**—every item has a lightweight core header plus optional trait components.
+
+### Exact Category Allocation (2,000 Total)
+| Category | Count | Key Trait Components |
+| :--- | :---: | :--- |
+| **Core Natural Voxel Blocks** | 82 | `VoxelBlock`, `Geological/Botanical`, `HarvestYield`, `Combustibility` |
+| **Processed & Architectural Blocks** | 318 | `VoxelBlock`, `StructuralLoad`, `ThermalInsulation`, `AcousticTransmission`, `RadiationAttenuation` |
+| **Firearms, Melee, Ammo & Attachments** | 260 | `FirearmAction`, `BallisticCartridge`, `Optic/MuzzleMod`, `MeleeImpact` |
+| **Clothing, Cold-Weather, Armor & Rigs** | 260 | `BodyCoverageMask`, `CloInsulation`, `WindWaterProof`, `BallisticArmorNIJ`, `ContainerGrid` |
+| **Raw Materials, Ingots, Alloys, Chem/Nuclear** | 240 | `SmeltPoint`, `ChemicalReagent`, `Radioactivity`, `FuelEnergy` |
+| **Tools, Hardware, Smithing/Reloading, Camp** | 220 | `ToolCapability`, `MechanicalTorque`, `ElectricalDraw`, `CraftPrecision` |
+| **Food, Water, Game Cuts, Herbs & Crops** | 220 | `NutritionMacros`, `Hydration`, `SpoilageRate`, `Pharmacology/Toxicity` |
+| **Vehicle, Generator & Machinery Parts** | 180 | `MechanicalInterface`, `WearDegradation`, `FluidCapacity`, `ElectricalLoad` |
+| **Medical, Trauma & Radiation Supplies** | 120 | `Hemostatic/Splint/Suture`, `Antidote/Chelation`, `Sterility` |
+| **Workstations, Forges, Containers & Furniture** | 100 | `VoxelMultiBlock`, `ThermalChamber`, `RecipeCapability`, `StorageVolume` |
+| **TOTAL** | **2,000** | *Strictly validated unique IDs `0..1999`* |
+
+### Authoring Strategy Without Copy-Paste Bloat
+Use **Archetype Templates + Material Matrices** at compile time (e.g., defining `Pipe[Iron, Steel, Lead, Copper]` or `.30-06[FMJ, SoftPoint, AP, SubsonicHandload]`), expanding into distinct, individually tunable catalog entries with physical constants inherited from base materials.
+
+---
+
+## 6. In-Depth Character Controller
+
+- **Micro-Terrain Kinematics & Full-Body Presence:**
+  - Dual-foot ray/capsule IK queries 0.5m steps and slopes cleanly: `0.5m` = effortless stride-up; `1.0m` = dynamic step/vault; `1.5m–2.0m` = hands-on mantle.
+  - **Granular Leaning & Stances:** `Stand`, `Crouch`, `Prone`, plus continuous left/right lean. Leaning physically offsets spine bones, weapon pivot, camera eye point, and segmented hitboxes—and clamps if obstructed by a 0.5m wall or shifted beyond center-of-mass stability.
+- **Traction, Weight & Inertia:**
+  - Acceleration and turn-rate damp inversely with total carried mass + ergonomic bulk.
+  - Ground contact queries the underlying voxel's dynamic friction coefficient $\mu_k$ (e.g., dry granite `0.85`, packed gravel `0.60`, deep snow `0.40` + sink drag, wet bentonite clay `0.12` causing slide/stumble momentum).
+- **Biometrics & Localized Trauma:**
+  - **9 Anatomical Hit Zones** (*Head, Neck, Thorax, Abdomen, Pelvis, L/R Arms, L/R Legs*).
+  - **Coupled Physiology:** Core temperature ($37^\circ\text{C}$ target) balances metabolic work + layered clothing `clo` values against wind chill and evaporative cooling from wetness. Blood loss lowers BP $\to$ drives heart rate up $\to$ narrows vision/stamina; pain and adrenaline induce weapon sway jitter or temporary shock masking. Radiation accumulates in Sieverts, driving nausea/marrow suppression over time.
+
+---
+
+## 7. Realistic Weapon & Ballistics System
+
+- **Physical Viewmodel & Cover Collision:**
+  - True `MuzzleSocket` projectile origin (preserving height-over-bore parallax against 0.5m window sills and firing ports).
+  - Forward barrel `SphereCast` smoothly tucks/pivots long rifles into low- or high-ready when pressed within barrel length of a 0.5m cover block.
+- **Dynamic Ergonomics & Multi-Axis Recoil:**
+  - Recoil impulse computes directly from `cartridge_momentum`, `firearm_mass`, `muzzle_device_efficiency`, `stance_stability`, and `arm_fatigue`.
+  - Cold weather + fouling + low maintenance dynamically increase feed/extraction failure probabilities (clearable via realistic rack/tap-rack animations).
+- **External, Acoustic & Terminal Ballistics:**
+  - **Integration:** Velocity-Verlet solver integrating gravity, aerodynamic drag ($G1/G7$ ballistic coefficient), and 3D wind vector advection from the climate grid.
+  - **Dual-Source Acoustics:** Muzzle report (attenuated by suppressor volume/baffle wear) + distinct supersonic *N-wave crack* emitted along flight path whenever $v_{\text{bullet}} > c_{\text{sound}}(T)$. Subsonic rounds + suppressor eliminate the crack entirely.
+  - **Voxel & Armor Penetration:** 3D DDA ray-stepping computes energy loss across each intersected 0.5m voxel using material areal density and hardness—supporting realistic penetration through pine walls/doors, spalling, ricochets off angled stone/steel, and stopping power checks against layered clothing or ballistic plates.
+
+---
+
+## 8. Grounded Infected System (10 Biomechanical Types)
+
+Zero supernatural abilities, zero glowing weakspots, zero hive-mind aggro. Every infected entity runs the **same human skeletal, hitbox, and equipment system** as the player, differentiated purely by biomechanical state and worn catalog items:
+
+| # | Archetype | Biomechanics & Movement | Worn Catalog Gear & Terminal Ballistics Impact |
+| :---: | :--- | :--- | :--- |
+| **1** | **Fresh Sprinter** | High cadence, erratic agility over 0.5m cover; rapid fatigue | Light civilian wear; zero ballistic/blunt protection |
+| **2** | **Shambler** | High joint stiffness, slow gait, relentless low-energy endurance | Weathered everyday clothing; minimal mitigation |
+| **3** | **Brisk Walker / Jogger** | Moderate pace; adrenaline surge triggers brief lunging jog on sight | Light jackets/workwear; stops negligible energy |
+| **4** | **Crawler / Crippled** | Severed/fractured lower-limb state; 0.5m profile hides in sagebrush/rubble | Low silhouette avoids center-mass aimlines |
+| **5** | **Frail / Exposed** | Low body mass, nearly silent footsteps, high stagger; slowed sharply by cold | Tattered/missing layers; susceptible to hypothermia stiffening |
+| **6** | **Ranch Hand / Heavy** | High body mass ($110+$ kg); resists stagger, high momentum breaching 0.5m doors/wood | Denim, leather chaps/gloves, heavy boots (minor slash/blunt absorption) |
+| **7** | **Winter-Clad / Trapper** | Heavy bulk slows sprint; strong cold immunity | Wool, down parka, heavy layers (absorbs birdshot, weak melee, low-velocity pistol) |
+| **8** | **Miner / Industrial** | Steady heavy stride; audible steel-toe footfalls | Hard hat (deflects glancing blows/.22 LR), coveralls, hi-vis vest |
+| **9** | **County Sheriff / Deputy** | Trained-posture gait; heavy belt rattle | Soft Kevlar IIIA vest (stops handgun & buckshot on torso; limbs/head exposed) |
+| **10** | **National Guard / Military** | Heavy bulk & loud gear clatter; rare military POIs only | Level IV plates + ballistic helmet (stops intermediate rifle rounds on exact plate hitbox; lootable) |
+
+### Sensory Perception (Strictly Physical)
+- **Vision:** Line-of-sight frustum checks occluded by 0.5m foliage/smoke/cover, scaled by ambient light level and flashlight cones.
+- **Voxel-Occluded Sound:** Sounds flood-propagate through connected open-air voxels, attenuating dynamically when crossing solid walls based on each block's `AcousticTransmissionLoss` (e.g., sheet tin leaks noise; rammed earth blocks it) and drifting downwind.
+- **Olfaction / Blood Trails:** Bleeding entities drop decaying scent nodes displaced horizontally by local wind vectors—allowing infected downwind to pick up trails through brush without psychic pathing.
+
+---
+
+## Engineering Risk Assessment & Bottlenecks
+
+Before writing production code, three technical risks dominate this architecture and require early vertical-slice prototyping:
+1. **0.5m Greedy Meshing + Dynamic Surface Splits:** At $32^3$ per subchunk across long Wyoming plains draw distances, naive vertex generation will saturate GPU memory. *Mitigation:* Pull face quads from compact 64-bit GPU face buffers (`Instanced` / `Mesh Shader` / compute culling) with LOD octree merging beyond 96m (downsampling $2\times2\times2$ half-voxels into 1m macro-voxels at distance).
+2. **Structural Solver Cascading Stalls:** Collapsing a multi-story ranch house at 0.5m means thousands of blocks updating simultaneously. *Mitigation:* Strict `2 ms` time-slicing on the dirty-island queue and clustering contiguous detached debris into single compound rigid bodies rather than thousands of individual physics blocks.
+3. **Authoring & Balancing 2,000 Systemic Items:** Manually tuning 2,000 items breaks easily if properties drift. *Mitigation:* Build a strict schema validator + physics sanity checker (e.g., checking density vs. volume/mass consistency and ballistic energy conservation) into the asset compiler from Day 1.
+
+---
+
+### Suggested Next Steps
+Tell me which vertical slice you want to drill down into next, and we can produce concrete code/schemas for it:
+1. **C++ / Rust Core Data Structures:** Subchunk palette compression, `.wytex` binary packer/unpacker + GLSL/HLSL surface shader, and 3D DDA voxel ballistics.
+2. **Catalog Compiler & Schema:** The exact TOML/JSON component schema + validation pipeline for the 2,000-item master catalog (starting with a full slice of Wyoming blocks, firearms, and medical items).
+3. **Structural Load Solver Prototype:** The exact two-pass relaxation algorithm and compound rigid-body detachment logic.
+4. **Wyoming Worldgen Pipeline:** Detailed mathematical noise/erosion/stratigraphy parameters for the 6 modular worldgen passes.
