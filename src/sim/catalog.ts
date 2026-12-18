@@ -1,5 +1,5 @@
 /**
- * Data-Driven 2,000-Item Master Catalog for Highline (Wyoming Half-Voxel Survival)
+ * Data-Driven 2,000-Item Master Catalog for Highline (Frontier Half-Voxel Survival)
  * Strict composition-over-inheritance schema with exact category allocations (IDs 0..1999)
  * and compile-time physics & ballistic energy validation.
  */
@@ -529,6 +529,14 @@ export const BLOCK_IDS = {
   WHITE_PICKET_FENCE: 159,
   CEDAR_ROOF_STAIRS: 160,
   SLATE_ROOF_STAIRS: 161,
+  TREE_SIDE_BRANCH: 162,
+  CAVE_STONE: 163,
+  STALACTITE: 164,
+  STALAGMITE: 165,
+  MOSSY_CAVE_STONE: 166,
+  WET_LIMESTONE: 167,
+  DRIPSTONE_PILLAR: 168,
+  CAVE_CRYSTAL: 169,
 } as const;
 
 // Tile IDs matching wytex.ts procedural 16x16 material generator (104 tiles = 8x13 atlas)
@@ -637,6 +645,14 @@ export const WYTEX_TILES = {
   RUSTED_SIGN_METAL: 101,
   AMBULANCE_PANEL: 102,
   AIRPLANE_FUSELAGE: 103,
+  TREE_SIDE_BRANCH: 104,
+  CAVE_STONE: 105,
+  STALACTITE: 106,
+  STALAGMITE: 107,
+  MOSSY_CAVE_STONE: 108,
+  WET_LIMESTONE: 109,
+  DRIPSTONE: 110,
+  CAVE_CRYSTAL: 111,
 } as const;
 
 function keJoules(massGrams: number, velocityMs: number): number {
@@ -661,14 +677,14 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Big Sagebrush', 'Aromatic Artemisia tridentata basin shrub; conceals crouching survivors.', 14, 540, WYTEX_TILES.SAGEBRUSH, false, false],
     ['Silver Sagebrush', 'Silvery high-plains shrub thriving on moist alluvial benches.', 12, 545, WYTEX_TILES.SAGEBRUSH, false, false],
     ['Rubber Rabbitbrush', 'Late-blooming golden-plumed dry steppe shrub.', 11, 550, WYTEX_TILES.SAGEBRUSH, false, false],
-    ['Buffalo Tall Grass', 'Native Wyoming prairie tallgrass providing stealth cover & light slowdown.', 6, 520, WYTEX_TILES.TALL_GRASS, false, false],
-    ['Bluebunch Wheatgrass', 'Deep-rooted Montana/Wyoming bunchgrass hiding crouched hunters.', 7, 525, WYTEX_TILES.TALL_GRASS, false, false],
+    ['Buffalo Tall Grass', 'Native frontier prairie tallgrass providing stealth cover & light slowdown.', 6, 520, WYTEX_TILES.TALL_GRASS, false, false],
+    ['Bluebunch Wheatgrass', 'Deep-rooted high-plains bunchgrass hiding crouched hunters.', 7, 525, WYTEX_TILES.TALL_GRASS, false, false],
     ['Western Juniper Shrub', 'Gnarled aromatic conifer scrub on dry rocky slopes.', 22, 555, WYTEX_TILES.SAGEBRUSH, false, false],
     ['Mountain Mahogany', 'Dense iron-hard foothill scrub wood.', 26, 575, WYTEX_TILES.SAGEBRUSH, false, false],
     ['Bracken Fern', 'Shaded conifer-understory fern fronds concealing footsteps.', 5, 515, WYTEX_TILES.BRACKEN_FERN, false, false],
     ['Creek Sedge', 'Dense riparian sedge marking shallow water tables.', 8, 560, WYTEX_TILES.TALL_GRASS, false, false],
     ['Plains Prickly Pear', 'Spined dryland cactus pad on sandy southern aspects.', 10, 620, WYTEX_TILES.SAGEBRUSH, false, false],
-    ['Chokecherry Berry Bush', 'Wild Wyoming berry thicket loaded with ripe chokecherries — press [F] to harvest!', 15, 550, WYTEX_TILES.BERRY_BUSH_RIPE, true, true],
+    ['Wild Chokecherry Bush', 'Wild frontier berry thicket loaded with ripe chokecherries — press [F] to harvest!', 15, 550, WYTEX_TILES.BERRY_BUSH_RIPE, true, true],
     ['Harvested Berry Bush', 'Recently plucked wild chokecherry bush; regrows fresh berries over time.', 14, 550, WYTEX_TILES.BERRY_BUSH_BARE, true, false],
   ];
   for (const [name, summary, mass, ignK, tileId, isBerry, hasBerries] of shrubs) {
@@ -763,7 +779,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Engelmann Spruce Needles', WYTEX_TILES.SPRUCE_NEEDLES, 'High-elevation blue-green spruce boughs shedding snow well.'],
     ['Douglas Fir Needles', WYTEX_TILES.DOUGLAS_FIR_NEEDLES, 'Soft-needle montane fir foliage with deep forest-emerald shade cover.'],
     ['Quaking Aspen Leaves', WYTEX_TILES.ASPEN_LEAVES, 'Golden-green clonal grove foliage fluttering loudly in wind.'],
-    ['Plains Cottonwood Leaves', WYTEX_TILES.COTTONWOOD_LEAVES, 'Broad riparian canopy strictly lining Wyoming creek beds.'],
+    ['Plains Cottonwood Leaves', WYTEX_TILES.COTTONWOOD_LEAVES, 'Broad riparian canopy strictly lining valley creek beds.'],
   ];
   for (const [name, tile, summary] of leaves) {
     push({
@@ -848,7 +864,7 @@ function buildMasterCatalog(): CatalogItem[] {
   const soils: Array<[string, number, number, number, boolean, boolean, string]> = [
     ['High Plains Loam', 1420, 0.76, WYTEX_TILES.LOAM, true, false, 'Fertile wind-blown valley topsoil supporting shortgrass.'],
     ['Sandy Sage Soil', 1560, 0.68, WYTEX_TILES.SAGE_SOIL, true, false, 'Dry basin aridisol with gritty quartz dust.'],
-    ['Wet Bentonite Clay', 1780, 0.12, WYTEX_TILES.WET_BENTONITE, true, false, 'Notoriously slick Wyoming gumbo clay — causes severe boot slide.'],
+    ['Wet Bentonite Clay', 1780, 0.12, WYTEX_TILES.WET_BENTONITE, true, false, 'Notoriously slick alkali gumbo clay — causes severe boot slide.'],
     ['Dry Bentonite Clay', 1620, 0.72, WYTEX_TILES.WET_BENTONITE, true, false, 'Cracked popcorn-textured swelling clay; turns lethal when wet.'],
     ['Alkaline Flat Crust', 1680, 0.54, WYTEX_TILES.ALKALINE_CRUST, true, false, 'Crystalline evaporite salt crust across endorheic basins.'],
     ['Alpine Scree', 1940, 0.48, WYTEX_TILES.ALPINE_SCREE, true, false, 'Loose angular granite talus shifting underfoot on steep ridges.'],
@@ -872,7 +888,7 @@ function buildMasterCatalog(): CatalogItem[] {
       code: `nat_soil_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       name,
       category: 'natural_blocks',
-      subcategory: 'Wyoming Soils & Ground',
+      subcategory: 'Frontier Soils & Ground',
       massKg: Number((density * 0.125).toFixed(2)),
       volumeL: 125,
       durability: isLiquid ? 10 : 65,
@@ -901,35 +917,35 @@ function buildMasterCatalog(): CatalogItem[] {
     });
   }
 
-  // 1f. 20 Wyoming Stones & Minerals
+  // 1f. 20 Frontier Stones & Minerals
   const stones: Array<[string, number, number, number, string]> = [
-    ['Wind River Granite', 2680, 0.85, WYTEX_TILES.GRANITE, 'Coarse crystalline Laramide uplift bedrock; extreme compression strength.'],
-    ['Columbia Basalt', 2920, 0.82, WYTEX_TILES.BASALT, 'Dense dark mafic volcanic rock; high ballistic ricochet.'],
-    ['Precambrian Gneiss', 2740, 0.84, WYTEX_TILES.GRANITE, 'Banded metamorphic core stone beneath the Rocky uplift.'],
+    ['Highline Granite', 2680, 0.85, WYTEX_TILES.GRANITE, 'Coarse crystalline uplift bedrock; extreme compression strength.'],
+    ['Basin Basalt', 2920, 0.82, WYTEX_TILES.BASALT, 'Dense dark mafic volcanic rock; high ballistic ricochet.'],
+    ['Deep Gneiss', 2740, 0.84, WYTEX_TILES.GRANITE, 'Banded metamorphic core stone beneath the highline uplift.'],
     ['Quartzite', 2650, 0.8, WYTEX_TILES.GRANITE, 'Fused silica metamorphic rock; sparks steel tools.'],
-    ['Red Desert Sandstone', 2320, 0.78, WYTEX_TILES.SANDSTONE, 'Porous iron-stained sedimentary host rock for roll-front uranium.'],
+    ['Red Mesa Sandstone', 2320, 0.78, WYTEX_TILES.SANDSTONE, 'Porous iron-stained sedimentary host rock for roll-front uranium.'],
     ['Siltstone', 2400, 0.74, WYTEX_TILES.SANDSTONE, 'Fine clastic basin bed between sandstone strata.'],
     ['Mudstone', 2350, 0.7, WYTEX_TILES.SHALE, 'Massive fine-grained sedimentary claystone.'],
-    ['Mowry Shale', 2420, 0.66, WYTEX_TILES.SHALE, 'Fissile siliceous Wyoming shale weathering into bentonite.'],
-    ['Green River Oil Shale', 2260, 0.68, WYTEX_TILES.SHALE, 'Kerogen-rich lacustrine marlstone capable of retorting fuel oil.'],
-    ['Madison Limestone', 2580, 0.8, WYTEX_TILES.LIMESTONE, 'Pale cliff-forming marine carbonate; lime & cement feedstock.'],
-    ['Bighorn Dolomite', 2840, 0.82, WYTEX_TILES.LIMESTONE, 'Dense magnesium carbonate ridge caprock.'],
+    ['Greyback Shale', 2420, 0.66, WYTEX_TILES.SHALE, 'Fissile siliceous canyon shale weathering into bentonite.'],
+    ['Timberline Oil Shale', 2260, 0.68, WYTEX_TILES.SHALE, 'Kerogen-rich lacustrine marlstone capable of retorting fuel oil.'],
+    ['Chalkrock Limestone', 2580, 0.8, WYTEX_TILES.LIMESTONE, 'Pale cliff-forming marine carbonate; lime & cement feedstock.'],
+    ['Cragback Dolomite', 2840, 0.82, WYTEX_TILES.LIMESTONE, 'Dense magnesium carbonate ridge caprock.'],
     ['Travertine', 2460, 0.76, WYTEX_TILES.LIMESTONE, 'Banded hydrothermal spring carbonate.'],
     ['Chert', 2600, 0.75, WYTEX_TILES.SHALE, 'Conchoidal microcrystalline flint nodule for fire-starting.'],
-    ['Obsidian', 2400, 0.62, WYTEX_TILES.BASALT, 'Volcanic glass from Greater Yellowstone flows; razor fracture edges.'],
+    ['Obsidian', 2400, 0.62, WYTEX_TILES.BASALT, 'Volcanic glass from ancient caldera flows; razor fracture edges.'],
     ['Pumice', 850, 0.86, WYTEX_TILES.LIMESTONE, 'Vesicular lightweight volcanic abrasive stone.'],
     ['Welded Tuff', 2180, 0.78, WYTEX_TILES.SANDSTONE, 'Compacted ash-flow ignimbrite.'],
     ['Evaporite', 2160, 0.68, WYTEX_TILES.ALKALINE_CRUST, 'Basin gypsum & halite mineral bed.'],
-    ['Trona Bedrock', 2140, 0.72, WYTEX_TILES.ALKALINE_CRUST, 'Sweetwater Basin sodium sesquicarbonate host rock.'],
-    ['Coal-Bearing Clastic', 2380, 0.74, WYTEX_TILES.SHALE, 'Carbonaceous sandstone bracketing Powder River coal seams.'],
-    ['Powder River Scoria', 2240, 0.84, WYTEX_TILES.SCORIA, 'Baked brick-red clinker formed over ancient burning coal beds.'],
+    ['Trona Bedrock', 2140, 0.72, WYTEX_TILES.ALKALINE_CRUST, 'Alkali Flats sodium sesquicarbonate host rock.'],
+    ['Coal-Bearing Clastic', 2380, 0.74, WYTEX_TILES.SHALE, 'Carbonaceous sandstone bracketing Redpine coal seams.'],
+    ['Redpine Scoria', 2240, 0.84, WYTEX_TILES.SCORIA, 'Baked brick-red clinker formed over ancient burning coal beds.'],
   ];
   for (const [name, density, mu, tile, summary] of stones) {
     push({
       code: `nat_stone_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       name,
       category: 'natural_blocks',
-      subcategory: 'Wyoming Geological Strata',
+      subcategory: 'Frontier Geological Strata',
       massKg: Number((density * 0.125).toFixed(2)),
       volumeL: 125,
       durability: 320,
@@ -969,7 +985,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Galena Lead Ore', 4850, WYTEX_TILES.LEAD_ORE, 0, 'Heavy silver-gray lead sulfide for bullet casting & rad shielding.'],
     ['Native Silver Quartz Vein', 3100, WYTEX_TILES.LEAD_ORE, 0, 'Hydrothermal quartz stringer bearing native silver.'],
     ['Native Gold Quartz Vein', 3250, WYTEX_TILES.GOLD_ORE, 0, 'South Pass style gold-bearing metamorphic quartz vein.'],
-    ['Trona Soda Ash Ore', 2140, WYTEX_TILES.ALKALINE_CRUST, 0, 'Wyoming industrial evaporite refined into glass & chemical alkali.'],
+    ['Trona Soda Ash Ore', 2140, WYTEX_TILES.ALKALINE_CRUST, 0, 'Frontier industrial evaporite refined into glass & chemical alkali.'],
     ['Roll-Front Uranium Ore', 3450, WYTEX_TILES.URANIUM_ORE, 14.5, 'Sandstone redox uraninite deposit emitting real ionizing flux attenuated by concrete/lead.'],
   ];
   for (const [name, density, tile, radMsv, summary] of ores) {
@@ -977,7 +993,7 @@ function buildMasterCatalog(): CatalogItem[] {
       code: `nat_ore_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
       name,
       category: 'natural_blocks',
-      subcategory: 'Wyoming Geological Ores',
+      subcategory: 'Frontier Geological Ores',
       massKg: Number((density * 0.125).toFixed(2)),
       volumeL: 125,
       durability: 360,
@@ -1021,10 +1037,10 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Corrugated Tin Sheet', 1200, 9000, 4000, 0.55, 0.14, 6, 480, WYTEX_TILES.CORRUGATED_TIN, 'Thin ranch outbuilding siding; leaks acoustics and easily pierced by rifle fire.'],
     ['Lead Radiation Shielding', 11340, 18000, 7500, 0.35, 3.6, 38, 6200, WYTEX_TILES.LEAD_SHIELDING, 'High-atomic-density lead bricks providing near-total Beer-Lambert radiation attenuation.'],
     ['Filled Sandbag Barricade', 1850, 14000, 2200, 0.12, 0.34, 24, 3400, WYTEX_TILES.SANDBAG, '0.5m waist-high National Guard firing cover absorbing rifle energy cleanly.'],
-    ['Asphalt Highway Slab', 2360, 38000, 7200, 0.18, 0.42, 26, 5100, WYTEX_TILES.ASPHALT, 'Weathered Wyoming county highway blacktop.'],
+    ['Asphalt Highway Slab', 2360, 38000, 7200, 0.18, 0.42, 26, 5100, WYTEX_TILES.ASPHALT, 'Weathered highline county highway blacktop.'],
     ['Framed Pine Window Sill', 390, 12000, 3100, 0.38, 0.05, 5, 320, WYTEX_TILES.WINDOW_FRAME, '0.5m firing port window casement for height-over-bore shooting.'],
     ['Heavy Pine Door Panel', 490, 14000, 3600, 0.44, 0.07, 10, 620, WYTEX_TILES.PINE_DOOR, 'Solid plank ranch door breachable by Heavy Ranch Hand infected.'],
-    ['Split-Rail Lodgepole Fence', 360, 10000, 2800, 0.38, 0.04, 2, 420, WYTEX_TILES.TIMBER_POST, 'Traditional Wyoming ranch boundary rail; 1.0m vaultable cover.'],
+    ['Split-Rail Lodgepole Fence', 360, 10000, 2800, 0.38, 0.04, 2, 420, WYTEX_TILES.TIMBER_POST, 'Traditional frontier ranch boundary rail; 1.0m vaultable cover.'],
     ['Stone-Ring Campfire Hearth', 1400, 22000, 4000, 0.15, 0.2, 8, 2200, WYTEX_TILES.CAMPFIRE, 'Active radiant thermal hearth warming surrounding voxels and drying wet gear.'],
     ['Fractured Rubble Debris', 1650, 8000, 1200, 0.05, 0.25, 16, 1800, WYTEX_TILES.RUBBLE, 'Collapsed masonry & timber detritus from structural failure.'],
     ['Concrete Jersey Barrier', 2400, 48000, 11000, 0.3, 0.5, 30, 6400, WYTEX_TILES.CONCRETE, 'Highway checkpoint ballistic barrier; waist-high crouch cover.'],
@@ -1035,7 +1051,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Reinforced Steel Bunker Door', 4800, 160000, 72000, 0.85, 0.8, 28, 8600, WYTEX_TILES.IRON_DOOR, 'Heavy riveted iron door — completely blocks zombies from opening or breaching.'],
     ['Open Steel Bunker Door', 4800, 160000, 72000, 0.85, 0.05, 4, 200, WYTEX_TILES.IRON_DOOR, 'Open reinforced bunker doorway; press [F] to bolt shut.'],
     ['Clear Architectural Glass', 2500, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_CLEAR, 'Translucent window glass pane; shatters cleanly under ballistic trauma.'],
-    ['Amber Stained Glass', 2520, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_AMBER, 'Warm Wyoming amber-tinted glass pane casting golden indoor light.'],
+    ['Amber Stained Glass', 2520, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_AMBER, 'Warm amber-tinted frontier glass pane casting golden indoor light.'],
     ['Sage Tinted Glass', 2520, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_SAGE, 'Soft mountain-sage architectural glazing.'],
     ['Cobalt Stained Glass', 2520, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_COBALT, 'Deep cobalt frontier saloon & chapel stained glass.'],
     ['Smoked Privacy Glass', 2550, 28000, 6800, 0.12, 0.15, 16, 220, WYTEX_TILES.GLASS_SMOKED, 'Dark tinted glass masking indoor silhouettes from passing infected.'],
@@ -1043,7 +1059,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Blacksmith Forge & Anvil', 2900, 82000, 22000, 0.45, 0.45, 26, 5200, WYTEX_TILES.SMITHING_FORGE, 'Dynamic smelting & forging bench — press [F] to smelt ores into iron doors & tools.'],
     ['Ammunition Reloading Bench', 880, 26000, 6800, 0.5, 0.18, 16, 1400, WYTEX_TILES.RELOADING_BENCH, 'Dynamic brass press & scale — press [F] to handload .30-06, .300 BLK & 12ga ammo.'],
     ['Field Cooking & Herbal Bench', 740, 20000, 4800, 0.4, 0.12, 12, 850, WYTEX_TILES.COOKING_HERBAL_BENCH, 'Dynamic camp kitchen & apothecary — press [F] to roast hunted game, berries & yarrow gauze.'],
-    ['Weathered Red Barn Siding', 490, 18500, 4400, 0.46, 0.08, 12, 840, WYTEX_TILES.BARN_SIDING, 'Classic Wyoming iron-oxide painted barn board siding.'],
+    ['Weathered Red Barn Siding', 490, 18500, 4400, 0.46, 0.08, 12, 840, WYTEX_TILES.BARN_SIDING, 'Classic iron-oxide painted frontier barn board siding.'],
     ['Frontier Town Brick Masonry', 2180, 48000, 10200, 0.24, 0.46, 30, 5600, WYTEX_TILES.BRICK_MASONRY, 'Kiln-fired brick masonry used across Highline general store & sheriff office.'],
     // 42 New Hero Blocks (BLOCK_IDS 117..158)
     ['Barbed Wire Entanglement', 340, 8000, 3200, 0.45, 0.04, 2, 180, WYTEX_TILES.BARBED_WIRE, 'Craftable defensive tangle that shreds and slows infected & raiders.'],
@@ -1073,7 +1089,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Vault Reinforced Steel Wall', 7600, 220000, 108000, 0.88, 1.35, 36, 11800, WYTEX_TILES.VAULT_STEEL, 'Heavy riveted Cold-War blast-resistant vault steel plating.'],
     ['Vault Blast Door', 6200, 195000, 92000, 0.86, 1.15, 34, 10200, WYTEX_TILES.VAULT_BLAST_DOOR, 'Armored doomsday bunker bulkhead door with wheel lock.'],
     ['Open Vault Blast Door', 6200, 195000, 92000, 0.86, 0.08, 4, 220, WYTEX_TILES.VAULT_BLAST_DOOR, 'Unsealed armored vault bulkhead passage.'],
-    ['Weathered Shiplap Siding', 485, 17500, 4200, 0.45, 0.08, 12, 820, WYTEX_TILES.SHIPLAP, 'Horizontal lapped frontier clapboard siding used on Wyoming & Montana homes.'],
+    ['Weathered Shiplap Siding', 485, 17500, 4200, 0.45, 0.08, 12, 820, WYTEX_TILES.SHIPLAP, 'Horizontal lapped frontier clapboard siding used on homestead cabins.'],
     ['Split Slate Roof Tile', 2420, 44000, 8800, 0.22, 0.34, 20, 3400, WYTEX_TILES.SLATE_ROOF, 'Dark blue-gray quarried slate roofing shingles built for heavy snowpack.'],
     ['Timber Bookshelf Cabinet', 540, 15000, 3800, 0.42, 0.08, 12, 680, WYTEX_TILES.BOOKSHELF, 'Dusty frontier wooden bookcase stocked with regional field manuals and ledgers.'],
     ['Cracked Frontier Brick', 2040, 36000, 8000, 0.2, 0.42, 26, 4400, WYTEX_TILES.CRACKED_BRICK, 'Frost-spalled weathered brick masonry from neglected town blocks.'],
@@ -1087,11 +1103,67 @@ function buildMasterCatalog(): CatalogItem[] {
     ['Wild Huckleberry Bush', 18, 45, 22, 0.1, 0.02, 2, 18, WYTEX_TILES.HUCKLEBERRY_BUSH, 'High-country purple huckleberry thicket — press [F] to forage sweet berries!'],
     ['Silver Birch Log', 490, 26000, 5600, 0.5, 0.08, 11, 940, WYTEX_TILES.SILVER_BIRCH_BARK, 'Papery silver-white mountain birch trunk prized for fine carpentry.'],
     ['Western Red Cedar Log', 390, 24000, 5200, 0.52, 0.08, 12, 920, WYTEX_TILES.RED_CEDAR_BARK, 'Aromatic rot-resistant reddish cedar timber for shingles & cabins.'],
-    ['Colorado Blue Spruce Needles', 38, 32, 18, 0.15, 0.03, 3, 25, WYTEX_TILES.BLUE_SPRUCE_NEEDLES, 'Silvery-blue Rocky Mountain spruce canopy with BetterLeaves frond depth.'],
-    // 3 New Architectural Yard & Roof Blocks (BLOCK_IDS 159..161)
+    ['Highland Blue Spruce Needles', 38, 32, 18, 0.15, 0.03, 3, 25, WYTEX_TILES.BLUE_SPRUCE_NEEDLES, 'Silvery-blue highland spruce canopy with layered frond depth.'],
+    // 3 Architectural Yard & Roof Blocks (BLOCK_IDS 159..161)
     ['White Painted Picket Fence', 450, 14000, 3600, 0.44, 0.06, 6, 480, WYTEX_TILES.SHIPLAP, 'Classic crisp white-painted frontier yard picket fence perimeter.'],
-    ['Slanted Cedar Roof Stairs', 420, 14500, 3800, 0.44, 0.07, 10, 620, WYTEX_TILES.SHINGLE_ROOF, 'Slanted red-cedar roof shingle stairs shedding Wyoming mountain snow cleanly.'],
+    ['Slanted Cedar Roof Stairs', 420, 14500, 3800, 0.44, 0.07, 10, 620, WYTEX_TILES.SHINGLE_ROOF, 'Slanted red-cedar roof shingle stairs shedding highline mountain snow cleanly.'],
     ['Slanted Slate Roof Stairs', 2400, 44000, 8800, 0.22, 0.34, 20, 3400, WYTEX_TILES.SLATE_ROOF, 'Slanted dark slate roof stairs built for heavy town & cabin snowloads.'],
+    // 4 Core Cave & Tree Branch Blocks (BLOCK_IDS 162..165)
+    ['Tree Side Branch', 360, 4500, 1400, 0.22, 0.02, 2, 120, WYTEX_TILES.TREE_SIDE_BRANCH, 'Breakable deadwood limb jutting from conifer trunks — yields sticks for crafting.'],
+    ['Cave Limestone Wall', 2620, 88000, 14200, 0.16, 0.46, 28, 6200, WYTEX_TILES.CAVE_STONE, 'Damp subterranean karst stone lining natural frontier caverns.'],
+    ['Cave Stalactite', 2480, 36000, 6800, 0.14, 0.32, 12, 2400, WYTEX_TILES.STALACTITE, 'Hanging calcium dripstone icicle weeping groundwater from cave ceilings.'],
+    ['Cave Stalagmite', 2480, 42000, 7400, 0.16, 0.34, 14, 2800, WYTEX_TILES.STALAGMITE, 'Rising mineral cone formed beneath dripping cavern stalactites.'],
+    // 50 New Frontier Architectural, Cave & Homestead Blocks (BLOCK_IDS 166..215)
+    ['Mossy Cave Stone', 2540, 74000, 12400, 0.16, 0.42, 26, 5400, WYTEX_TILES.MOSSY_CAVE_STONE, 'Lichen-coated cavern wall near cool underground water drips.'],
+    ['Wet Cavern Limestone', 2600, 82000, 13200, 0.18, 0.45, 28, 5800, WYTEX_TILES.WET_LIMESTONE, 'Slick groundwater-glazed karst rock reflecting lantern beams.'],
+    ['Banded Dripstone Pillar', 2520, 52000, 9200, 0.18, 0.38, 18, 3600, WYTEX_TILES.DRIPSTONE, 'Speleothem mineral column where stalactite and stalagmite fused.'],
+    ['Glowing Cave Quartz Cluster', 2650, 28000, 5200, 0.12, 0.2, 6, 1600, WYTEX_TILES.CAVE_CRYSTAL, 'Faintly luminous subterranean mineral crystal veining deep chambers.'],
+    ['Split Pine Half-Slab', 470, 14000, 3800, 0.45, 0.06, 8, 560, WYTEX_TILES.PINE_LUMBER, 'Level transition slab for smooth cabin porch and doorstep entries.'],
+    ['Cobble Entry Slab', 2480, 52000, 11000, 0.22, 0.38, 22, 4200, WYTEX_TILES.COBBLESTONE, 'Low threshold stone slab stepping smoothly onto foundations.'],
+    ['Concrete Curb Slab', 2350, 44000, 9200, 0.26, 0.42, 24, 4600, WYTEX_TILES.CONCRETE, 'Poured foundation apron slab bridging terrain slopes to doorways.'],
+    ['Red Brick Entry Slab', 2160, 42000, 9000, 0.24, 0.4, 22, 4200, WYTEX_TILES.BRICK_MASONRY, 'Low kiln-brick doorstep slab for frontier shops.'],
+    ['Timber Cabin Foundation', 560, 36000, 7400, 0.56, 0.14, 14, 1400, WYTEX_TILES.TIMBER_POST, 'Deep-set sill log footing keeping cabins level on hillsides.'],
+    ['Quarried Granite Foundation', 2680, 96000, 15200, 0.24, 0.52, 32, 6800, WYTEX_TILES.GRANITE, 'Heavy dressed stone plinth anchoring buildings into slopes.'],
+    ['Fieldstone Chimney Block', 2520, 68000, 12200, 0.18, 0.44, 28, 5400, WYTEX_TILES.COBBLESTONE, 'Mortared flue stone for cabin woodstoves and hearths.'],
+    ['Terracotta Ridge Cap', 1980, 32000, 6800, 0.22, 0.28, 16, 2800, WYTEX_TILES.SCORIA, 'Curved clay ridge tile sealing pitched roof peaks.'],
+    ['Standing-Seam Tin Roof', 1320, 12000, 5200, 0.58, 0.16, 8, 680, WYTEX_TILES.CORRUGATED_TIN, 'Waterproof pitched metal roofing for ranch barns and sheds.'],
+    ['Dark Pine Shingle Roof', 430, 12000, 3400, 0.44, 0.08, 10, 580, WYTEX_TILES.SHINGLE_ROOF, 'Charred-oil treated wood shingle decking for mountain storms.'],
+    ['Aged Barn Beam', 540, 30000, 6400, 0.58, 0.09, 13, 1180, WYTEX_TILES.BARN_SIDING, 'Heavy adze-hewn loft beam bracing iron-oxide barns.'],
+    ['Chalked Clapboard Trim', 490, 16500, 4000, 0.44, 0.07, 11, 760, WYTEX_TILES.SHIPLAP, 'Sun-bleached frontier cornice trim and corner boarding.'],
+    ['Wrought Iron Fence Panel', 6900, 160000, 74000, 0.82, 0.5, 8, 4200, WYTEX_TILES.STEEL_BEAM, 'Decorative spear-top estate and graveyard iron fencing.'],
+    ['Ranch Corral Gate', 440, 14000, 3600, 0.44, 0.05, 4, 420, WYTEX_TILES.TIMBER_POST, 'Wide timber livestock chute gate framing pasture pens.'],
+    ['Sandstone Ashlar Block', 2340, 48000, 8800, 0.18, 0.42, 26, 4800, WYTEX_TILES.SANDSTONE, 'Cut desert masonry block for canyon ruins and outposts.'],
+    ['Carved Sandstone Pillar', 2340, 52000, 9200, 0.2, 0.44, 26, 5100, WYTEX_TILES.SANDSTONE, 'Fluted mesa stone support column.'],
+    ['Chiseled Basalt Block', 2920, 98000, 15000, 0.2, 0.5, 32, 7200, WYTEX_TILES.BASALT, 'Dark volcanic dressed masonry for fortified basements.'],
+    ['Packed Cobble Roadway', 2520, 62000, 12000, 0.2, 0.42, 26, 5200, WYTEX_TILES.CREEK_GRAVEL, 'Crown-graded frontier town street cobble.'],
+    ['Painted Timber Shutters', 460, 12000, 3200, 0.42, 0.06, 8, 520, WYTEX_TILES.PINE_LUMBER, 'Hinged storm shutters protecting frontier cabin glass.'],
+    ['Reinforced Steel Shutter', 5800, 175000, 82000, 0.85, 0.92, 28, 8800, WYTEX_TILES.STEEL_BEAM, 'Slotted ballistic steel window shutter for safehouses.'],
+    ['Tarp-Wrapped Supply Bale', 380, 9000, 2800, 0.3, 0.06, 6, 420, WYTEX_TILES.HEMP_BALE, 'Weatherproof lashed hemp cargo bale stacked in barns.'],
+    ['Stacked Hay Bale', 210, 4000, 1200, 0.18, 0.04, 4, 220, WYTEX_TILES.HEMP_BALE, 'Golden dry meadow hay bale for livestock shelters.'],
+    ['Cedar Planter Box', 480, 12000, 3200, 0.38, 0.08, 8, 480, WYTEX_TILES.RED_CEDAR_BARK, 'Raised homestead herb trough lined with rich loam.'],
+    ['Stone Wellhead Rim', 2560, 70000, 13200, 0.18, 0.44, 28, 5400, WYTEX_TILES.MOSSY_COBBLESTONE, 'Curved mossy masonry ring capping frontier water wells.'],
+    ['Pantry Shelving Unit', 520, 14000, 3400, 0.42, 0.07, 10, 580, WYTEX_TILES.BOOKSHELF, 'Slatted pine storage rack for canned goods and jars.'],
+    ['Oak Saloon Bar Front', 640, 20000, 4800, 0.48, 0.09, 13, 940, WYTEX_TILES.STORE_COUNTER, 'Paneled hardwood counter rescued from Highline tavern.'],
+    ['Vault Hazard Stripe Wall', 7400, 210000, 102000, 0.86, 1.25, 34, 11200, WYTEX_TILES.URANIUM_DRUM, 'Yellow-and-black stencil warning bulkhead around blast bays.'],
+    ['Bunker Ventilation Grate', 3400, 90000, 36000, 0.72, 0.3, 6, 2800, WYTEX_TILES.STEEL_BEAM, 'Louvered steel airflow shaft grille in underground vaults.'],
+    ['Armory Steel Locker', 5200, 140000, 62000, 0.82, 0.72, 24, 6800, WYTEX_TILES.VAULT_STEEL, 'Heavy bolted weapons cabinet found inside bunker wing.'],
+    ['Medical Tile Wall', 2180, 42000, 9200, 0.24, 0.4, 24, 4200, WYTEX_TILES.AMBULANCE_PANEL, 'Glazed white clinic masonry striped with emergency red trim.'],
+    ['Emergency Beacon Light', 680, 15000, 4200, 0.36, 0.08, 6, 420, WYTEX_TILES.FLUORESCENT_LIGHT, 'Soft amber-white bulkhead lamp illuminating vault corridors.'],
+    ['Cinderblock Foundation', 2080, 42000, 9000, 0.24, 0.4, 26, 4400, WYTEX_TILES.CINDERBLOCK, 'Hollow-core gray basement block supporting ranch porches.'],
+    ['Checkered Diner Tile', 2140, 38000, 8200, 0.22, 0.36, 22, 3800, WYTEX_TILES.ALKALINE_CRUST, 'Weathered pale ceramic floor tile from roadside cafés.'],
+    ['Quarried Slate Floor', 2480, 48000, 9600, 0.22, 0.38, 24, 4400, WYTEX_TILES.SLATE_ROOF, 'Flat split-slate flagstone flooring for hearths and entries.'],
+    ['Rusted Culvert Pipe', 4600, 110000, 48000, 0.76, 0.42, 16, 4200, WYTEX_TILES.RUSTED_SIGN_METAL, 'Corrugated drainage culvert lining creek road embankments.'],
+    ['Aluminum Wreckage Panel', 2700, 64000, 26000, 0.68, 0.28, 12, 2600, WYTEX_TILES.AIRPLANE_FUSELAGE, 'Riveted bush-plane fuselage skin salvaged for patches.'],
+    ['Timber Decking Plank', 475, 16000, 4400, 0.5, 0.08, 11, 760, WYTEX_TILES.PINE_LUMBER, 'Spaced porch deck board for rain-shedding landings.'],
+    ['Railroad Tie Wall', 680, 42000, 9200, 0.62, 0.14, 15, 1650, WYTEX_TILES.TIMBER_POST, 'Creosote-soaked heavy timber retaining wall block.'],
+    ['Weathered Stucco Wall', 1940, 34000, 7400, 0.2, 0.34, 22, 3600, WYTEX_TILES.LIMESTONE, 'Sun-cracked lime plaster wall common on desert trading posts.'],
+    ['Adobe Mudbrick Wall', 1860, 28000, 5800, 0.16, 0.36, 22, 3200, WYTEX_TILES.SANDSTONE, 'Sun-baked clay brick keeping canyon shelters cool.'],
+    ['Steel Diamond Plate', 7400, 220000, 106000, 0.88, 0.96, 30, 10800, WYTEX_TILES.VAULT_STEEL, 'Non-slip raised-tread steel bunker catwalk decking.'],
+    ['Frosted Skylight Glass', 2500, 26000, 6500, 0.12, 0.14, 14, 180, WYTEX_TILES.GLASS_CLEAR, 'Diffused overhead glass panel letting soft daylight down.'],
+    ['Copper Pipe Conduit', 4200, 96000, 42000, 0.72, 0.38, 14, 3400, WYTEX_TILES.COPPER_ORE, 'Exposed utilitarian water and heating conduit line.'],
+    ['Granite Retaining Curb', 2680, 88000, 14000, 0.2, 0.48, 30, 6400, WYTEX_TILES.GRANITE, 'Beveled highway shoulder block stabilizing gravel banks.'],
+    ['Charred Ruin Timber', 410, 11000, 2600, 0.32, 0.05, 8, 420, WYTEX_TILES.BURNT_CROP, 'Scorched beam salvaged from burned frontier homesteads.'],
+    ['Painted Road Divider', 2360, 38000, 7200, 0.18, 0.42, 26, 5100, WYTEX_TILES.ASPHALT, 'Faded yellow-striped county highway blacktop slab.'],
   ];
   for (const [name, density, comp, shear, tensile, radMu, acLoss, penJ, tile, summary] of heroArch) {
     const isCampfire = name.includes('Campfire') || name.includes('Forge') || name.includes('Torch Post');
@@ -1117,7 +1189,12 @@ function buildMasterCatalog(): CatalogItem[] {
     const isTrapdoor = name.includes('Trapdoor');
     const trapdoorOpen = isTrapdoor && name.startsWith('Open ');
     const isStair = name.includes('Stairs');
-    const isPickupNode = name.includes('Field Rock') || name.includes('Timber Branch') || name.includes('Psilocybin Mushroom') || name.includes('Cow Patty');
+    const isPickupNode =
+      name.includes('Field Rock') ||
+      name.includes('Timber Branch') ||
+      name.includes('Psilocybin Mushroom') ||
+      name.includes('Cow Patty') ||
+      name.includes('Side Branch');
     const isCrop = name.includes('Cannabis Crop');
     const isBurntCrop = name.includes('Burnt Crop');
     const isTrap = name.includes('Barbed Wire') || name.includes('Spike Trap');
@@ -1125,11 +1202,27 @@ function buildMasterCatalog(): CatalogItem[] {
     const isSludge = name.includes('Nuclear Coolant') || name.includes('Nuclear Sludge');
     const isHuckleberry = name.includes('Huckleberry Bush');
     const isTreeLog = name === 'Silver Birch Log' || name === 'Western Red Cedar Log';
-    const isTreeLeaf = name === 'Colorado Blue Spruce Needles';
-    const emitsLight = name.includes('Fluorescent Fixture') || name.includes('Torch Post') || isCampfire || isSludge;
+    const isTreeLeaf = name === 'Highland Blue Spruce Needles';
+    const emitsLight =
+      name.includes('Fluorescent Fixture') ||
+      name.includes('Emergency Beacon Light') ||
+      name.includes('Cave Quartz Cluster') ||
+      name.includes('Torch Post') ||
+      isCampfire ||
+      isSludge;
     const emitsRad = name.includes('Uranium Drum') ? 22.0 : isSludge ? 16.0 : undefined;
+    const isCaveFormation =
+      name.includes('Stalactite') || name.includes('Stalagmite') || name.includes('Cave Quartz Cluster');
     const isCutout =
-      isTrap || isCrop || isBurntCrop || isLadder || isPickupNode || isHuckleberry || isTreeLeaf || name.includes('Torch Post');
+      isTrap ||
+      isCrop ||
+      isBurntCrop ||
+      isLadder ||
+      isPickupNode ||
+      isHuckleberry ||
+      isTreeLeaf ||
+      isCaveFormation ||
+      name.includes('Torch Post');
     const isWalkThrough =
       doorOpen ||
       trapdoorOpen ||
@@ -1141,6 +1234,7 @@ function buildMasterCatalog(): CatalogItem[] {
       isSludge ||
       isHuckleberry ||
       isTreeLeaf ||
+      isCaveFormation ||
       name.includes('Torch Post');
     const workstationKind: VoxelBlockTrait['workstationKind'] = name.includes('Carpentry')
       ? 'carpentry'
@@ -1269,11 +1363,11 @@ function buildMasterCatalog(): CatalogItem[] {
     'Ballistic Parapet Cap',
     'Mine Arch Segment',
   ];
-  // Remaining 239 Processed & Architectural Blocks via Archetype × Material Matrix (79 + 239 = 318)
+  // Remaining 185 Processed & Architectural Blocks via Archetype × Material Matrix (133 + 185 = 318)
   let archExtra = 0;
   for (const [matName, density, comp, shear, tensile, radMu, tile] of archMaterials) {
     for (const shape of archShapes) {
-      if (archExtra >= 239) break;
+      if (archExtra >= 185) break;
       archExtra++;
       const isInsul = shape.includes('Insulation') || matName.includes('Wool');
       push({
@@ -1314,7 +1408,7 @@ function buildMasterCatalog(): CatalogItem[] {
   const heroFirearms: Array<Omit<CatalogItem, 'id'>> = [
     {
       code: 'wpn_ranch_3006_bolt',
-      name: 'Model 70 Ranch .30-06 Bolt-Action',
+      name: 'Highline M70 .30-06 Bolt Rifle',
       category: 'weapons_ammo',
       subcategory: 'Bolt-Action Rifles',
       massKg: 3.65,
@@ -1323,27 +1417,27 @@ function buildMasterCatalog(): CatalogItem[] {
       thermalInsulationClo: 0,
       hardness: 7.5,
       acousticLossDb: 0,
-      summary: 'Ubiquitous Wyoming elk rifle; high muzzle energy punches cleanly through 0.5m pine cover & defeats IIIA Kevlar.',
+      summary: 'Reliable frontier elk rifle; high muzzle energy punches cleanly through 0.5m pine cover & defeats IIIA Kevlar.',
       firearm: {
         action: 'bolt',
-        caliber: '.30-06 Springfield',
+        caliber: '.30-06 Frontier',
         magCapacity: 5,
         barrelLengthM: 0.61,
         muzzleVelocityMs: 853,
         bulletMassG: 10.7,
         suppressed: false,
         subsonic: false,
-        rpm: 38,
-        adsFov: 38,
+        rpm: 52,
+        adsFov: 36,
         recoilImpulseNs: 13.4,
-        baseSway: 0.0045,
+        baseSway: 0.0042,
         spreadRad: 0.0012,
         scopeType: 'hunting_4x',
       },
     },
     {
       code: 'wpn_300blk_suppressed',
-      name: 'Wyoming Patrol .300 BLK Suppressed',
+      name: 'Backcountry Patrol .300 Suppressed',
       category: 'weapons_ammo',
       subcategory: 'Suppressed Carbines',
       massKg: 3.3,
@@ -1362,17 +1456,17 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 14.3,
         suppressed: true,
         subsonic: true,
-        rpm: 280,
+        rpm: 380,
         adsFov: 38,
-        recoilImpulseNs: 5.8,
-        baseSway: 0.0038,
-        spreadRad: 0.0022,
+        recoilImpulseNs: 5.4,
+        baseSway: 0.0036,
+        spreadRad: 0.002,
         scopeType: 'scout_3x',
       },
     },
     {
       code: 'wpn_12ga_pump',
-      name: '870 Ranch 12-Gauge Pump Shotgun',
+      name: 'Ranchhand 12ga Pump Shotgun',
       category: 'weapons_ammo',
       subcategory: 'Shotguns',
       massKg: 3.45,
@@ -1391,18 +1485,18 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 3.5,
         suppressed: false,
         subsonic: false,
-        rpm: 58,
+        rpm: 82,
         adsFov: 56,
-        recoilImpulseNs: 15.8,
-        baseSway: 0.0052,
+        recoilImpulseNs: 14.8,
+        baseSway: 0.0048,
         pellets: 8,
-        spreadRad: 0.038,
+        spreadRad: 0.036,
         scopeType: 'iron',
       },
     },
     {
       code: 'wpn_3030_lever',
-      name: 'Model 94 .30-30 Saddle Lever-Action',
+      name: 'Saddleline .30-30 Lever Carbine',
       category: 'weapons_ammo',
       subcategory: 'Lever-Action Carbines',
       massKg: 3.1,
@@ -1414,24 +1508,24 @@ function buildMasterCatalog(): CatalogItem[] {
       summary: 'Compact timber-country saddle carbine with crisp rapid follow-up lever cycling.',
       firearm: {
         action: 'lever',
-        caliber: '.30-30 Winchester',
+        caliber: '.30-30 Frontier',
         magCapacity: 6,
         barrelLengthM: 0.51,
         muzzleVelocityMs: 728,
         bulletMassG: 9.7,
         suppressed: false,
         subsonic: false,
-        rpm: 72,
+        rpm: 98,
         adsFov: 44,
-        recoilImpulseNs: 9.8,
-        baseSway: 0.004,
+        recoilImpulseNs: 9.2,
+        baseSway: 0.0038,
         spreadRad: 0.002,
         scopeType: 'scout_3x',
       },
     },
     {
       code: 'wpn_357_revolver',
-      name: 'Security-Six .357 Magnum Revolver',
+      name: 'Trailwatch .357 Magnum Revolver',
       category: 'weapons_ammo',
       subcategory: 'Revolvers & Sidearms',
       massKg: 1.08,
@@ -1450,17 +1544,17 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 10.2,
         suppressed: false,
         subsonic: false,
-        rpm: 140,
+        rpm: 195,
         adsFov: 58,
-        recoilImpulseNs: 6.2,
-        baseSway: 0.005,
-        spreadRad: 0.004,
+        recoilImpulseNs: 5.8,
+        baseSway: 0.0046,
+        spreadRad: 0.0038,
         scopeType: 'iron',
       },
     },
     {
       code: 'wpn_ar15_556',
-      name: 'M4A1 Guard 5.56mm Carbine',
+      name: 'Guardline 5.56mm Carbine',
       category: 'weapons_ammo',
       subcategory: 'Military Carbines',
       massKg: 3.15,
@@ -1469,7 +1563,7 @@ function buildMasterCatalog(): CatalogItem[] {
       thermalInsulationClo: 0,
       hardness: 8.0,
       acousticLossDb: 0,
-      summary: 'Rare Wyoming National Guard checkpoint carbine; flat trajectory and high supersonic velocity.',
+      summary: 'Rare Frontier Guard checkpoint carbine with red-dot optic, flat trajectory, and high supersonic velocity.',
       firearm: {
         action: 'semi',
         caliber: '5.56×45mm NATO',
@@ -1479,17 +1573,17 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 4.0,
         suppressed: false,
         subsonic: false,
-        rpm: 420,
-        adsFov: 46,
-        recoilImpulseNs: 5.4,
-        baseSway: 0.0036,
-        spreadRad: 0.0018,
+        rpm: 580,
+        adsFov: 44,
+        recoilImpulseNs: 4.9,
+        baseSway: 0.0032,
+        spreadRad: 0.0017,
         scopeType: 'red_dot',
       },
     },
     {
       code: 'wpn_9mm_pistol',
-      name: 'Sheriff M9 9mm Service Pistol',
+      name: 'Marshal P9 9mm Service Pistol',
       category: 'weapons_ammo',
       subcategory: 'Revolvers & Sidearms',
       massKg: 0.96,
@@ -1508,17 +1602,17 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 8.0,
         suppressed: false,
         subsonic: false,
-        rpm: 310,
+        rpm: 420,
         adsFov: 58,
-        recoilImpulseNs: 4.1,
-        baseSway: 0.0042,
-        spreadRad: 0.0046,
+        recoilImpulseNs: 3.8,
+        baseSway: 0.004,
+        spreadRad: 0.0042,
         scopeType: 'iron',
       },
     },
     {
       code: 'wpn_mp5_smg',
-      name: 'MP5-A3 9mm Submachine Gun',
+      name: 'Bunker K9 9mm Submachine Gun',
       category: 'weapons_ammo',
       subcategory: 'Submachine Guns',
       massKg: 2.85,
@@ -1537,11 +1631,11 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 8.0,
         suppressed: false,
         subsonic: false,
-        rpm: 680,
-        adsFov: 48,
-        recoilImpulseNs: 3.6,
-        baseSway: 0.0034,
-        spreadRad: 0.0036,
+        rpm: 820,
+        adsFov: 46,
+        recoilImpulseNs: 3.3,
+        baseSway: 0.003,
+        spreadRad: 0.0034,
         scopeType: 'red_dot',
       },
     },
@@ -1556,7 +1650,7 @@ function buildMasterCatalog(): CatalogItem[] {
       thermalInsulationClo: 0,
       hardness: 7.4,
       acousticLossDb: 0,
-      summary: 'Classic Wyoming stagecoach side-by-side 12ga; twin rapid blasts shred close threats.',
+      summary: 'Classic frontier stagecoach side-by-side 12ga; twin rapid blasts shred close threats.',
       firearm: {
         action: 'pump',
         caliber: '12ga 00 Buck',
@@ -1566,18 +1660,18 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 3.6,
         suppressed: false,
         subsonic: false,
-        rpm: 165,
+        rpm: 230,
         adsFov: 56,
-        recoilImpulseNs: 16.5,
-        baseSway: 0.0048,
+        recoilImpulseNs: 15.6,
+        baseSway: 0.0046,
         pellets: 9,
-        spreadRad: 0.044,
+        spreadRad: 0.042,
         scopeType: 'iron',
       },
     },
     {
       code: 'wpn_22lr_trail',
-      name: 'Ruger 10/22 .22 LR Trail Carbine',
+      name: 'Timberline .22 LR Trail Carbine',
       category: 'weapons_ammo',
       subcategory: 'Rimfire Carbines',
       massKg: 2.25,
@@ -1586,7 +1680,7 @@ function buildMasterCatalog(): CatalogItem[] {
       thermalInsulationClo: 0,
       hardness: 7.1,
       acousticLossDb: 0,
-      summary: 'Featherweight small-game & plinking rimfire carbine; feather-light recoil and quiet report.',
+      summary: 'Featherweight iron-sight small-game & plinking rimfire carbine; light recoil and quiet report.',
       firearm: {
         action: 'semi',
         caliber: '.22 LR',
@@ -1596,17 +1690,17 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 2.6,
         suppressed: false,
         subsonic: true,
-        rpm: 290,
-        adsFov: 44,
-        recoilImpulseNs: 1.9,
-        baseSway: 0.003,
-        spreadRad: 0.0022,
-        scopeType: 'scout_3x',
+        rpm: 410,
+        adsFov: 58,
+        recoilImpulseNs: 1.7,
+        baseSway: 0.0028,
+        spreadRad: 0.002,
+        scopeType: 'iron',
       },
     },
     {
       code: 'wpn_trench_1897',
-      name: 'Model 1897 Trench 12ga Slamfire',
+      name: 'Ironline Trench 12ga Slamfire',
       category: 'weapons_ammo',
       subcategory: 'Shotguns',
       massKg: 3.6,
@@ -1625,18 +1719,18 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 3.6,
         suppressed: false,
         subsonic: false,
-        rpm: 92,
+        rpm: 128,
         adsFov: 54,
-        recoilImpulseNs: 15.2,
-        baseSway: 0.0049,
+        recoilImpulseNs: 14.4,
+        baseSway: 0.0046,
         pellets: 8,
-        spreadRad: 0.032,
+        spreadRad: 0.03,
         scopeType: 'iron',
       },
     },
     {
       code: 'wpn_akm_762',
-      name: 'AKM 7.62×39mm Frontier Rifle',
+      name: 'Redrock 7.62×39mm Frontier Rifle',
       category: 'weapons_ammo',
       subcategory: 'Military Carbines',
       massKg: 3.45,
@@ -1655,11 +1749,11 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 8.0,
         suppressed: false,
         subsonic: false,
-        rpm: 520,
-        adsFov: 48,
-        recoilImpulseNs: 8.2,
-        baseSway: 0.0041,
-        spreadRad: 0.0028,
+        rpm: 640,
+        adsFov: 46,
+        recoilImpulseNs: 7.4,
+        baseSway: 0.0038,
+        spreadRad: 0.0026,
         scopeType: 'red_dot',
       },
     },
@@ -1684,10 +1778,10 @@ function buildMasterCatalog(): CatalogItem[] {
         bulletMassG: 28.0,
         suppressed: true,
         subsonic: true,
-        rpm: 46,
-        adsFov: 50,
+        rpm: 56,
+        adsFov: 52,
         recoilImpulseNs: 1.2,
-        baseSway: 0.0026,
+        baseSway: 0.0024,
         spreadRad: 0.0016,
         scopeType: 'iron',
       },
@@ -1697,28 +1791,28 @@ function buildMasterCatalog(): CatalogItem[] {
 
   // Additional 37 Firearms (Civilian/Ranch, LE, Military) -> total 50 firearms (13 + 37 = 50)
   const firearmArchetypes: Array<[string, FirearmTrait['action'], string, number, number, number, number, boolean]> = [
-    ['Remington 700 .270 Win', 'bolt', '.270 Winchester', 4, 890, 8.4, 3.55, false],
-    ['Ruger American .243 Win', 'bolt', '.243 Winchester', 4, 902, 6.5, 2.95, false],
-    ['Tikka T3x .308 Win', 'bolt', '.308 Winchester', 5, 845, 9.7, 3.25, false],
-    ['Weatherby Mark V .300 Mag', 'bolt', '.300 Win Mag', 3, 930, 11.7, 3.9, false],
-    ['Savage 110 6.5 Creedmoor', 'bolt', '6.5 Creedmoor', 4, 835, 9.1, 3.4, false],
-    ['Marlin 1895 .45-70 Gov', 'lever', '.45-70 Government', 4, 575, 19.4, 3.3, false],
-    ['Henry Big Boy .44 Mag', 'lever', '.44 Magnum', 10, 520, 15.6, 3.4, false],
-    ['Winchester 1873 .357', 'lever', '.357 Magnum', 10, 510, 10.2, 3.2, false],
-    ['Mossberg 500 12ga Field', 'pump', '12ga Buckshot', 5, 400, 3.5, 3.3, false],
-    ['Benelli Nova 20ga Upland', 'pump', '20ga #4 Buck', 4, 385, 2.5, 3.0, false],
-    ['Stoeger Coach 12ga SxS', 'pump', '12ga Slug', 2, 475, 28.4, 2.95, false],
-    ['Ruger 10/22 .22 LR Ranch', 'semi', '.22 LR', 10, 330, 2.6, 2.25, false],
-    ['Ruger Mini-14 .223 Ranch', 'semi', '.223 Remington', 20, 920, 3.6, 3.05, false],
-    ['M1A Scout .308 Win', 'semi', '.308 Winchester', 10, 810, 9.7, 4.05, false],
-    ['Sheriff 870 Police 12ga', 'pump', '12ga 00 Buck', 7, 410, 3.5, 3.5, false],
-    ['Deputy Glock 17 9mm', 'semi', '9×19mm Parabellum', 17, 360, 8.0, 0.91, false],
-    ['Sheriff Sig P226 .40 S&W', 'semi', '.40 S&W', 12, 335, 11.7, 0.96, false],
-    ['Trail Blackhawk .44 Mag', 'revolver', '.44 Magnum', 6, 430, 15.6, 1.32, false],
-    ['Colt Single Action .45 LC', 'revolver', '.45 Colt', 6, 290, 16.2, 1.05, false],
-    ['Smith 617 .22 LR Kit Gun', 'revolver', '.22 LR Subsonic', 10, 305, 2.6, 1.12, true],
-    ['Guard M110 7.62 DMR', 'semi', '7.62×51mm NATO', 20, 830, 11.3, 4.7, true],
-    ['Guard M17 9mm Sidearm', 'semi', '9×19mm NATO', 17, 375, 8.0, 0.84, false],
+    ['Ridgeback 700 .270', 'bolt', '.270 Frontier', 4, 890, 8.4, 3.55, false],
+    ['Creekline .243 Bolt', 'bolt', '.243 Frontier', 4, 902, 6.5, 2.95, false],
+    ['Apex T3 .308 Bolt', 'bolt', '.308 Frontier', 5, 845, 9.7, 3.25, false],
+    ['Summit Mk5 .300 Mag', 'bolt', '.300 Mag', 3, 930, 11.7, 3.9, false],
+    ['Timber 110 6.5mm', 'bolt', '6.5mm Frontier', 4, 835, 9.1, 3.4, false],
+    ['Ironwood .45-70 Lever', 'lever', '.45-70 Frontier', 4, 575, 19.4, 3.3, false],
+    ['Ranch Boss .44 Mag', 'lever', '.44 Magnum', 10, 520, 15.6, 3.4, false],
+    ['Drifter 1873 .357', 'lever', '.357 Magnum', 10, 510, 10.2, 3.2, false],
+    ['Fieldmaster 12ga Pump', 'pump', '12ga Buckshot', 5, 400, 3.5, 3.3, false],
+    ['Upland 20ga Pump', 'pump', '20ga #4 Buck', 4, 385, 2.5, 3.0, false],
+    ['Stage Coach 12ga SxS', 'pump', '12ga Slug', 2, 475, 28.4, 2.95, false],
+    ['Timberline .22 LR Ranch', 'semi', '.22 LR', 10, 330, 2.6, 2.25, false],
+    ['Ranch Carbine .223', 'semi', '.223 Frontier', 20, 920, 3.6, 3.05, false],
+    ['Scout M14 .308', 'semi', '.308 Frontier', 10, 810, 9.7, 4.05, false],
+    ['Marshal 12ga Riot', 'pump', '12ga 00 Buck', 7, 410, 3.5, 3.5, false],
+    ['Deputy P17 9mm', 'semi', '9×19mm Parabellum', 17, 360, 8.0, 0.91, false],
+    ['Sheriff P22 .40 Cal', 'semi', '.40 Frontier', 12, 335, 11.7, 0.96, false],
+    ['Trailhawk .44 Mag', 'revolver', '.44 Magnum', 6, 430, 15.6, 1.32, false],
+    ['Frontier Wheelgun .45', 'revolver', '.45 Frontier', 6, 290, 16.2, 1.05, false],
+    ['Trail Kit .22 Revolver', 'revolver', '.22 LR Subsonic', 10, 305, 2.6, 1.12, true],
+    ['Guard DMR 7.62', 'semi', '7.62×51mm NATO', 20, 830, 11.3, 4.7, true],
+    ['Guard Sidearm 9mm', 'semi', '9×19mm NATO', 17, 375, 8.0, 0.84, false],
   ];
   const variants = ['Field Standard', 'Weathered Ranch'];
   let extraFirearms = 0;
@@ -1737,7 +1831,7 @@ function buildMasterCatalog(): CatalogItem[] {
         thermalInsulationClo: 0,
         hardness: 7.4,
         acousticLossDb: 0,
-        summary: `${cal} ${action}-action firearm calibrated to Wyoming civilian/LE distribution.`,
+        summary: `${cal} ${action}-action firearm calibrated to frontier civilian/LE distribution.`,
         firearm: {
           action,
           caliber: cal,
@@ -1747,11 +1841,11 @@ function buildMasterCatalog(): CatalogItem[] {
           bulletMassG: bMass,
           suppressed: false,
           subsonic: sub,
-          rpm: action === 'semi' ? 300 : action === 'revolver' ? 130 : 48,
+          rpm: action === 'semi' ? 400 : action === 'revolver' ? 185 : 68,
           adsFov: wMass < 1.5 ? 58 : 42,
-          recoilImpulseNs: Number(((bMass / 1000) * vel * 1.45).toFixed(2)),
-          baseSway: 0.0044,
-          spreadRad: 0.0022,
+          recoilImpulseNs: Number(((bMass / 1000) * vel * 1.35).toFixed(2)),
+          baseSway: 0.004,
+          spreadRad: 0.0021,
         },
       });
     }
@@ -1766,7 +1860,7 @@ function buildMasterCatalog(): CatalogItem[] {
     ['.40 S&W', 11.7, 335, 1],
     ['.45 ACP', 14.9, 260, 1],
     ['.44 Magnum', 15.6, 430, 2],
-    ['.45 Colt', 16.2, 290, 1],
+    ['.45 Long', 16.2, 290, 1],
     ['5.56×45mm', 4.0, 910, 3],
     ['.223 Rem', 3.6, 920, 3],
     ['.300 BLK', 14.3, 312, 2],
@@ -2044,7 +2138,7 @@ function buildMasterCatalog(): CatalogItem[] {
         thermalInsulationClo: tBase.includes('Tarp') ? 0.65 : 0,
         hardness: 6.5,
         acousticLossDb: 0,
-        summary: `Functional ${grade.toLowerCase()} ${tBase.toLowerCase()} for Wyoming fieldcraft and maintenance.`,
+        summary: `Functional ${grade.toLowerCase()} ${tBase.toLowerCase()} for Highline fieldcraft and maintenance.`,
         tool: {
           harvestPower: tBase.includes('Pickaxe') || tBase.includes('Saw') ? 32 : 16,
           meleeDamage: 18,

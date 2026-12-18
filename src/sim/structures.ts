@@ -1,7 +1,7 @@
 /**
  * Frontier Structures & Survival Landmarks Generator
  *
- * Stamps grounded, studio-quality Wyoming/Colorado/Montana survival POIs:
+ * Stamps grounded, original frontier survival POIs:
  * - Smoking Plane Crash Opening Site (crashed bush plane + skeletons + crackable luggage)
  * - Flammable Weed Farms (cannabis rows, drying shed, torch post, explosive fuel barrel, raider turf)
  * - Abandoned Campsites (campfire, crates, log benches)
@@ -16,6 +16,7 @@
 import { BLOCK_IDS } from './catalog';
 import {
   PrefabCallbacks,
+  clearDoorApproach,
   makeContainer,
   makeProp,
   stampBackyardShed,
@@ -28,6 +29,7 @@ export interface StructureContext extends PrefabCallbacks {
   world: HalfVoxelWorld;
   seed: number;
   sampleHeight: (vx: number, vz: number) => number;
+  sampleSurfaceBlock?: (vx: number, vz: number) => number;
   levelPad: (
     x0: number,
     z0: number,
@@ -81,7 +83,8 @@ export function stampPlaneCrashSite(ctx: StructureContext, cx: number, cz: numbe
 } {
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
-  ctx.levelPad(cx - 10, cz - 10, cx + 10, cz + 10, baseY, 16, BLOCK_IDS.HIGH_PLAINS_LOAM);
+  const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.HIGH_PLAINS_LOAM;
+  ctx.levelPad(cx - 10, cz - 10, cx + 10, cz + 10, baseY, 16, naturalGround);
 
   // Scorched impact skid furrow leading into the wreckage
   for (let i = -8; i <= 4; i++) {
@@ -89,30 +92,30 @@ export function stampPlaneCrashSite(ctx: StructureContext, cx: number, cz: numbe
       world.setBlock(cx + i, baseY - 1, cz + w, i > -2 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.PACKED_RANCH_DIRT, false);
     }
   }
-  // Smoking crash embers at the engine nose
-  world.setBlock(cx + 4, baseY, cz, BLOCK_IDS.CAMPFIRE_HEARTH, false);
+  // Survivor crash-site campfire placed cleanly OUTSIDE the plane fuselage & wings (~5.5m away!)
+  world.setBlock(cx - 7, baseY, cz + 8, BLOCK_IDS.CAMPFIRE_HEARTH, false);
   // Broken timber debris & loose rocks
-  world.setBlock(cx - 4, baseY, cz + 4, BLOCK_IDS.FALLEN_BRANCH_NODE, false);
-  world.setBlock(cx + 2, baseY, cz - 5, BLOCK_IDS.GROUND_ROCK_NODE, false);
-  world.setBlock(cx - 6, baseY, cz - 3, BLOCK_IDS.RUBBLE_DEBRIS, false);
+  world.setBlock(cx - 5, baseY, cz + 5, BLOCK_IDS.FALLEN_BRANCH_NODE, false);
+  world.setBlock(cx + 4, baseY, cz - 6, BLOCK_IDS.GROUND_ROCK_NODE, false);
+  world.setBlock(cx - 7, baseY, cz - 4, BLOCK_IDS.RUBBLE_DEBRIS, false);
 
   const planeX = cx * VOXEL_SIZE;
   const planeY = baseY * VOXEL_SIZE;
   const planeZ = cz * VOXEL_SIZE;
-  ctx.registerProp(makeProp('crashed_plane', planeX, planeY, planeZ, 0.25, 'Crashed Bush Plane N482WY'));
+  ctx.registerProp(makeProp('crashed_plane', planeX, planeY, planeZ, 0.25, 'Crashed Bush Plane HL-482'));
 
-  // 3 Ground Skeleton Meshes scattered around the crash
-  ctx.registerProp(makeProp('skeleton', planeX - 3.6, planeY, planeZ + 2.4, 0.8));
-  ctx.registerProp(makeProp('skeleton', planeX + 2.8, planeY, planeZ - 3.1, 2.3));
-  ctx.registerProp(makeProp('skeleton', planeX - 1.4, planeY, planeZ - 4.0, -1.1));
+  // 3 Ground Skeleton Meshes scattered cleanly clear of the fuselage
+  ctx.registerProp(makeProp('skeleton', planeX - 4.2, planeY, planeZ + 2.8, 0.8));
+  ctx.registerProp(makeProp('skeleton', planeX + 3.6, planeY, planeZ - 3.6, 2.3));
+  ctx.registerProp(makeProp('skeleton', planeX - 1.8, planeY, planeZ - 4.4, -1.1));
 
   // 5 Crackable Luggage Containers with crash-tier survival starter gear
   const luggageOffsets: Array<[number, number, string]> = [
-    [-2.4, 3.2, 'Cracked Hard-Shell Suitcase'],
-    [1.8, 3.5, 'Pilot Flight Duffel Bag'],
-    [-4.2, -1.2, 'Torn Canvas Travel Bag'],
-    [4.1, 1.8, 'Cargo Cooler Case'],
-    [-0.6, -3.2, 'Passenger Carry-On Luggage'],
+    [-2.8, 3.8, 'Cracked Hard-Shell Suitcase'],
+    [2.4, 4.0, 'Pilot Flight Duffel Bag'],
+    [-4.8, -1.4, 'Torn Canvas Travel Bag'],
+    [4.4, 2.0, 'Cargo Cooler Case'],
+    [-0.8, -3.6, 'Passenger Carry-On Luggage'],
   ];
   for (let i = 0; i < luggageOffsets.length; i++) {
     const [dx, dz, label] = luggageOffsets[i];
@@ -123,8 +126,31 @@ export function stampPlaneCrashSite(ctx: StructureContext, cx: number, cz: numbe
     ctx.registerContainer(makeContainer('luggage', label, lx, ly, lz, i * 1.15, 'crash'));
   }
 
+  // Scattered emergency crash-site survival scavenging pickups (food, bandages, medkit — NO free firearms or bikes at spawn!)
+  const crashPickups: Array<{ dx: number; dz: number; kind: 'ration' | 'bandage' | 'medkit'; label: string }> = [
+    { dx: -3.2, dz: 4.5, kind: 'bandage', label: 'Emergency Gauze Roll' },
+    { dx: 3.1, dz: 3.1, kind: 'ration', label: 'Airline Emergency Ration Bar' },
+    { dx: -4.6, dz: 1.6, kind: 'ration', label: 'Canned Trail Provisions' },
+    { dx: 1.2, dz: -4.2, kind: 'medkit', label: 'Cabin First-Aid Pouch' },
+    { dx: 4.2, dz: -1.8, kind: 'bandage', label: 'Torn Compression Bandage' },
+    { dx: -2.1, dz: -4.6, kind: 'ration', label: 'Sealed Emergency Ration Pack' },
+  ];
+  for (let i = 0; i < crashPickups.length; i++) {
+    const p = crashPickups[i];
+    ctx.registerLoot(
+      createWorldLootItem({
+        kind: p.kind,
+        x: planeX + p.dx,
+        y: planeY,
+        z: planeZ + p.dz,
+        yaw: i * 0.9,
+        label: p.label,
+      }),
+    );
+  }
+
   ctx.registerPoi({
-    name: 'N482WY Plane Crash Site',
+    name: 'HL-482 Plane Crash Site',
     x: planeX,
     y: planeY,
     z: planeZ,
@@ -214,11 +240,20 @@ export function stampWeedFarm(ctx: StructureContext, cx: number, cz: number, tit
 
 /**
  * 3. Abandoned Backcountry Campsite
+ * Spawns naturally on the local biome's real ground block (desert sand in badlands, pine duff in forest, etc.)
+ * with a pitched Canvas Survival Tent housing a sleepable & pickupable Bedroll.
  */
 export function stampCampsite(ctx: StructureContext, cx: number, cz: number, title: string): void {
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
-  ctx.levelPad(cx - 6, cz - 6, cx + 6, cz + 6, baseY, 12, BLOCK_IDS.PINE_DUFF);
+  // Preserve natural biome ground block (sand in desert, snow in alpine, sod in meadow, duff in forest)
+  const existingSurface = world.getBlock(cx, baseY - 2, cz);
+  const naturalGround = ctx.sampleSurfaceBlock
+    ? ctx.sampleSurfaceBlock(cx, cz)
+    : existingSurface !== BLOCK_IDS.AIR && existingSurface !== BLOCK_IDS.SNOWMELT_WATER
+      ? existingSurface
+      : BLOCK_IDS.HIGH_PLAINS_LOAM;
+  ctx.levelPad(cx - 7, cz - 7, cx + 7, cz + 7, baseY, 12, naturalGround);
 
   world.setBlock(cx, baseY, cz, BLOCK_IDS.CAMPFIRE_HEARTH, false);
   world.setBlock(cx - 2, baseY, cz - 2, BLOCK_IDS.LODGEPOLE_LOG, false);
@@ -227,11 +262,23 @@ export function stampCampsite(ctx: StructureContext, cx: number, cz: number, tit
   world.setBlock(cx - 3, baseY, cz + 3, BLOCK_IDS.FALLEN_BRANCH_NODE, false);
   world.setBlock(cx + 4, baseY, cz - 2, BLOCK_IDS.GROUND_ROCK_NODE, false);
 
+  // Canvas Survival Tent pitched beside the campfire, facing the fire
+  const tentX = (cx - 4.2) * VOXEL_SIZE;
+  const tentY = baseY * VOXEL_SIZE;
+  const tentZ = (cz - 3.6) * VOXEL_SIZE;
+  const tentYaw = Math.atan2(cx * VOXEL_SIZE - tentX, cz * VOXEL_SIZE - tentZ);
+  ctx.registerProp(makeProp('canvas_tent', tentX, tentY, tentZ, tentYaw, 'Canvas Survival Tent'));
+
+  // Sleepable [F] AND Pickupable [G] Canvas Bedroll nestled inside the tent!
   ctx.registerContainer(
-    makeContainer('footlocker', 'Camp Supply Footlocker', (cx + 2.2) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz - 2.4) * VOXEL_SIZE, 0.9, 'civilian'),
+    makeContainer('bedroll', 'Canvas Survival Bedroll', tentX, tentY + 0.04, tentZ, tentYaw, 'civilian', false),
+  );
+
+  ctx.registerContainer(
+    makeContainer('footlocker', 'Camp Supply Footlocker', (cx + 2.4) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz - 2.4) * VOXEL_SIZE, 0.9, 'civilian'),
   );
   ctx.registerContainer(
-    makeContainer('luggage', 'Abandoned Hiker Pack', (cx - 2.6) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz + 1.8) * VOXEL_SIZE, -0.4, 'crash'),
+    makeContainer('luggage', 'Abandoned Hiker Pack', (cx - 2.2) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz + 2.2) * VOXEL_SIZE, -0.4, 'crash'),
   );
   ctx.registerLoot(
     createWorldLootItem({
@@ -250,7 +297,7 @@ export function stampCampsite(ctx: StructureContext, cx: number, cz: number, tit
     x: cx * VOXEL_SIZE,
     y: baseY * VOXEL_SIZE,
     z: cz * VOXEL_SIZE,
-    role: 'Abandoned Backcountry Campsite',
+    role: 'Backcountry Tent & Campfire',
     kind: 'campsite',
   });
 }
@@ -261,7 +308,16 @@ export function stampCampsite(ctx: StructureContext, cx: number, cz: number, tit
 export function stampGrainSilo(ctx: StructureContext, cx: number, cz: number, title: string): void {
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
-  ctx.levelPad(cx - 7, cz - 7, cx + 7, cz + 7, baseY, 24, BLOCK_IDS.POURED_CONCRETE);
+  const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.HIGH_PLAINS_LOAM;
+  ctx.levelPad(cx - 7, cz - 7, cx + 7, cz + 7, baseY, 24, naturalGround);
+  // Concrete slab strictly under the circular silo base (never spilling across yard!)
+  for (let dx = -4; dx <= 4; dx++) {
+    for (let dz = -4; dz <= 4; dz++) {
+      if (Math.hypot(dx, dz) <= 4.5) {
+        world.setBlock(cx + dx, baseY - 1, cz + dz, BLOCK_IDS.POURED_CONCRETE, false);
+      }
+    }
+  }
 
   const siloH = 16;
   const r = 4;
@@ -288,11 +344,20 @@ export function stampGrainSilo(ctx: StructureContext, cx: number, cz: number, ti
       }
     }
   }
-  // Interior metal ladder up to observation deck
-  for (let y = 0; y <= siloH - 2; y++) {
+  // Interior metal ladder up to a clean interior observation catwalk ledge
+  for (let y = 0; y <= siloH - 3; y++) {
     world.setBlock(cx, baseY + y, cz - 2, BLOCK_IDS.METAL_LADDER, false);
+    world.setBlockFacing(cx, baseY + y, cz - 2, 0);
   }
-  // Explosive red barrel outside silo door
+  for (let dx = -2; dx <= 2; dx++) {
+    for (let dz = -1; dz <= 2; dz++) {
+      if (Math.hypot(dx, dz) <= 2.7) {
+        world.setBlock(cx + dx, baseY + siloH - 3, cz + dz, BLOCK_IDS.PINE_FLOOR_PLANK, false);
+      }
+    }
+  }
+  // Explosive red barrel outside silo door & guaranteed clear south doorway approach
+  clearDoorApproach(world, cx, baseY, cz + r, 0, 1, 2, 5);
   world.setBlock(cx + 5, baseY, cz + 3, BLOCK_IDS.EXPLOSIVE_FUEL_BARREL, false);
 
   ctx.registerContainer(
@@ -336,7 +401,6 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
     const [tx0, tz0] = trailerCoords[t];
     const tx1 = tx0 + 12;
     const tz1 = tz0 + 5;
-    const ridgeZ = tz0 + 2;
     for (let x = tx0; x <= tx1; x++) {
       for (let z = tz0; z <= tz1; z++) {
         world.setBlock(x, baseY, z, BLOCK_IDS.CINDERBLOCK_WALL, false);
@@ -353,11 +417,11 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
             world.setBlock(x, baseY + y, z, BLOCK_IDS.TRAILER_SIDING, false);
           }
         }
-        // Subtle slanted metal roof eaves using stair profile
-        if (z < ridgeZ) {
+        // Slanted metal roof: SLATE_ROOF_STAIRS strictly on outer eaves (tz0/tz1), solid CORRUGATED_TIN_SHEET in middle!
+        if (z === tz0) {
           world.setBlock(x, baseY + 6, z, BLOCK_IDS.SLATE_ROOF_STAIRS, false);
           world.setBlockFacing(x, baseY + 6, z, 1);
-        } else if (z > ridgeZ + 1) {
+        } else if (z === tz1) {
           world.setBlock(x, baseY + 6, z, BLOCK_IDS.SLATE_ROOF_STAIRS, false);
           world.setBlockFacing(x, baseY + 6, z, 0);
         } else {
@@ -371,6 +435,7 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
     world.setBlockFacing(tx0 + 5, baseY, stairZ, stairFacing);
     world.setBlock(tx0 + 6, baseY, stairZ, BLOCK_IDS.CONCRETE_STAIRS, false);
     world.setBlockFacing(tx0 + 6, baseY, stairZ, stairFacing);
+    clearDoorApproach(world, tx0 + 5, baseY + 1, t < 2 ? tz1 : tz0, 0, t < 2 ? 1 : -1, 2, 5);
 
     // Wall-flush trailer furniture
     ctx.registerContainer(
@@ -470,26 +535,32 @@ export function stampVaultBunker(
   let hatchVx = cx;
   let hatchVz = cz;
 
+  const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.HIGH_PLAINS_LOAM;
   if (entranceStyle === 'hidden_shed') {
-    ctx.levelPad(cx - 5, cz - 5, cx + 6, cz + 6, surfY, 12, BLOCK_IDS.POURED_CONCRETE);
+    ctx.levelPad(cx - 5, cz - 5, cx + 6, cz + 6, surfY, 12, naturalGround);
     const res = stampBackyardShed(world, cx - 3, cz - 3, surfY, ctx, true);
     hatchVx = res.hatchVx;
     hatchVz = res.hatchVz;
   } else {
-    ctx.levelPad(cx - 4, cz - 4, cx + 4, cz + 4, surfY, 10, BLOCK_IDS.POURED_CONCRETE);
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dz = -2; dz <= 2; dz++) {
+    ctx.levelPad(cx - 5, cz - 5, cx + 5, cz + 5, surfY, 10, naturalGround);
+    for (let dx = -2; dx <= 3; dx++) {
+      for (let dz = -2; dz <= 3; dz++) {
         world.setBlock(cx + dx, surfY - 1, cz + dz, BLOCK_IDS.REINFORCED_CONCRETE, false);
       }
     }
-    world.setBlock(cx, surfY - 1, cz, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+    // 2x2 Vault surface hatch so players can climb straight down without getting stuck
+    for (let dx = 0; dx <= 1; dx++) {
+      for (let dz = 0; dz <= 1; dz++) {
+        world.setBlock(cx + dx, surfY - 1, cz + dz, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+      }
+    }
   }
 
   // Underground steel bunker chamber
   const bx0 = hatchVx - 6;
-  const bx1 = hatchVx + 6;
+  const bx1 = hatchVx + 7;
   const bz0 = hatchVz - 5;
-  const bz1 = hatchVz + 6;
+  const bz1 = hatchVz + 7;
   for (let y = bunkerFloorY - 1; y <= bunkerCeilY + 1; y++) {
     for (let x = bx0 - 1; x <= bx1 + 1; x++) {
       for (let z = bz0 - 1; z <= bz1 + 1; z++) {
@@ -509,28 +580,38 @@ export function stampVaultBunker(
     }
   }
 
-  // Vertical armored entry shaft with METAL_LADDER from bunker floor straight up to the surface trapdoor!
+  // Spacious 2x2 armored entry shaft with continuous wall-flush METAL_LADDER on the north side
   for (let y = bunkerFloorY; y < surfY - 1; y++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
-        if (dx === 0 && dz === 0) {
-          world.setBlock(hatchVx, y, hatchVz, BLOCK_IDS.METAL_LADDER, false);
+    for (let dx = -1; dx <= 2; dx++) {
+      for (let dz = -1; dz <= 2; dz++) {
+        const insideShaft = dx >= 0 && dx <= 1 && dz >= 0 && dz <= 1;
+        if (insideShaft) {
+          if (dz === 0 && dx === 0) {
+            world.setBlock(hatchVx + dx, y, hatchVz + dz, BLOCK_IDS.METAL_LADDER, false);
+            world.setBlockFacing(hatchVx + dx, y, hatchVz + dz, 0);
+          } else {
+            world.setBlock(hatchVx + dx, y, hatchVz + dz, BLOCK_IDS.AIR, false);
+          }
         } else if (y > bunkerCeilY) {
           world.setBlock(hatchVx + dx, y, hatchVz + dz, BLOCK_IDS.REINFORCED_CONCRETE, false);
         }
       }
     }
   }
-  // Ensure hatch block remains sealed above ladder shaft
-  world.setBlock(hatchVx, surfY - 1, hatchVz, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+  // Ensure full 2x2 hatch remains sealed directly atop the shaft
+  for (let dx = 0; dx <= 1; dx++) {
+    for (let dz = 0; dz <= 1; dz++) {
+      world.setBlock(hatchVx + dx, surfY - 1, hatchVz + dz, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+    }
+  }
 
-  // Interior bulkhead wall + Vault Blast Door
+  // Interior bulkhead wall + symmetrical 3-wide Vault Blast Door (renders as 2 wide leaves!)
   for (let y = bunkerFloorY; y <= bunkerCeilY; y++) {
     for (let x = bx0; x <= bx1; x++) {
-      if ((x === hatchVx || x === hatchVx + 1) && y <= bunkerFloorY + 3) {
-        world.setBlock(x, y, hatchVz + 2, BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, false);
+      if (x >= hatchVx - 1 && x <= hatchVx + 1 && y <= bunkerFloorY + 3) {
+        world.setBlock(x, y, hatchVz + 3, BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, false);
       } else {
-        world.setBlock(x, y, hatchVz + 2, BLOCK_IDS.VAULT_STEEL_WALL, false);
+        world.setBlock(x, y, hatchVz + 3, BLOCK_IDS.VAULT_STEEL_WALL, false);
       }
     }
   }
@@ -608,12 +689,22 @@ export function stampUraniumSludgeCave(ctx: StructureContext, mX: number, mZ: nu
     }
   }
 
-  // Subterranean Continuity Vault Reactor Containment Hall
+  // Flat landing directly outside the blast door at vaultY - 1 with generous headroom so player walks straight in!
   const cz = mZ - 17;
   const vx0 = mX - 6;
   const vx1 = mX + 6;
   const vz0 = cz - 5;
   const vz1 = cz + 5;
+  for (let lz = vz1 + 1; lz <= vz1 + 2; lz++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      world.setBlock(mX + dx, vaultY - 1, lz, BLOCK_IDS.POURED_CONCRETE, false);
+      for (let hy = 0; hy <= 5; hy++) {
+        world.setBlock(mX + dx, vaultY + hy, lz, BLOCK_IDS.AIR, false);
+      }
+    }
+  }
+
+  // Subterranean Continuity Vault Reactor Containment Hall
   for (let y = vaultY - 1; y <= vaultY + 6; y++) {
     for (let x = vx0; x <= vx1; x++) {
       for (let z = vz0; z <= vz1; z++) {
@@ -622,8 +713,8 @@ export function stampUraniumSludgeCave(ctx: StructureContext, mX: number, mZ: nu
           world.setBlock(x, y, z, BLOCK_IDS.AIR, false);
           continue;
         }
-        // Leave stairway entry breach open on the south wall
-        if (z === vz1 && Math.abs(x - mX) <= 1 && y >= vaultY && y <= vaultY + 3) {
+        // Symmetrical 3-wide blast doorway (doorRenderer renders 2 wide 0.75m blast leaves!)
+        if (z === vz1 && Math.abs(x - mX) <= 1 && y >= vaultY && y <= vaultY + 4) {
           world.setBlock(x, y, z, BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, false);
           continue;
         }
@@ -676,7 +767,7 @@ export function stampRoadsideAmbulance(ctx: StructureContext, ax: number, az: nu
   ctx.registerContainer(
     makeContainer('ambulance_med', 'Ambulance Trauma Med Cabinet', wx + 1.8, wy, wz + 0.6, 0.35, 'medical'),
   );
-  ctx.registerProp(makeProp('street_sign', wx - 3.2, wy, wz - 2.0, 0.1, 'HWY 287'));
+  ctx.registerProp(makeProp('street_sign', wx - 3.2, wy, wz - 2.0, 0.1, 'RT 9'));
   ctx.registerPoi({
     name: 'Wrecked County Ambulance #4',
     x: wx,

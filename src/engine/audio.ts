@@ -11,13 +11,17 @@
 export class HighlineAudio {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private brownNoiseBuffer: AudioBuffer | null = null;
   private crunchBuffer: AudioBuffer | null = null;
+  private gritCurve: Float32Array<ArrayBuffer> | null = null;
   private masterGain: GainNode | null = null;
   private dryBus: GainNode | null = null;
   private outdoorReverb: ConvolverNode | null = null;
   private indoorReverb: ConvolverNode | null = null;
+  private caveReverb: ConvolverNode | null = null;
   private outdoorWetGain: GainNode | null = null;
   private indoorWetGain: GainNode | null = null;
+  private caveWetGain: GainNode | null = null;
 
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
@@ -25,6 +29,7 @@ export class HighlineAudio {
   private birdTimer = 3.0;
   private wildlifeAmbTimer = 8.0;
   private isIndoors = false;
+  private isInCave = false;
   private titleMusicTimer: number | null = null;
   private titleMusicStep = 0;
   private masterVolume = 0.85;
@@ -69,6 +74,24 @@ export class HighlineAudio {
         const data = this.noiseBuffer.getChannelData(0);
         for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
 
+        // Warm earthy brown/pink-tilted noise for gritty footsteps, wind rumble & chest impacts
+        this.brownNoiseBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const bData = this.brownNoiseBuffer.getChannelData(0);
+        let bLast = 0;
+        for (let i = 0; i < len; i++) {
+          const white = Math.random() * 2 - 1;
+          bLast = (bLast + 0.06 * white) / 1.06;
+          bData[i] = Math.max(-1, Math.min(1, bLast * 3.1 + white * 0.22));
+        }
+
+        // Warm analog tape/tube soft-clip saturation curve for visceral gritty transients
+        const curve = new Float32Array(new ArrayBuffer(512 * 4));
+        for (let i = 0; i < 512; i++) {
+          const x = (i * 2) / 511 - 1;
+          curve[i] = Math.tanh(x * 2.8);
+        }
+        this.gritCurve = curve;
+
         this.crunchBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
         const cData = this.crunchBuffer.getChannelData(0);
         const holdStep = Math.max(2, Math.round(this.ctx.sampleRate / 11500));
@@ -100,6 +123,12 @@ export class HighlineAudio {
         this.indoorWetGain = this.ctx.createGain();
         this.indoorWetGain.gain.value = 0.0;
         this.indoorReverb.connect(this.indoorWetGain).connect(this.masterGain);
+
+        this.caveReverb = this.ctx.createConvolver();
+        this.caveReverb.buffer = this.createImpulseResponse(this.ctx, 2.85, 1.55, 0.19);
+        this.caveWetGain = this.ctx.createGain();
+        this.caveWetGain.gain.value = 0.0;
+        this.caveReverb.connect(this.caveWetGain).connect(this.masterGain);
 
         const windSrc = this.ctx.createBufferSource();
         windSrc.buffer = this.noiseBuffer;
@@ -149,6 +178,24 @@ export class HighlineAudio {
       node.connect(send);
       send.connect(this.outdoorReverb);
       send.connect(this.indoorReverb);
+      if (this.caveReverb) {
+        send.connect(this.caveReverb);
+      }
+    }
+  }
+
+  setCaveAcoustics(inCave: boolean): void {
+    this.isInCave = inCave;
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    if (this.caveWetGain) {
+      this.caveWetGain.gain.setTargetAtTime(inCave ? 0.68 : 0.0, t, 0.25);
+    }
+    if (this.outdoorWetGain) {
+      this.outdoorWetGain.gain.setTargetAtTime(inCave ? 0.0 : this.isIndoors ? 0.06 : 0.36, t, 0.25);
+    }
+    if (this.indoorWetGain) {
+      this.indoorWetGain.gain.setTargetAtTime(inCave ? 0.06 : this.isIndoors ? 0.44 : 0.02, t, 0.25);
     }
   }
 
@@ -160,7 +207,7 @@ export class HighlineAudio {
   }
 
   /**
-   * Eerie solo bowed Violin Title Screen theme (mournful Wyoming D-minor frontier motif).
+   * Eerie solo bowed Violin Title Screen theme (mournful Highline D-minor frontier motif).
    */
   startTitleMusic(): void {
     this.unlock();
@@ -233,21 +280,24 @@ export class HighlineAudio {
     this.isIndoors = underRoof;
 
     if (this.outdoorWetGain && this.indoorWetGain) {
-      this.outdoorWetGain.gain.setTargetAtTime(underRoof ? 0.06 : 0.36, t, 0.25);
-      this.indoorWetGain.gain.setTargetAtTime(underRoof ? 0.44 : 0.02, t, 0.25);
+      this.outdoorWetGain.gain.setTargetAtTime(this.isInCave ? 0.0 : underRoof ? 0.06 : 0.36, t, 0.25);
+      this.indoorWetGain.gain.setTargetAtTime(this.isInCave ? 0.06 : underRoof ? 0.44 : 0.02, t, 0.25);
+    }
+    if (this.caveWetGain) {
+      this.caveWetGain.gain.setTargetAtTime(this.isInCave ? 0.68 : 0.0, t, 0.25);
     }
 
-    const indoorDamp = underRoof ? 0.36 : 1.0;
+    const indoorDamp = this.isInCave ? 0.14 : underRoof ? 0.36 : 1.0;
     const targetWind = this.muted || paused ? 0 : Math.min(0.085, (0.01 + (windSpeedMs / 20) * 0.055) * indoorDamp);
     this.windGain.gain.setTargetAtTime(targetWind, t, 0.16);
-    this.windFilter.frequency.setTargetAtTime((underRoof ? 180 : 250) + windSpeedMs * 20, t, 0.16);
+    this.windFilter.frequency.setTargetAtTime((this.isInCave ? 130 : underRoof ? 180 : 250) + windSpeedMs * 20, t, 0.16);
 
     const riverProx = Math.max(0, 1 - distToRiverM / 24);
     const targetRiver = this.muted || paused ? 0 : riverProx * riverProx * 0.052 * indoorDamp;
     this.riverGain.gain.setTargetAtTime(targetRiver, t, 0.2);
 
-    // Lively day/night Wyoming wilderness soundscape!
-    if (!this.muted && !paused && !underRoof && !isStorm) {
+    // Lively day/night Highline wilderness soundscape!
+    if (!this.muted && !paused && !underRoof && !isStorm && !this.isInCave) {
       this.birdTimer -= dt;
       if (this.birdTimer <= 0) {
         this.birdTimer = isNight ? 6.5 + Math.random() * 7.0 : 7.0 + Math.random() * 9.5;
@@ -606,7 +656,8 @@ export class HighlineAudio {
   }
 
   /**
-   * Noticeably louder, punchier caliber-tuned gunshots with balanced retro-pixel crunch!
+   * Gritty, raw caliber-tuned gunshots: saturated chamber bark + chest-thump sub kick +
+   * supersonic crack + mechanical clack + subtle delayed brass casing tinkle.
    */
   playGunshot(
     suppressed: boolean,
@@ -620,63 +671,69 @@ export class HighlineAudio {
     }
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const pitchJitter = 0.94 + Math.random() * 0.12;
+    const pitchJitter = 0.93 + Math.random() * 0.14;
     const isRevolver = action === 'revolver';
     const isLever = action === 'lever';
 
-    // 1. Louder, Full-Bodied Primary Blast
+    // 1. Saturated Raw Chamber Bark (Waveshaper grit + bandpass punch)
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const filter = this.ctx.createBiquadFilter();
     filter.type = suppressed ? 'lowpass' : 'bandpass';
-    const baseFreq = suppressed ? 540 : shotgun ? 760 : isRevolver ? 1480 : isLever ? 1120 : 1240;
+    const baseFreq = suppressed ? 480 : shotgun ? 680 : isRevolver ? 1540 : isLever ? 1080 : 1220;
     filter.frequency.setValueAtTime(baseFreq * pitchJitter, now);
     filter.frequency.exponentialRampToValueAtTime(
-      suppressed ? 130 : 155,
-      now + (suppressed ? 0.1 : shotgun ? 0.34 : 0.26),
+      suppressed ? 115 : 140,
+      now + (suppressed ? 0.11 : shotgun ? 0.36 : 0.27),
     );
-    filter.Q.value = suppressed ? 0.8 : 0.68;
+    filter.Q.value = suppressed ? 0.85 : 0.62;
 
     const gain = this.ctx.createGain();
-    const peak = suppressed ? 0.25 : shotgun ? 0.68 : isRevolver ? 0.54 : 0.58;
+    const peak = suppressed ? 0.26 : shotgun ? 0.72 : isRevolver ? 0.56 : 0.62;
     gain.gain.setValueAtTime(peak, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.12 : shotgun ? 0.36 : 0.28));
+    gain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.12 : shotgun ? 0.38 : 0.29));
 
-    noise.connect(filter).connect(gain);
-    this.routeSfx(gain, suppressed ? 0.26 : 0.92);
+    if (this.gritCurve && !suppressed) {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.gritCurve;
+      noise.connect(filter).connect(shaper).connect(gain);
+    } else {
+      noise.connect(filter).connect(gain);
+    }
+    this.routeSfx(gain, suppressed ? 0.24 : 0.94);
     noise.start(now);
-    noise.stop(now + 0.38);
+    noise.stop(now + 0.4);
 
-    // 2. Balanced Pixel-Style Crunch Transient
+    // 2. Gritty Mechanical Breech Snap + Crunch Transient
     if (this.crunchBuffer) {
       const crunch = this.ctx.createBufferSource();
       crunch.buffer = this.crunchBuffer;
       const cFilter = this.ctx.createBiquadFilter();
       cFilter.type = 'bandpass';
-      cFilter.frequency.setValueAtTime((suppressed ? 920 : shotgun ? 1280 : 1850) * pitchJitter, now);
-      cFilter.Q.value = 1.05;
+      cFilter.frequency.setValueAtTime((suppressed ? 1050 : shotgun ? 1320 : 1980) * pitchJitter, now);
+      cFilter.Q.value = 1.15;
       const cGain = this.ctx.createGain();
-      const cPeak = suppressed ? 0.11 : shotgun ? 0.32 : 0.24;
+      const cPeak = suppressed ? 0.14 : shotgun ? 0.34 : 0.26;
       cGain.gain.setValueAtTime(cPeak, now);
-      cGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.06 : shotgun ? 0.15 : 0.1));
+      cGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.055 : shotgun ? 0.15 : 0.095));
       crunch.connect(cFilter).connect(cGain);
-      this.routeSfx(cGain, suppressed ? 0.14 : 0.48);
+      this.routeSfx(cGain, suppressed ? 0.15 : 0.5);
       crunch.start(now);
       crunch.stop(now + 0.16);
     }
 
-    // 3. Heavy Chest-Thump Sub-Bass Kick
+    // 3. Heavy Chest-Thump Sub-Bass Kick + Brown Tail Rumble
     const osc = this.ctx.createOscillator();
     osc.type = suppressed ? 'sine' : 'triangle';
-    osc.frequency.setValueAtTime((suppressed ? 115 : shotgun ? 148 : isRevolver ? 190 : 172) * pitchJitter, now);
-    osc.frequency.exponentialRampToValueAtTime(30, now + (shotgun ? 0.14 : 0.11));
+    osc.frequency.setValueAtTime((suppressed ? 110 : shotgun ? 142 : isRevolver ? 185 : 168) * pitchJitter, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + (shotgun ? 0.16 : 0.12));
     const oGain = this.ctx.createGain();
-    oGain.gain.setValueAtTime(suppressed ? 0.2 : shotgun ? 0.62 : 0.52, now);
-    oGain.gain.exponentialRampToValueAtTime(0.001, now + (shotgun ? 0.15 : 0.12));
+    oGain.gain.setValueAtTime(suppressed ? 0.2 : shotgun ? 0.68 : 0.56, now);
+    oGain.gain.exponentialRampToValueAtTime(0.001, now + (shotgun ? 0.17 : 0.13));
     osc.connect(oGain);
-    this.routeSfx(oGain, 0.45);
+    this.routeSfx(oGain, 0.5);
     osc.start(now);
-    osc.stop(now + 0.16);
+    osc.stop(now + 0.18);
 
     // 4. Supersonic Whip Crack
     if (supersonicCrack) {
@@ -684,15 +741,32 @@ export class HighlineAudio {
       crack.buffer = this.crunchBuffer ?? this.noiseBuffer;
       const hp = this.ctx.createBiquadFilter();
       hp.type = 'highpass';
-      hp.frequency.setValueAtTime(2400, now + 0.012);
+      hp.frequency.setValueAtTime(2550, now + 0.01);
       const cGain = this.ctx.createGain();
       cGain.gain.setValueAtTime(0.001, now);
-      cGain.gain.setValueAtTime(0.34, now + 0.012);
+      cGain.gain.setValueAtTime(0.36, now + 0.01);
       cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
       crack.connect(hp).connect(cGain);
-      this.routeSfx(cGain, 0.78);
-      crack.start(now + 0.012);
+      this.routeSfx(cGain, 0.8);
+      crack.start(now + 0.01);
       crack.stop(now + 0.095);
+    }
+
+    // 5. Subtle Delayed Spent Brass Shell Tinkle on Semi-Auto
+    if (action === 'semi') {
+      const tShell = now + 0.24 + Math.random() * 0.08;
+      const shell = this.ctx.createOscillator();
+      shell.type = 'sine';
+      shell.frequency.setValueAtTime(4200 + Math.random() * 900, tShell);
+      shell.frequency.exponentialRampToValueAtTime(2600, tShell + 0.032);
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.001, tShell);
+      sg.gain.linearRampToValueAtTime(0.024, tShell + 0.004);
+      sg.gain.exponentialRampToValueAtTime(0.0005, tShell + 0.042);
+      shell.connect(sg);
+      this.routeSfx(sg, 0.25);
+      shell.start(tShell);
+      shell.stop(tShell + 0.048);
     }
   }
 
@@ -867,68 +941,88 @@ export class HighlineAudio {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const noise = this.ctx.createBufferSource();
-    noise.buffer = this.noiseBuffer;
+    noise.buffer = kind === 'flesh' || kind === 'collapse' ? (this.brownNoiseBuffer ?? this.noiseBuffer) : this.noiseBuffer;
     const f = this.ctx.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = kind === 'collapse' ? 160 : kind === 'stone' ? 1400 : kind === 'wood' ? 680 : 420;
+    f.frequency.value = kind === 'collapse' ? 140 : kind === 'stone' ? 1550 : kind === 'wood' ? 620 : 340;
+    f.Q.value = kind === 'flesh' ? 1.2 : 1.8;
     const g = this.ctx.createGain();
-    const dur = kind === 'collapse' ? 0.55 : 0.11;
-    g.gain.setValueAtTime(kind === 'collapse' ? 0.38 : 0.16, now);
+    const dur = kind === 'collapse' ? 0.58 : kind === 'flesh' ? 0.13 : 0.11;
+    g.gain.setValueAtTime(kind === 'collapse' ? 0.44 : kind === 'flesh' ? 0.24 : 0.18, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     noise.connect(f).connect(g);
-    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.4);
+    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.36);
     noise.start(now);
     noise.stop(now + dur + 0.02);
+
+    // Visceral wet thud for flesh hits or hollow knock for wood
+    if (kind === 'flesh' || kind === 'wood') {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(kind === 'flesh' ? 128 : 195, now);
+      osc.frequency.exponentialRampToValueAtTime(kind === 'flesh' ? 42 : 78, now + 0.085);
+      const og = this.ctx.createGain();
+      og.gain.setValueAtTime(kind === 'flesh' ? 0.22 : 0.14, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      osc.connect(og);
+      this.routeSfx(og, 0.22);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    }
   }
 
   playFootstep(surfaceName: string): void {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const jitter = 0.88 + Math.random() * 0.24;
-    const isWater = surfaceName.includes('Water') || surfaceName.includes('Bentonite');
+    const jitter = 0.86 + Math.random() * 0.28;
+    const isWater = surfaceName.includes('Water') || surfaceName.includes('Bentonite') || surfaceName.includes('Mud');
+    const isSnow = surfaceName.includes('Snow') || surfaceName.includes('Frost') || surfaceName.includes('Ice');
     const isWood =
       surfaceName.includes('Lumber') ||
       surfaceName.includes('Pine') ||
       surfaceName.includes('Barn') ||
       surfaceName.includes('Timber') ||
+      surfaceName.includes('Plank') ||
       surfaceName.includes('Door');
-    const isMetal = surfaceName.includes('Steel') || surfaceName.includes('Tin') || surfaceName.includes('Iron');
+    const isMetal = surfaceName.includes('Steel') || surfaceName.includes('Tin') || surfaceName.includes('Iron') || surfaceName.includes('Corrugated');
     const isGravel =
       surfaceName.includes('Gravel') ||
       surfaceName.includes('Scree') ||
       surfaceName.includes('Granite') ||
+      surfaceName.includes('Limestone') ||
+      surfaceName.includes('Asphalt') ||
       surfaceName.includes('Brick') ||
       surfaceName.includes('Concrete');
 
+    // Heel strike + gritty toe crunch (2-stage natural boot roll)
     const n = this.ctx.createBufferSource();
-    n.buffer = this.noiseBuffer;
+    n.buffer = isGravel || isSnow ? (this.crunchBuffer ?? this.noiseBuffer) : (this.brownNoiseBuffer ?? this.noiseBuffer);
     const f = this.ctx.createBiquadFilter();
     f.type = 'bandpass';
-    f.frequency.value = (isWater ? 420 : isMetal ? 2400 : isGravel ? 1850 : isWood ? 620 : 880) * jitter;
-    f.Q.value = isMetal ? 4.0 : isGravel ? 1.4 : 1.1;
+    f.frequency.value = (isWater ? 460 : isSnow ? 1520 : isMetal ? 2550 : isGravel ? 1780 : isWood ? 580 : 820) * jitter;
+    f.Q.value = isMetal ? 3.8 : isSnow ? 1.7 : isGravel ? 1.5 : 1.05;
     const g = this.ctx.createGain();
-    const peak = isGravel ? 0.075 : isWater ? 0.085 : isMetal ? 0.068 : isWood ? 0.052 : 0.045;
-    const dur = isWater ? 0.13 : isGravel ? 0.075 : 0.065;
+    const peak = isGravel ? 0.088 : isWater ? 0.096 : isSnow ? 0.074 : isMetal ? 0.072 : isWood ? 0.058 : 0.055;
+    const dur = isWater ? 0.14 : isSnow ? 0.095 : isGravel ? 0.08 : 0.068;
     g.gain.setValueAtTime(peak, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     n.connect(f).connect(g);
-    this.routeSfx(g, this.isIndoors ? 0.42 : 0.16);
+    this.routeSfx(g, this.isInCave ? 0.65 : this.isIndoors ? 0.44 : 0.16);
     n.start(now);
     n.stop(now + dur + 0.02);
 
-    if (isWood || isMetal || isGravel) {
-      const osc = this.ctx.createOscillator();
-      osc.type = isMetal ? 'triangle' : 'sine';
-      osc.frequency.setValueAtTime((isMetal ? 340 : isWood ? 115 : 145) * jitter, now);
-      osc.frequency.exponentialRampToValueAtTime(isMetal ? 180 : 48, now + 0.055);
-      const og = this.ctx.createGain();
-      og.gain.setValueAtTime(isWood ? 0.088 : 0.055, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
-      osc.connect(og);
-      this.routeSfx(og, this.isIndoors ? 0.48 : 0.14);
-      osc.start(now);
-      osc.stop(now + 0.07);
-    }
+    // Boot heel weight thud (wood creak / stone tap / earthy dirt stomp)
+    const osc = this.ctx.createOscillator();
+    osc.type = isMetal ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime((isMetal ? 360 : isWood ? 118 : isGravel ? 152 : 94) * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(isMetal ? 185 : 42, now + 0.06);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(isWood ? 0.095 : isMetal ? 0.06 : 0.052, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+    osc.connect(og);
+    this.routeSfx(og, this.isInCave ? 0.62 : this.isIndoors ? 0.46 : 0.14);
+    osc.start(now);
+    osc.stop(now + 0.075);
   }
 
   playGeigerClick(): void {
@@ -946,46 +1040,234 @@ export class HighlineAudio {
     osc.stop(now + 0.01);
   }
 
+  /**
+   * Guttural dual-formant infected lunge snarl (raw vocal rasp + chest growl).
+   */
   playInfectedTelegraph(): void {
     if (this.muted || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(135, now);
-    osc.frequency.linearRampToValueAtTime(86, now + 0.28);
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = 480;
+    osc.frequency.setValueAtTime(148 + Math.random() * 22, now);
+    osc.frequency.linearRampToValueAtTime(78, now + 0.34);
+
+    const formant = this.ctx.createBiquadFilter();
+    formant.type = 'bandpass';
+    formant.frequency.setValueAtTime(640, now);
+    formant.frequency.linearRampToValueAtTime(360, now + 0.34);
+    formant.Q.value = 2.6;
+
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.12, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
-    osc.connect(f).connect(g);
-    this.routeSfx(g, 0.55);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+    if (this.gritCurve) {
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = this.gritCurve;
+      osc.connect(shaper).connect(formant).connect(g);
+    } else {
+      osc.connect(formant).connect(g);
+    }
+    this.routeSfx(g, 0.58);
     osc.start(now);
-    osc.stop(now + 0.32);
+    osc.stop(now + 0.38);
+
+    // Breathy throat hiss layer
+    const hiss = this.ctx.createBufferSource();
+    hiss.buffer = this.crunchBuffer ?? this.noiseBuffer;
+    const hbp = this.ctx.createBiquadFilter();
+    hbp.type = 'bandpass';
+    hbp.frequency.value = 1180;
+    hbp.Q.value = 2.0;
+    const hg = this.ctx.createGain();
+    hg.gain.setValueAtTime(0.055, now);
+    hg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    hiss.connect(hbp).connect(hg);
+    this.routeSfx(hg, 0.45);
+    hiss.start(now);
+    hiss.stop(now + 0.3);
   }
 
   playZombieAmbientRasp(distanceM: number): void {
     if (this.muted || !this.ctx || !this.noiseBuffer || distanceM > 36) return;
     const atten = Math.max(0.08, 1 - distanceM / 36);
     const now = this.ctx.currentTime;
-    const pitch = 90 + Math.random() * 38;
+    const pitch = 84 + Math.random() * 34;
 
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(pitch, now);
-    osc.frequency.linearRampToValueAtTime(pitch * 0.72, now + 0.42);
-    const lp = this.ctx.createBiquadFilter();
-    lp.type = 'lowpass';
-    lp.frequency.value = 260 + atten * 260;
+    osc.frequency.linearRampToValueAtTime(pitch * 0.68, now + 0.48);
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 340 + atten * 240;
+    bp.Q.value = 2.2;
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.06 * atten, now + 0.08);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.46);
-    osc.connect(lp).connect(g);
-    this.routeSfx(g, 0.65);
+    g.gain.linearRampToValueAtTime(0.072 * atten, now + 0.09);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.52);
+    osc.connect(bp).connect(g);
+    this.routeSfx(g, 0.68);
     osc.start(now);
-    osc.stop(now + 0.48);
+    osc.stop(now + 0.54);
+  }
+
+  /**
+   * Distance-attenuated haunting Timber Wolf pack howl (dual-harmonic pitch contour).
+   */
+  playWolfHowl(distanceM: number): void {
+    if (this.muted || !this.ctx || distanceM > 82) return;
+    const atten = Math.max(0.12, 1 - distanceM / 82);
+    const now = this.ctx.currentTime;
+    const base = 245 + Math.random() * 48;
+    for (let h = 0; h < 2; h++) {
+      const osc = this.ctx.createOscillator();
+      osc.type = h === 0 ? 'triangle' : 'sine';
+      const mult = h === 0 ? 1.0 : 1.5;
+      osc.frequency.setValueAtTime(base * mult, now);
+      osc.frequency.exponentialRampToValueAtTime(base * mult * 1.72, now + 0.55);
+      osc.frequency.linearRampToValueAtTime(base * mult * 1.58, now + 1.55);
+      osc.frequency.exponentialRampToValueAtTime(base * mult * 0.88, now + 2.35);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 640 * mult;
+      bp.Q.value = 2.0;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0006, now);
+      g.gain.linearRampToValueAtTime((h === 0 ? 0.085 : 0.032) * atten, now + 0.42);
+      g.gain.exponentialRampToValueAtTime(0.0006, now + 2.45);
+      osc.connect(bp).connect(g);
+      this.routeSfx(g, 0.92);
+      osc.start(now);
+      osc.stop(now + 2.5);
+    }
+  }
+
+  /**
+   * Tactile 7 Days to Die–style rummaging foley while searching cars, trunks, and crates.
+   */
+  playSearchRummage(): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.crunchBuffer ?? this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(980 + Math.random() * 720, now);
+    bp.frequency.linearRampToValueAtTime(520 + Math.random() * 340, now + 0.16);
+    bp.Q.value = 2.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.075, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    n.connect(bp).connect(g);
+    this.routeSfx(g, 0.22);
+    n.start(now);
+    n.stop(now + 0.21);
+  }
+
+  /**
+   * Echoing water droplet splash inside limestone caves.
+   */
+  playCaveDrip(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const base = 1050 + Math.random() * 680;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(base, now);
+    osc.frequency.exponentialRampToValueAtTime(base * 2.15, now + 0.055);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.065, now + 0.006);
+    g.gain.exponentialRampToValueAtTime(0.0006, now + 0.09);
+    osc.connect(g);
+    this.routeSfx(g, 0.95);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  /**
+   * Crisp bicycle freehub ratchet & spoke tick scaled to wheel rotation speed.
+   */
+  playBikeTick(): void {
+    if (this.muted || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1920 + Math.random() * 280, now);
+    osc.frequency.exponentialRampToValueAtTime(680, now + 0.013);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.038, now);
+    g.gain.exponentialRampToValueAtTime(0.0006, now + 0.017);
+    osc.connect(g);
+    this.routeSfx(g, 0.16);
+    osc.start(now);
+    osc.stop(now + 0.019);
+  }
+
+  /**
+   * Stereo-panned gritty radio-squelch raider voice chatter so players can locate raiders by ear.
+   */
+  playRaiderChatter(relativeBearingDeg: number, distM: number): void {
+    if (this.muted || !this.ctx || distM > 34) return;
+    const now = this.ctx.currentTime;
+    const atten = Math.max(0.08, 1 - distM / 34);
+    const pan = Math.max(-1, Math.min(1, Math.sin((relativeBearingDeg * Math.PI) / 180)));
+
+    const out: AudioNode =
+      typeof this.ctx.createStereoPanner === 'function'
+        ? (() => {
+            const p = this.ctx!.createStereoPanner();
+            p.pan.value = pan;
+            return p;
+          })()
+        : this.ctx.createGain();
+
+    // Subtle walkie-talkie static squelch click before syllables
+    if (this.noiseBuffer) {
+      const sq = this.ctx.createBufferSource();
+      sq.buffer = this.noiseBuffer;
+      const sbp = this.ctx.createBiquadFilter();
+      sbp.type = 'bandpass';
+      sbp.frequency.value = 2400;
+      sbp.Q.value = 3.2;
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.025 * atten, now);
+      sg.gain.exponentialRampToValueAtTime(0.0006, now + 0.032);
+      sq.connect(sbp).connect(sg).connect(out);
+      sq.start(now);
+      sq.stop(now + 0.038);
+    }
+
+    const syllables = 2 + Math.floor(Math.random() * 2);
+    const pitchBase = 114 + Math.random() * 44;
+    for (let i = 0; i < syllables; i++) {
+      const t = now + 0.03 + i * 0.125 + Math.random() * 0.02;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(pitchBase * (0.9 + Math.random() * 0.25), t);
+      osc.frequency.linearRampToValueAtTime(pitchBase * (0.76 + Math.random() * 0.3), t + 0.09);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 560 + Math.random() * 580;
+      bp.Q.value = 2.8;
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(0.082 * atten, t + 0.018);
+      g.gain.exponentialRampToValueAtTime(0.0008, t + 0.1);
+
+      osc.connect(bp).connect(g).connect(out);
+      osc.start(t);
+      osc.stop(t + 0.11);
+    }
+
+    this.routeSfx(out, 0.46);
   }
 }

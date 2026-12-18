@@ -298,7 +298,7 @@ export function makeMedicalInventoryItem(
       summary: 'Hearty frontier ration (+580 kcal, +26% hydration, +0.9°C warmth).',
     },
     huckleberries: {
-      name: 'Wild Wyoming Huckleberries',
+      name: 'Wild Highline Huckleberries',
       category: 'food',
       maxStack: 16,
       color: '#6b5da8',
@@ -367,6 +367,20 @@ export function makeEquipableInventoryItem(
     summary,
     equipKind,
     equipValue,
+  };
+}
+
+export function makeBedrollInventoryItem(): InventorySlotItem {
+  return {
+    id: makeSlotItemUid('bedroll'),
+    code: 'deploy_bedroll',
+    name: 'Canvas Survival Bedroll',
+    category: 'material',
+    quantity: 1,
+    maxStack: 1,
+    iconColor: '#5e704c',
+    iconGlyph: 'BED',
+    summary: 'Portable canvas sleeping bag. Select and Right-Click/Use to pitch on the ground, [F] to sleep, [G] to roll back up.',
   };
 }
 

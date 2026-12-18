@@ -84,7 +84,7 @@ export const WorldMapModal: React.FC<WorldMapModalProps> = ({
             <Compass className="h-4 w-4 text-[#d4a259]" />
             <div>
               <h2 className="font-mono text-sm font-bold uppercase tracking-[0.18em] text-[#f1ece2]">
-                Wyoming Valley Survey Map
+                Highline Valley Survey Map
               </h2>
               <p className="font-mono text-[10px] text-[#8d98a1]">
                 Fog-of-War reveals as you explore • Left-click map to place Waypoint • Fast-travel to discovered Towns

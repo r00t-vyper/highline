@@ -15,6 +15,7 @@
  */
 
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   ActiveProjectile,
   computeFirearmRecoil,
@@ -30,14 +31,21 @@ import {
   MELEE_WEAPONS,
   MeleeWeaponId,
   ScopeType,
+  WYTEX_TILES,
   getBlockBreakTimeSec,
   getBlockCatalogItem,
   getBlockTrait,
   getCatalogItemByCode,
 } from '../sim/catalog';
 import {
+  BicycleEntity,
+  spawnWorldBicycles,
+  stepBicycle,
+} from '../sim/bicycles';
+import {
   CharacterState,
   Stance,
+  applyCreativeInvincibility,
   applyMedicalTreatment,
   applyPlayerTrauma,
   createInitialCharacter,
@@ -45,6 +53,7 @@ import {
   getOverallHealthPercent,
   stepCharacterBiometrics,
   stepCharacterPhysics,
+  stepCreativeFlightPhysics,
 } from '../sim/character';
 import {
   CRAFTING_RECIPES,
@@ -73,6 +82,7 @@ import {
   createStarterInventory,
   getBlockInventoryStacks,
   makeAmmoInventoryItem,
+  makeBedrollInventoryItem,
   makeBlockInventoryItem,
   makeEquipableInventoryItem,
   makeMaterialInventoryItem,
@@ -136,6 +146,7 @@ import {
 import {
   DEFAULT_GAME_SETTINGS,
   DifficultyMode,
+  DirectionalDetectionArc,
   GameMode,
   GameSettings,
   HotbarWheelItem,
@@ -145,9 +156,18 @@ import {
   NpcDialogueState,
   OpenLootTarget,
   PlayMode,
+  RaiderChatterSubtitle,
   WorldMapSnapshot,
 } from '../sim/uiTypes';
-import { HalfVoxelWorld, SUBCHUNK_SIZE, VOXEL_SIZE } from '../sim/voxelWorld';
+import {
+  HalfVoxelWorld,
+  SUBCHUNK_SIZE,
+  VOXEL_SIZE,
+  collectConnectedDoorVoxels,
+  computeDoorPlacementVoxels,
+  getDoorClosedItemId,
+  getDoorFamily,
+} from '../sim/voxelWorld';
 import {
   ANIMAL_SPECS,
   BIRD_SPECS,
@@ -164,12 +184,14 @@ import {
   BiomeId,
   ClimateState,
   GeneratedWyomingWorld,
+  WATER_LEVEL_VY,
   WallDecalPlacement,
   WeatherPreset,
   applyWeatherPreset,
   generateWyomingWorld,
   getBiomeAt,
   riverCenterVx,
+  sampleInfiniteTerrainHeightVy,
   stepClimate,
 } from '../sim/worldGen';
 import {
@@ -186,6 +208,7 @@ import {
 import { DecodedWytexArchive, buildWyomingWytexBinary, decodeWytexBinary } from '../sim/wytex';
 import type { StartDeploymentConfig } from '../components/TitleScreen';
 import { HighlineAudio } from './audio';
+import { BicycleSceneRenderer } from './bicycleRenderer';
 import { WorldDecalManager } from './decals';
 import { DoorSceneRenderer } from './doorRenderer';
 import { FurnitureRenderer } from './furnitureRenderer';
@@ -195,8 +218,16 @@ import { NpcSceneRenderer } from './npcRenderer';
 import { WorldPropsRenderer } from './propsRenderer';
 import { RaiderSceneRenderer } from './raiderRenderer';
 import { WyomingSkyAndClouds } from './skyAndClouds';
-import { HotbarSlotMode, ViewmodelRig } from './viewmodel';
-import { WytexGpuResources, buildSubchunkGeometry, createWytexGpuResources, renderWytexTileDataUrl } from './voxelMesher';
+import { FirstPersonLegsRig, HotbarSlotMode, ViewmodelRig } from './viewmodel';
+import {
+  ATLAS_COLS,
+  ATLAS_ROWS,
+  WytexGpuResources,
+  buildLodTerrainRing,
+  buildSubchunkGeometry,
+  createWytexGpuResources,
+  renderWytexTileDataUrl,
+} from './voxelMesher';
 import { WildlifeSceneRenderer } from './wildlifeRenderer';
 
 export type { GameSettings, HudSnapshot };
@@ -213,7 +244,7 @@ export const BUILD_OPTIONS: readonly BuildOption[] = [
   { blockId: BLOCK_IDS.PINE_LUMBER_WALL, label: '0.5m Pine Lumber', role: 'Light framing · flammable', category: 'Structure' },
   { blockId: BLOCK_IDS.PINE_TIMBER_POST, label: 'Timber Support Post', role: 'Load-bearing column', category: 'Structure' },
   { blockId: BLOCK_IDS.PINE_STAIRS, label: 'Stepped Pine Stairs', role: 'True 3D stepped timber stairs', category: 'Structure' },
-  { blockId: BLOCK_IDS.BARN_WOOD_WALL, label: 'Weathered Barn Siding', role: 'Red Wyoming barn planks', category: 'Structure' },
+  { blockId: BLOCK_IDS.BARN_WOOD_WALL, label: 'Weathered Barn Siding', role: 'Red frontier barn planks', category: 'Structure' },
   { blockId: BLOCK_IDS.TOWN_BRICK_WALL, label: 'Frontier Brick Masonry', role: 'Fireproof sturdy masonry', category: 'Structure' },
   { blockId: BLOCK_IDS.BRICK_STAIRS, label: 'Brick Steps', role: 'Stepped town brick stairs', category: 'Structure' },
   { blockId: BLOCK_IDS.COBBLESTONE_WALL, label: 'Mortared Cobblestone', role: 'Heavy stone frontier wall', category: 'Structure' },
@@ -381,6 +412,9 @@ function getWeaponViewmodelMode(weaponCode: string): HotbarSlotMode {
 }
 
 function mapContainerToLootTier(c: WorldContainer): ContainerLootTier {
+  if (c.lootTier === 'car_pickup') return 'car_pickup';
+  if (c.lootTier === 'car_sedan') return 'car_sedan';
+  if (c.lootTier === 'car_ambulance') return 'car_ambulance';
   if (c.kind === 'luggage') return 'crash_luggage';
   if (c.kind === 'ambulance_med') return 'ambulance_med';
   if (c.kind === 'grocery_shelf') return 'grocery_shelf';
@@ -420,6 +454,7 @@ export class HighlineGameEngine {
   private readonly tilePreviews: string[] = [];
   private readonly audio = new HighlineAudio();
   private readonly viewmodel = new ViewmodelRig();
+  private readonly firstPersonLegs: FirstPersonLegsRig;
   private readonly infectedRenderer: InfectedSceneRenderer;
   private readonly wildlifeRenderer: WildlifeSceneRenderer;
   private readonly lootRenderer: WorldLootRenderer;
@@ -428,11 +463,14 @@ export class HighlineGameEngine {
   private readonly raiderRenderer: RaiderSceneRenderer;
   private readonly npcRenderer: NpcSceneRenderer;
   private readonly doorRenderer: DoorSceneRenderer;
+  private readonly bicycleRenderer: BicycleSceneRenderer;
 
   private readonly terrainGroup = new THREE.Group();
+  private readonly lodGroup = new THREE.Group();
   private readonly debrisGroup = new THREE.Group();
   private readonly subchunkMeshes = new Map<string, SubchunkMeshBundle>();
   private readonly debrisMeshes = new Map<number, THREE.Group>();
+  private readonly debrisBoxGeoCache = new Map<number, THREE.BoxGeometry>();
   private readonly buildWireframe: THREE.LineSegments;
   private readonly buildGhostGroup = new THREE.Group();
   private readonly buildGhostMeshes: THREE.Mesh[] = [];
@@ -459,6 +497,8 @@ export class HighlineGameEngine {
 
   private readonly precipPoints: THREE.Points;
   private readonly precipPositions: Float32Array;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private softwareGlPacingTimer = 0;
 
   // Core simulation state
   private settings: GameSettings = { ...DEFAULT_GAME_SETTINGS };
@@ -500,7 +540,7 @@ export class HighlineGameEngine {
   private characterProfileId = `char_${Date.now().toString(36)}`;
   private characterName = 'Crash Survivor';
   private worldSlotId = `world_${Date.now().toString(36)}`;
-  private worldName = 'Wind River Valley';
+  private worldName = 'Highline Valley';
   private startingBiome: BiomeId = 'sage_plains';
 
   private openLootTarget: OpenLootTarget | null = null;
@@ -546,6 +586,43 @@ export class HighlineGameEngine {
 
   private raiderDetection = 0;
   private raiderAlerted = false;
+  private detectionArcs: DirectionalDetectionArc[] = [];
+  private chatterLines: Array<RaiderChatterSubtitle & { ttl: number; maxTtl: number }> = [];
+  private bicycles: BicycleEntity[] = [];
+  private mountedBikeId: number | null = null;
+  private bikeHeadYawOffset = 0;
+  private bikeSteerInput = 0;
+  private lastSpacePressMs = 0;
+  private activeSearch: {
+    key: string;
+    label: string;
+    durationSec: number;
+    elapsedSec: number;
+    x: number;
+    z: number;
+    nextAudioAt: number;
+    onComplete: () => void;
+  } | null = null;
+  private readonly vehicleContainers = new Map<string, WorldContainer>();
+  private readonly openedSearchKeys = new Set<string>();
+  private inCave = false;
+  private caveDripAccum = 1.8;
+  private sleepTimer = 0;
+  private sleepDuration = 3.2;
+  private sleepFadeAlpha = 0;
+  private sleepAdvanced = false;
+  private mantleTimer = 0;
+  private mantleDuration = 0.28;
+  private mantleStartX = 0;
+  private mantleStartY = 0;
+  private mantleStartZ = 0;
+  private mantleTargetX = 0;
+  private mantleTargetY = 0;
+  private mantleTargetZ = 0;
+  private npcFootprintAccum = 0;
+  private lastLodVx = Number.NaN;
+  private lastLodVz = Number.NaN;
+  private activeReloadTotal = 1.28;
   private nearBench: WorkstationKind | null = null;
   private geigerAccum = 0;
   private scentAccum = 0;
@@ -595,8 +672,8 @@ export class HighlineGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
@@ -610,13 +687,22 @@ export class HighlineGameEngine {
     this.fog = new THREE.FogExp2(0x3b312c, 0.0085);
     this.scene.fog = this.fog;
 
+    // Procedural PBR Image-Based Lighting (PMREM RoomEnvironment) for stable metallic & stone reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRenderTarget = pmrem.fromScene(roomEnv, 0.04);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = 0.36;
+    roomEnv.dispose();
+    pmrem.dispose();
+
     this.camera = new THREE.PerspectiveCamera(
       this.settings.fov,
       (container.clientWidth || window.innerWidth) / Math.max(1, container.clientHeight || window.innerHeight),
       0.06,
-      360,
+      380,
     );
-    const viewmodelFill = new THREE.PointLight(0xe4be8d, 0.78, 2.3, 1.6);
+    const viewmodelFill = new THREE.PointLight(0xe4be8d, 0.72, 2.3, 1.6);
     viewmodelFill.position.set(0.24, 0.16, -0.08);
     this.camera.add(viewmodelFill);
 
@@ -625,29 +711,32 @@ export class HighlineGameEngine {
     this.camera.add(this.playerLight);
 
     this.camera.add(this.viewmodel.root);
+    this.firstPersonLegs = new FirstPersonLegsRig(this.scene);
+    this.firstPersonLegs.group.visible = false;
     this.scene.add(this.camera);
 
-    this.hemiLight = new THREE.HemisphereLight(0x3b4d63, 0x1b1511, 0.44);
+    this.hemiLight = new THREE.HemisphereLight(0x92a8b8, 0x4c473d, 0.96);
     this.scene.add(this.hemiLight);
 
-    this.sunLight = new THREE.DirectionalLight(0xf09c52, 2.08);
+    this.sunLight = new THREE.DirectionalLight(0xf2ead9, 2.55);
     this.sunLight.position.set(110, 42, -48);
     this.sunLight.castShadow = !this.isSoftwareGl && this.settings.shadowsEnabled;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.camera.near = 8;
-    this.sunLight.shadow.camera.far = 230;
-    this.sunLight.shadow.camera.left = -64;
-    this.sunLight.shadow.camera.right = 64;
-    this.sunLight.shadow.camera.top = 64;
-    this.sunLight.shadow.camera.bottom = -64;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.camera.near = 6;
+    this.sunLight.shadow.camera.far = 195;
+    this.sunLight.shadow.camera.left = -48;
+    this.sunLight.shadow.camera.right = 48;
+    this.sunLight.shadow.camera.top = 48;
+    this.sunLight.shadow.camera.bottom = -48;
+    this.sunLight.shadow.radius = 2.5;
+    this.sunLight.shadow.bias = -0.00035;
+    this.sunLight.shadow.normalBias = 0.032;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
     this.skyAndClouds = new WyomingSkyAndClouds(this.scene);
 
-    // 104-tile .wytex RGBA texture atlas + icon previews
+    // 112-tile .wytex RGBA texture atlas + icon previews
     const bin = buildWyomingWytexBinary();
     this.wytexArchive = decodeWytexBinary(bin);
     this.wytexGpu = createWytexGpuResources(this.renderer.capabilities.getMaxAnisotropy());
@@ -656,6 +745,7 @@ export class HighlineGameEngine {
     }
 
     this.scene.add(this.terrainGroup);
+    this.scene.add(this.lodGroup);
     this.scene.add(this.debrisGroup);
 
     this.infectedRenderer = new InfectedSceneRenderer(this.scene);
@@ -668,6 +758,7 @@ export class HighlineGameEngine {
     this.raiderRenderer = new RaiderSceneRenderer(this.scene);
     this.npcRenderer = new NpcSceneRenderer(this.scene);
     this.doorRenderer = new DoorSceneRenderer(this.scene);
+    this.bicycleRenderer = new BicycleSceneRenderer(this.scene);
     this.decalManager = new WorldDecalManager(this.scene);
 
     // Builder wireframe & ghost silhouette
@@ -745,7 +836,7 @@ export class HighlineGameEngine {
       startingBiome: 'sage_plains',
       playMode: 'survival',
       characterName: 'Crash Survivor',
-      worldName: 'Wind River Valley',
+      worldName: 'Highline Valley',
     });
 
     this.bindEvents();
@@ -895,7 +986,7 @@ export class HighlineGameEngine {
     this.difficulty = opts.difficulty ?? 'frontier';
     this.startingBiome = opts.startingBiome;
     this.characterName = opts.characterName || 'Crash Survivor';
-    this.worldName = opts.worldName || 'Wind River Valley';
+    this.worldName = opts.worldName || 'Highline Valley';
     this.characterProfileId = opts.savedChar?.id ?? `char_${Date.now().toString(36)}`;
     this.worldSlotId = opts.savedWorld?.id ?? `world_${Date.now().toString(36)}`;
 
@@ -959,7 +1050,7 @@ export class HighlineGameEngine {
       };
       this.inventory = createStarterInventory(32);
       this.pouch = {
-        wood: 99, lumber: 99, stone: 99, iron: 99, coal: 99, lead: 99, brass: 99,
+        wood: 99, sticks: 99, lumber: 99, stone: 99, iron: 99, coal: 99, lead: 99, brass: 99,
         glassPanes: 99, berries: 20, rawVenison: 12, rawPoultry: 12, cookedMeat: 12,
         yarrowHerbs: 20, hemp: 20, mushrooms: 8, hide: 20, feathers: 30, cloth: 40,
       };
@@ -1040,10 +1131,44 @@ export class HighlineGameEngine {
     this.containers = [...this.genWorld.containers];
     this.props = [...this.genWorld.props];
 
+    // Rare exploration trail bicycles ONLY far out in the frontier (>= 88m from crash, NEVER handed at spawn or on roofs!)
+    const bikeSpots: Array<{ x: number; z: number }> = [];
+    const tryAddBikeSpot = (bx: number, bz: number) => {
+      if (Math.hypot(bx - sx, bz - sz) < 88) return;
+      if (bikeSpots.some((s) => Math.hypot(s.x - bx, s.z - bz) < 42)) return;
+      bikeSpots.push({ x: bx, z: bz });
+    };
+    if (townPoi) tryAddBikeSpot(townPoi.x + 15, townPoi.z + 12);
+    const ranchPoi = this.genWorld.pois.find((p) => p.kind === 'ranch');
+    if (ranchPoi) tryAddBikeSpot(ranchPoi.x - 16, ranchPoi.z + 15);
+    const suburbPoi = this.genWorld.pois.find((p) => p.kind === 'suburb' || p.kind === 'watchtower');
+    if (suburbPoi) tryAddBikeSpot(suburbPoi.x + 14, suburbPoi.z - 14);
+    if (bikeSpots.length < 2) {
+      tryAddBikeSpot(sx - 104, sz + 78);
+      tryAddBikeSpot(sx + 98, sz - 92);
+    }
+    this.bicycles = spawnWorldBicycles(this.world, bikeSpots.slice(0, 3));
+    this.mountedBikeId = null;
+    this.bikeHeadYawOffset = 0;
+    this.bikeSteerInput = 0;
+    this.activeSearch = null;
+    this.vehicleContainers.clear();
+    this.openedSearchKeys.clear();
+
     this.projectiles.length = 0;
     this.detachedBodies.length = 0;
     this.soundStimuli.length = 0;
     this.scentNodes.length = 0;
+    this.detectionArcs = [];
+    this.chatterLines = [];
+    this.inCave = false;
+    this.audio.setCaveAcoustics(false);
+    this.sleepTimer = 0;
+    this.sleepFadeAlpha = 0;
+    this.sleepAdvanced = false;
+    this.mantleTimer = 0;
+    this.lastLodVx = Number.NaN;
+    this.lastLodVz = Number.NaN;
     this.openLootTarget = null;
     this.openLootRef = null;
     this.activeNpcDialogue = null;
@@ -1057,8 +1182,9 @@ export class HighlineGameEngine {
     this.activeHotbarIndex = 0;
     this.viewmodel.setMode(this.hotbarWheel[0]?.meleeId ?? 'empty_hand');
 
-    // Render all active subchunks immediately
+    // Mesh all subchunks inside the active draw radius immediately so frame 1 has ZERO ground gaps!
     this.remeshAllDirtySubchunks();
+    this.updateDistantLodRings(true);
     this.syncWorldPointLights();
 
     this.infectedRenderer.sync(this.infected);
@@ -1070,6 +1196,7 @@ export class HighlineGameEngine {
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, 1.0);
     this.raiderRenderer.sync(this.raiders);
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, 0);
+    this.bicycleRenderer.sync(this.bicycles);
 
     this.decalManager.clearBlood();
     this.decalManager.loadWallDecals(this.genWorld.wallDecals);
@@ -1148,9 +1275,24 @@ export class HighlineGameEngine {
     this.inspectedNote = null;
     this.mouseLeftDown = false;
     this.mouseRightDown = false;
+    this.mountedBikeId = null;
+    this.inCave = false;
+    this.audio.setCaveAcoustics(false);
     this.keys.clear();
     if (document.pointerLockElement === this.renderer.domElement) {
       document.exitPointerLock?.();
+    }
+    // Ensure terrain around the crash clearing is loaded & meshed so title backdrop is never empty
+    if (this.genWorld) {
+      const cx = this.genWorld.crashBeacon.x;
+      const cz = this.genWorld.crashBeacon.z;
+      const res = this.genWorld.streamAround(cx, cz, 6, 13, 24);
+      for (const evicted of res.evictedChunkKeys) {
+        this.removeSubchunkMeshes(evicted);
+      }
+      this.remeshAllDirtySubchunks();
+      this.lastLodVx = Number.NaN;
+      this.updateDistantLodRings(true, cx, cz);
     }
     this.audio.startTitleMusic();
     this.emitHud();
@@ -1493,6 +1635,36 @@ export class HighlineGameEngine {
       this.rebuildHotbarWheel();
       const idx = this.hotbarWheel.findIndex((h) => h.weaponCode === item.weaponCode);
       if (idx >= 0) this.selectHotbarIndex(idx);
+      return;
+    }
+
+    if (item.code === 'deploy_bedroll') {
+      const fwdX = -Math.sin(this.player.yaw);
+      const fwdZ = -Math.cos(this.player.yaw);
+      const px = this.player.x + fwdX * 1.45;
+      const pz = this.player.z + fwdZ * 1.45;
+      const floorY = this.world.getSupportFloorY(px, this.player.y + 0.8, pz, 0.25, 3.0);
+      const placeY = floorY ?? this.player.y;
+      const bedId = `bedroll_player_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      this.containers.push({
+        id: bedId,
+        kind: 'bedroll',
+        label: 'Deployed Frontier Bedroll',
+        x: px,
+        y: placeY,
+        z: pz,
+        yaw: this.player.yaw,
+        lootTier: 'civilian',
+        searchable: false,
+        opened: false,
+        slots: null,
+      });
+      this.furnitureRenderer.sync(this.containers);
+      item.quantity -= 1;
+      if (item.quantity <= 0) this.inventory.slots[slotIdx] = null;
+      this.audio.playGatherChime();
+      this.pushFeed('Unrolled Frontier Bedroll — aim & press [F] to sleep, [G] to pick back up.');
+      this.emitHud();
       return;
     }
 
@@ -1946,6 +2118,12 @@ export class HighlineGameEngine {
 
       if (code === 'Escape') {
         e.preventDefault();
+        if (this.activeSearch) {
+          this.activeSearch = null;
+          this.pushFeed('Cancelled search.');
+          this.emitHud();
+          return;
+        }
         if (this.hasAnyModalOpen()) {
           this.onModalAction?.('close_modals');
           this.resumeFromModal();
@@ -1982,14 +2160,40 @@ export class HighlineGameEngine {
 
       this.keys.add(code);
 
-      if (code === 'Space') this.jumpJustPressed = true;
+      if (code === 'Space') {
+        if (this.mountedBikeId !== null) {
+          this.dismountBicycle();
+        } else if (this.playMode === 'creative') {
+          const nowMs = performance.now();
+          if (!e.repeat && nowMs - this.lastSpacePressMs < 290) {
+            this.toggleCreativeFlight();
+            this.lastSpacePressMs = 0;
+          } else {
+            if (!e.repeat) this.lastSpacePressMs = nowMs;
+            if (!this.player.creativeFlying && !this.tryStartLedgeMantle()) {
+              this.jumpJustPressed = true;
+            }
+          }
+        } else if (!this.tryStartLedgeMantle()) {
+          this.jumpJustPressed = true;
+        }
+      }
+      if (code === 'KeyV' && !e.repeat) {
+        if (this.playMode === 'creative' && this.mountedBikeId === null) {
+          this.toggleCreativeFlight();
+        }
+      }
       if (code === 'KeyC') {
-        this.crouchToggled = !this.crouchToggled;
-        if (this.crouchToggled) this.proneToggled = false;
+        if (!this.player.creativeFlying) {
+          this.crouchToggled = !this.crouchToggled;
+          if (this.crouchToggled) this.proneToggled = false;
+        }
       }
       if (code === 'KeyZ') {
-        this.proneToggled = !this.proneToggled;
-        if (this.proneToggled) this.crouchToggled = false;
+        if (!this.player.creativeFlying) {
+          this.proneToggled = !this.proneToggled;
+          if (this.proneToggled) this.crouchToggled = false;
+        }
       }
       if (code === 'KeyL') {
         this.toggleLight();
@@ -2004,6 +2208,9 @@ export class HighlineGameEngine {
         this.performCrosshairInteract();
       }
       if (code === 'KeyG') {
+        if (this.tryPickupAimedBedroll()) {
+          return;
+        }
         this.buildShape =
           this.buildShape === 'single'
             ? 'wall2x2'
@@ -2047,25 +2254,28 @@ export class HighlineGameEngine {
       if (e.button === 0) {
         this.mouseLeftDown = true;
         const active = this.hotbarWheel[this.activeHotbarIndex];
-        if (active?.kind === 'weapon') {
+        if (this.mountedBikeId !== null) {
+          return;
+        } else if (active?.kind === 'weapon') {
           if (active.weaponCode === 'wpn_hunting_bow') {
             this.isDrawingBow = true;
             this.bowDrawTime = 0;
           } else {
             this.fireCurrentWeapon();
           }
-        } else if (active?.kind === 'block') {
-          this.tryPlaceSelectedBlock();
         } else {
-          // Melee / tool charge starts; quick tap swings on release or hits voxel progressively
+          // Flipped block controls: LMB breaks/mines on blocks, tools, and empty hands
           this.isChargingMelee = true;
           this.meleeChargeTime = 0;
         }
       } else if (e.button === 2) {
         this.mouseRightDown = true;
         const active = this.hotbarWheel[this.activeHotbarIndex];
+        if (this.mountedBikeId !== null) return;
         if (active?.kind === 'block') {
-          this.tryRemoveTargetedBlock();
+          this.tryPlaceSelectedBlock();
+        } else if (active?.kind === 'melee' && active.meleeId === 'shovel') {
+          this.tryTerraformWithShovel();
         }
       }
     };
@@ -2105,11 +2315,14 @@ export class HighlineGameEngine {
       if (this.pointerLocked) {
         dx = e.movementX;
         dy = e.movementY;
+        // Reject synthetic browser pointer-lock warp spikes (>220px in a single event)
+        if (Math.abs(dx) > 220 || Math.abs(dy) > 220) return;
       } else {
-        dx = e.movementX || (e.clientX - this.lastPointerX);
-        dy = e.movementY || (e.clientY - this.lastPointerY);
+        dx = e.clientX - this.lastPointerX;
+        dy = e.clientY - this.lastPointerY;
         this.lastPointerX = e.clientX;
         this.lastPointerY = e.clientY;
+        if (Math.abs(dx) > 220 || Math.abs(dy) > 220) return;
       }
 
       // Snappy Half-Life raw mouse response (zero lerp lag!)
@@ -2117,8 +2330,13 @@ export class HighlineGameEngine {
       const adsNow = this.mouseRightDown && activeWpn !== null;
       const scopeZoom = adsNow && this.getActiveScopeType() === 'hunting_4x' ? 0.36 : adsNow ? 0.56 : 1.0;
       const sens = 0.0022 * this.settings.mouseSensitivity * scopeZoom;
-      this.player.yaw -= dx * sens;
-      this.player.pitch = Math.max(-1.52, Math.min(1.52, this.player.pitch - dy * sens));
+      if (this.mountedBikeId !== null) {
+        // Locked forward pitch on bicycle — head looks side-to-side while handlebars stay anchored to frame!
+        this.bikeHeadYawOffset = Math.max(-1.12, Math.min(1.12, this.bikeHeadYawOffset - dx * sens));
+      } else {
+        this.player.yaw -= dx * sens;
+        this.player.pitch = Math.max(-1.52, Math.min(1.52, this.player.pitch - dy * sens));
+      }
     };
 
     const onWheel = (e: WheelEvent) => {
@@ -2200,8 +2418,10 @@ export class HighlineGameEngine {
       this.pushFeed('No spare ammunition in pouches.');
       return;
     }
-    const zSkillSpeed = Math.max(0.65, 1 - this.skills.zombies.level * 0.032);
-    w.reloadTimer = (w.code === 'wpn_hunting_bow' ? 0.65 : w.code === 'wpn_12ga_pump' ? 1.45 : 1.75) * zSkillSpeed;
+    const zSkillSpeed = Math.max(0.62, 1 - this.skills.zombies.level * 0.032);
+    const baseReload = w.code === 'wpn_hunting_bow' ? 0.55 : w.code === 'wpn_12ga_pump' ? 1.12 : 1.28;
+    w.reloadTimer = baseReload * zSkillSpeed;
+    this.activeReloadTotal = Math.max(0.1, w.reloadTimer);
     this.audio.playWeaponCycle(w.code === 'wpn_12ga_pump' ? 'pump' : w.code === 'wpn_3030_lever' ? 'lever' : 'reload');
     this.emitHud();
   }
@@ -2368,8 +2588,12 @@ export class HighlineGameEngine {
 
       const zone = dy > 0.12 ? 'head' : 'torso';
       const ke = dmg * 22;
-      const res = applyInfectedBallisticHit(inf, zone, ke, 2, fwd.x, fwd.z);
+      const res = applyInfectedBallisticHit(inf, zone, ke, 2, fwd.x, fwd.z, this.player.x, this.player.z, this.infected);
       this.spawnParticles(inf.x, inf.y + 1.1, inf.z, 7, 0x8a2420, 3.0, 0.06);
+      const meleeFloorY = this.world.getSupportFloorY(inf.x, inf.y + 0.5, inf.z, 0.14, 2.4);
+      if (meleeFloorY !== null) {
+        this.decalManager.spawnBloodDecal(inf.x, meleeFloorY, inf.z, 0, 1, 0, 0.52);
+      }
       this.hitMarkerTimer = 0.2;
       hitCount++;
       if (res.killed) {
@@ -2389,7 +2613,7 @@ export class HighlineGameEngine {
       if (dist > reach + 0.35) continue;
       const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
       if (dot < (heavyCleave ? 0.42 : 0.7)) continue;
-      const res = applyRaiderHit(r, dy > 0.15 ? 'head' : 'torso', dmg * 20);
+      const res = applyRaiderHit(r, dy > 0.15 ? 'head' : 'torso', dmg * 20, fwd.x, fwd.z);
       this.spawnParticles(r.x, r.y + 1.1, r.z, 7, 0x8f2420, 3.2, 0.06);
       this.hitMarkerTimer = 0.2;
       hitCount++;
@@ -2432,8 +2656,8 @@ export class HighlineGameEngine {
 
   private stepProgressiveBlockMining(dt: number): void {
     const active = this.hotbarWheel[this.activeHotbarIndex];
-    const isMiningSlot = active && (active.kind === 'melee' || active.kind === 'empty_hand');
-    if (!this.mouseLeftDown || !isMiningSlot || this.isDrawingBow) {
+    const isMiningSlot = active && (active.kind === 'melee' || active.kind === 'empty_hand' || active.kind === 'block');
+    if (!this.mouseLeftDown || !isMiningSlot || this.isDrawingBow || this.mountedBikeId !== null) {
       this.miningTargetKey = null;
       this.miningElapsed = 0;
       this.miningBlockName = null;
@@ -2501,14 +2725,68 @@ export class HighlineGameEngine {
       return;
     }
 
-    this.world.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
-    this.recordVoxelDelta(vx, vy, vz, BLOCK_IDS.AIR);
+    const isTrapdoor =
+      blockId === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED ||
+      blockId === BLOCK_IDS.WOOD_TRAPDOOR_OPEN ||
+      blockId === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED ||
+      blockId === BLOCK_IDS.VAULT_TRAPDOOR_OPEN;
+    const doorFamily = getDoorFamily(blockId);
+    let handledDoorCollect = false;
+
+    if (doorFamily) {
+      // Break entire connected multi-voxel door assembly together (2x4 pine/iron or 3x4 vault) and collect 1 complete door item!
+      const doorVoxels = collectConnectedDoorVoxels(this.world, vx, vy, vz);
+      for (const dv of doorVoxels) {
+        this.world.setBlock(dv.vx, dv.vy, dv.vz, BLOCK_IDS.AIR, true);
+        this.recordVoxelDelta(dv.vx, dv.vy, dv.vz, BLOCK_IDS.AIR);
+      }
+      const dropDoorId = getDoorClosedItemId(doorFamily);
+      addItemToGrid(this.inventory.slots, makeBlockInventoryItem(dropDoorId, 1));
+      const cat = getBlockCatalogItem(dropDoorId);
+      this.pushFeed(`Removed full ${cat?.name ?? 'Door'} (${doorVoxels.length} panels) → +1 Door.`);
+      handledDoorCollect = true;
+    } else if (isTrapdoor) {
+      // Break entire connected 2x2 trapdoor assembly together so no 1/4th floats!
+      const pairId =
+        blockId === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED ? BLOCK_IDS.WOOD_TRAPDOOR_OPEN
+        : blockId === BLOCK_IDS.WOOD_TRAPDOOR_OPEN ? BLOCK_IDS.WOOD_TRAPDOOR_CLOSED
+        : blockId === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED ? BLOCK_IDS.VAULT_TRAPDOOR_OPEN
+        : BLOCK_IDS.VAULT_TRAPDOOR_CLOSED;
+      const queue: Array<[number, number, number]> = [[vx, vy, vz]];
+      const seen = new Set<string>([`${vx},${vy},${vz}`]);
+      while (queue.length > 0 && seen.size < 16) {
+        const [cx, cy, cz] = queue.shift()!;
+        this.world.setBlock(cx, cy, cz, BLOCK_IDS.AIR, true);
+        this.recordVoxelDelta(cx, cy, cz, BLOCK_IDS.AIR);
+        const adj: Array<[number, number, number]> = [
+          [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1],
+        ];
+        for (const [dx, dy, dz] of adj) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          const nz = cz + dz;
+          const key = `${nx},${ny},${nz}`;
+          if (seen.has(key)) continue;
+          const nid = this.world.getBlock(nx, ny, nz);
+          if (nid === blockId || nid === pairId) {
+            seen.add(key);
+            queue.push([nx, ny, nz]);
+          }
+        }
+      }
+      this.pushFeed(`Removed full ${getBlockCatalogItem(blockId)?.name ?? 'Trapdoor'} (${seen.size} panels).`);
+    } else {
+      this.world.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
+      this.recordVoxelDelta(vx, vy, vz, BLOCK_IDS.AIR);
+    }
 
     // Pop any grass/flowers directly above
     this.world.breakUnsupportedFoliageAbove(vx, vy, vz);
 
     // Immediate canopy & trunk collapse when chopping any tree log!
-    if (tr?.isTreeLog) {
+    if (handledDoorCollect) {
+      // Already collected the complete door item above
+    } else if (tr?.isTreeLog) {
       const removed = this.world.collapseUnsupportedTreeLeaves(vx, vy, vz);
       if (removed > 0) {
         const cx = (vx + 0.5) * VOXEL_SIZE;
@@ -2529,6 +2807,9 @@ export class HighlineGameEngine {
       }
       const wc = addSkillXp(this.skills, 'woodcutting', 22);
       if (wc.leveledUp) this.pushFeed(`${wc.skillLabel} Lv.${wc.newLevel}!`);
+    } else if (blockId === BLOCK_IDS.TREE_SIDE_BRANCH) {
+      this.pouch.sticks += 2;
+      this.pushFeed('Snapped tree branch (+2 Sticks for crafting).');
     } else if (blockId === BLOCK_IDS.ROLL_FRONT_URANIUM_ORE || blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
       if (blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
         this.pouch.coal += 3;
@@ -2553,8 +2834,9 @@ export class HighlineGameEngine {
       this.pouch.stone += 2;
       this.pushFeed('Picked up +2 Field Stone.');
     } else if (blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
-      this.pouch.wood += 2;
-      this.pushFeed('Gathered +2 Dry Pine Branches.');
+      this.pouch.wood += 1;
+      this.pouch.sticks += 2;
+      this.pushFeed('Gathered +2 Sticks & +1 Branch.');
     } else if (!tr?.isTreeLeaf && !tr?.isFoliage) {
       // 1-slot-per-block-type EFT stack!
       const leftover = addItemToGrid(this.inventory.slots, makeBlockInventoryItem(blockId, 1));
@@ -2654,6 +2936,43 @@ export class HighlineGameEngine {
     const pz = hit.vz + hit.nz;
     if (!this.world.inBounds(px, py, pz)) return;
 
+    // Multi-voxel full door assembly spawning (2×4 pine/iron door or 3×4 vault blast door perpendicular to player yaw!)
+    const doorFamily = getDoorFamily(blockId);
+    if (doorFamily) {
+      const placement = computeDoorPlacementVoxels(this.world, px, py, pz, blockId, this.player.yaw);
+      if (!placement) {
+        this.pushFeed('Not enough clear space to place full door frame.');
+        return;
+      }
+      // Verify none of the door panels overlap the player collider
+      for (const dv of placement.voxels) {
+        const wx = (dv.vx + 0.5) * VOXEL_SIZE;
+        const wy = dv.vy * VOXEL_SIZE;
+        const wz = (dv.vz + 0.5) * VOXEL_SIZE;
+        if (
+          Math.hypot(wx - this.player.x, wz - this.player.z) < 0.4 &&
+          wy >= this.player.y - 0.1 &&
+          wy <= this.player.y + this.player.eyeHeight + 0.15
+        ) {
+          return;
+        }
+      }
+      for (const dv of placement.voxels) {
+        this.world.setBlock(dv.vx, dv.vy, dv.vz, placement.placedId, true);
+        this.recordVoxelDelta(dv.vx, dv.vy, dv.vz, placement.placedId);
+      }
+      if (this.playMode !== 'creative') {
+        removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
+      }
+      this.audio.playImpact(doorFamily === 'pine' ? 'wood' : 'stone');
+      const cat = getBlockCatalogItem(placement.placedId);
+      this.pushFeed(`Installed full ${cat?.name ?? 'Door'} (${placement.voxels.length} panels).`);
+      this.rebuildHotbarWheel();
+      this.remeshAllDirtySubchunks();
+      this.emitHud();
+      return;
+    }
+
     // Don't trap player inside placed solid voxel
     const wx = (px + 0.5) * VOXEL_SIZE;
     const wy = py * VOXEL_SIZE;
@@ -2673,12 +2992,262 @@ export class HighlineGameEngine {
     this.emitHud();
   }
 
-  private tryRemoveTargetedBlock(): void {
+  private tryTerraformWithShovel(): void {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
-    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, true, true);
+    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, true, false);
     if (!hit) return;
-    this.breakVoxelAndCollect(hit.vx, hit.vy, hit.vz, hit.blockId, this.playMode === 'creative' ? 'fire_axe' : 'crowbar');
+
+    const lowering = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+    const isNatural = (id: number) =>
+      (id >= BLOCK_IDS.HIGH_PLAINS_LOAM && id <= BLOCK_IDS.SHALE_TALUS) ||
+      id === BLOCK_IDS.SNOW_DRIFT ||
+      id === BLOCK_IDS.PACKED_SNOW ||
+      id === BLOCK_IDS.WET_BENTONITE_CLAY ||
+      id === BLOCK_IDS.DRY_BENTONITE_CLAY ||
+      id === BLOCK_IDS.RIVER_SILT;
+
+    if (!isNatural(hit.blockId)) {
+      this.pushFeed('Shovel terraforms natural soil, clay, gravel, silt, or snow.');
+      return;
+    }
+
+    if (lowering) {
+      this.world.setBlock(hit.vx, hit.vy, hit.vz, BLOCK_IDS.AIR, true);
+      this.recordVoxelDelta(hit.vx, hit.vy, hit.vz, BLOCK_IDS.AIR);
+      this.pouch.stone += 1;
+      this.spawnParticles(hit.hitX, hit.hitY, hit.hitZ, 6, 0x6f5a42, 2.2, 0.055);
+      this.audio.playFootstep('Dirt');
+    } else {
+      const px = hit.vx + hit.nx;
+      const py = hit.vy + hit.ny;
+      const pz = hit.vz + hit.nz;
+      if (!this.world.inBounds(px, py, pz)) return;
+      if (this.world.getBlock(px, py, pz) !== BLOCK_IDS.AIR) return;
+      this.world.setBlock(px, py, pz, hit.blockId, true);
+      this.recordVoxelDelta(px, py, pz, hit.blockId);
+      this.spawnParticles((px + 0.5) * VOXEL_SIZE, (py + 0.5) * VOXEL_SIZE, (pz + 0.5) * VOXEL_SIZE, 6, 0x7e664b, 2.0, 0.055);
+      this.audio.playFootstep('Dirt');
+    }
+    this.remeshAllDirtySubchunks();
+    this.emitHud();
+  }
+
+  private tryStartLedgeMantle(): boolean {
+    if (this.mantleTimer > 0 || this.player.onLadder || this.player.isSwimming) return false;
+    const fwdX = -Math.sin(this.player.yaw);
+    const fwdZ = -Math.cos(this.player.yaw);
+    const probeX = this.player.x + fwdX * 0.62;
+    const probeZ = this.player.z + fwdZ * 0.62;
+    const feetVy = Math.floor(this.player.y / VOXEL_SIZE);
+    const pvx = Math.floor(probeX / VOXEL_SIZE);
+    const pvz = Math.floor(probeZ / VOXEL_SIZE);
+
+    const chestBlocked = this.world.isSolid(pvx, feetVy + 1, pvz) || this.world.isSolid(pvx, feetVy + 2, pvz);
+    if (!chestBlocked) return false;
+
+    for (let dy = 2; dy <= 3; dy++) {
+      const topSolid = this.world.isSolid(pvx, feetVy + dy - 1, pvz);
+      const clear1 = !this.world.isSolid(pvx, feetVy + dy, pvz);
+      const clear2 = !this.world.isSolid(pvx, feetVy + dy + 1, pvz);
+      const clear3 = !this.world.isSolid(pvx, feetVy + dy + 2, pvz);
+      if (topSolid && clear1 && clear2 && clear3) {
+        this.mantleTimer = this.mantleDuration;
+        this.mantleStartX = this.player.x;
+        this.mantleStartY = this.player.y;
+        this.mantleStartZ = this.player.z;
+        this.mantleTargetX = probeX;
+        this.mantleTargetY = (feetVy + dy) * VOXEL_SIZE + 0.02;
+        this.mantleTargetZ = probeZ;
+        this.player.vy = 0;
+        this.audio.playFoliageRustle();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private toggleCreativeFlight(): void {
+    if (this.playMode !== 'creative') return;
+    const next = !this.player.creativeFlying;
+    this.player.creativeFlying = next;
+    this.player.creativeNoclip = next;
+    this.player.vy = 0;
+    this.crouchToggled = false;
+    this.proneToggled = false;
+    if (next) this.activeSearch = null;
+    this.pushBanner(
+      next
+        ? 'NOCLIP FLIGHT · [Space] Up · [C] Down · [Shift] Boost'
+        : 'CREATIVE FLIGHT OFF',
+    );
+    this.emitHud();
+  }
+
+  private startTimedSearch(
+    key: string,
+    label: string,
+    x: number,
+    z: number,
+    durationSec: number,
+    onComplete: () => void,
+  ): void {
+    if (this.openedSearchKeys.has(key) || this.playMode === 'creative') {
+      this.openedSearchKeys.add(key);
+      onComplete();
+      return;
+    }
+    this.activeSearch = {
+      key,
+      label,
+      durationSec: Math.max(0.4, durationSec),
+      elapsedSec: 0,
+      x,
+      z,
+      nextAudioAt: 0.38,
+      onComplete,
+    };
+    this.audio.playSearchRummage();
+    this.emitHud();
+  }
+
+  private dismountBicycle(): void {
+    if (this.mountedBikeId === null) return;
+    const bike = this.bicycles.find((b) => b.id === this.mountedBikeId);
+    if (bike) {
+      bike.mounted = false;
+      this.player.x = bike.x + Math.cos(bike.yaw) * 0.72;
+      this.player.z = bike.z - Math.sin(bike.yaw) * 0.72;
+      this.player.y = bike.y + 0.05;
+      this.player.yaw = bike.yaw - Math.PI;
+    }
+    this.mountedBikeId = null;
+    this.bikeHeadYawOffset = 0;
+    this.bikeSteerInput = 0;
+    this.applyActiveHotbarToViewmodel();
+    this.pushFeed('Dismounted trail bicycle.');
+    this.emitHud();
+  }
+
+  private startBedSleep(bedName: string): void {
+    if (this.sleepTimer > 0) return;
+    this.sleepTimer = this.sleepDuration;
+    this.sleepAdvanced = false;
+    this.mouseLeftDown = false;
+    this.mouseRightDown = false;
+    this.keys.clear();
+    if (this.mountedBikeId !== null) this.dismountBicycle();
+    this.pushBanner(`Resting in ${bedName}...`);
+    this.emitHud();
+  }
+
+  private updateDistantLodRings(force = false, overrideX?: number, overrideZ?: number): void {
+    const cx = overrideX ?? this.player.x;
+    const cz = overrideZ ?? this.player.z;
+    const cvx = Math.floor(cx / VOXEL_SIZE);
+    const cvz = Math.floor(cz / VOXEL_SIZE);
+    if (!force && Number.isFinite(this.lastLodVx) && Math.hypot(cvx - this.lastLodVx, cvz - this.lastLodVz) < 20) {
+      return;
+    }
+    this.lastLodVx = cvx;
+    this.lastLodVz = cvz;
+
+    while (this.lodGroup.children.length > 0) {
+      const m = this.lodGroup.children[0] as THREE.Mesh;
+      this.lodGroup.remove(m);
+      m.geometry.dispose();
+    }
+
+    const seed = this.genWorld.seed;
+    const sample = (vx: number, vz: number) => {
+      const vy = sampleInfiniteTerrainHeightVy(vx, vz, seed);
+      const biome = getBiomeAt(vx, vz, seed);
+      let tileId: number = WYTEX_TILES.LOAM;
+      let tintR = 1.0;
+      let tintG = 1.0;
+      let tintB = 1.0;
+      if (vy >= 66) {
+        tileId = WYTEX_TILES.SNOW;
+      } else if (biome === 'alpine_ridge') {
+        tileId = WYTEX_TILES.GRANITE;
+      } else if (biome === 'red_badlands') {
+        tileId = WYTEX_TILES.SHALE;
+      } else if (biome === 'sage_plains') {
+        tileId = WYTEX_TILES.SAGE_SOIL;
+        tintR = 0.94;
+        tintG = 0.98;
+        tintB = 0.92;
+      } else if (biome === 'river_meadow' || biome === 'conifer_forest') {
+        tileId = WYTEX_TILES.SAGE_SOIL;
+        tintR = 0.80;
+        tintG = 0.93;
+        tintB = 0.76;
+      } else {
+        tileId = WYTEX_TILES.LOAM;
+      }
+      return { vy, tileId, tintR, tintG, tintB };
+    };
+
+    const isColLoaded = (colX: number, colZ: number) =>
+      this.subchunkMeshes.has(`${colX},0,${colZ}`) ||
+      this.subchunkMeshes.has(`${colX},1,${colZ}`) ||
+      this.subchunkMeshes.has(`${colX},2,${colZ}`);
+    const lodSpecs: Array<[number, number, number, number]> = this.isSoftwareGl
+      ? [
+          [64, 192, 8, 0.04],
+          [192, 368, 16, 0.12],
+        ]
+      : [
+          [72, 176, 4, 0.03],
+          [176, 288, 8, 0.07],
+          [288, 416, 16, 0.14],
+        ];
+    for (const [innerR, outerR, stride, ySink] of lodSpecs) {
+      const ringGeo = buildLodTerrainRing(sample, cvx, cvz, innerR, outerR, stride, isColLoaded, ySink, WATER_LEVEL_VY);
+      if (ringGeo) {
+        const mesh = new THREE.Mesh(ringGeo, this.wytexGpu.lodMaterial);
+        mesh.receiveShadow = false;
+        mesh.castShadow = false;
+        this.lodGroup.add(mesh);
+      }
+    }
+  }
+
+  private tryPickupAimedBedroll(): boolean {
+    if (this.mode !== 'playing' || this.hasAnyModalOpen()) return false;
+    const eyeX = this.player.x;
+    const eyeY = this.player.y + this.player.eyeHeight;
+    const eyeZ = this.player.z;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 0; i < this.containers.length; i++) {
+      const c = this.containers[i];
+      if (c.kind !== 'bedroll') continue;
+      const dx = c.x - eyeX;
+      const dy = c.y + 0.16 - eyeY;
+      const dz = c.z - eyeZ;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > 3.5 || dist < 0.2) continue;
+      const dot = (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist;
+      if (dot > 0.91 && dist < bestDist) {
+        bestDist = dist;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx < 0) return false;
+    const picked = this.containers[bestIdx];
+    const added = addItemToGrid(this.inventory.slots, makeBedrollInventoryItem());
+    if (!added) {
+      this.pushBanner('Backpack full — make room to pack up the Bedroll!');
+      return true;
+    }
+    this.containers.splice(bestIdx, 1);
+    this.furnitureRenderer.sync(this.containers);
+    this.audio.playGatherChime();
+    this.pushFeed(`Packed up ${picked.label} into backpack (use from Inventory to deploy).`);
+    this.emitHud();
+    return true;
   }
 
   // =========================================================================
@@ -2713,14 +3282,112 @@ export class HighlineGameEngine {
     let bestPrompt: string | null = null;
     let bestAction: (() => void) | null = null;
 
-    // 1. Searchable World Containers (Luggage, Dressers, Shelves, Vault Lockers, Gun Cases, Ambulance Cabinet)
+    // If riding a bicycle, allow quick [F] dismount
+    if (this.mountedBikeId !== null) {
+      bestDist = 0.1;
+      bestPrompt = '[F] Dismount Trail Bike';
+      bestAction = () => this.dismountBicycle();
+    }
+
+    // 1. Searchable World Containers, Sleepable Beds & Pickupable Bedrolls
     for (const c of this.containers) {
+      if (c.kind === 'bed' || c.kind === 'bedroll') {
+        const aimY = c.kind === 'bedroll' ? c.y + 0.16 : c.y + 0.45;
+        const d = checkAimRay(c.x, aimY, c.z, 3.4, 0.92);
+        if (d !== null && d < bestDist) {
+          bestDist = d;
+          bestPrompt =
+            c.kind === 'bedroll'
+              ? `[F] Sleep | [G] Pick Up Bedroll`
+              : `[F] Sleep Until Morning (${c.label})`;
+          bestAction = () => this.startBedSleep(c.label);
+        }
+        continue;
+      }
       if (!c.searchable) continue;
       const d = checkAimRay(c.x, c.y + 0.45, c.z, 3.4, 0.935);
       if (d !== null && d < bestDist) {
         bestDist = d;
-        bestPrompt = `[F] Search ${c.label}`;
-        bestAction = () => this.openContainerModal(c);
+        const alreadySearched = this.openedSearchKeys.has(c.id);
+        bestPrompt = alreadySearched ? `[F] Open ${c.label}` : `[F] Search ${c.label}`;
+        bestAction = () =>
+          this.startTimedSearch(
+            c.id,
+            c.label,
+            c.x,
+            c.z,
+            c.kind === 'vault_locker' || c.kind === 'ambulance_med' ? 1.9 : 1.35,
+            () => this.openContainerModal(c),
+          );
+      }
+    }
+
+    // 1b. Parked Frontier Trail Bicycles
+    if (this.mountedBikeId === null) {
+      for (const bike of this.bicycles) {
+        const d = checkAimRay(bike.x, bike.y + 0.65, bike.z, 3.4, 0.92);
+        if (d !== null && d < bestDist) {
+          bestDist = d;
+          bestPrompt = '[F] Ride Trail Bike';
+          bestAction = () => {
+            bike.mounted = true;
+            this.mountedBikeId = bike.id;
+            this.bikeHeadYawOffset = 0;
+            this.bikeSteerInput = 0;
+            this.player.pitch = -0.07;
+            this.player.yaw = bike.yaw - Math.PI;
+            this.activeSearch = null;
+            this.viewmodel.setMode('bicycle');
+            this.audio.playBikeTick();
+            this.pushFeed('Mounted trail bike — W/S pedal, A/D steer, mouse looks L/R, [F] dismount.');
+            this.emitHud();
+          };
+        }
+      }
+    }
+
+    // 1c. Lootable Abandoned Cars & Wrecked Ambulances (7 Days to Die timed search!)
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (p.kind !== 'broken_pickup' && p.kind !== 'broken_sedan' && p.kind !== 'broken_ambulance') continue;
+      const d = checkAimRay(p.x, p.y + 0.85, p.z, 3.8, 0.87);
+      if (d !== null && d < bestDist) {
+        bestDist = d;
+        const vehKey = `veh_${p.kind}_${Math.round(p.x * 2)}_${Math.round(p.z * 2)}`;
+        const vehLabel =
+          p.kind === 'broken_ambulance'
+            ? 'Wrecked Ambulance'
+            : p.kind === 'broken_pickup'
+              ? 'Abandoned Pickup'
+              : 'Rusted Sedan';
+        const alreadySearched = this.openedSearchKeys.has(vehKey);
+        bestPrompt = alreadySearched ? `[F] Open ${vehLabel}` : `[F] Search ${vehLabel}`;
+        bestAction = () => {
+          let vehCnt = this.vehicleContainers.get(vehKey);
+          if (!vehCnt) {
+            vehCnt = {
+              id: vehKey,
+              kind: p.kind === 'broken_ambulance' ? 'ambulance_med' : 'crate',
+              label: vehLabel,
+              x: p.x,
+              y: p.y,
+              z: p.z,
+              yaw: p.yaw,
+              searchable: true,
+              lootTier:
+                p.kind === 'broken_ambulance'
+                  ? 'car_ambulance'
+                  : p.kind === 'broken_pickup'
+                    ? 'car_pickup'
+                    : 'car_sedan',
+              opened: false,
+              slots: null,
+            };
+            this.vehicleContainers.set(vehKey, vehCnt);
+          }
+          const resolvedCnt = vehCnt;
+          this.startTimedSearch(vehKey, vehLabel, p.x, p.z, 2.0, () => this.openContainerModal(resolvedCnt));
+        };
       }
     }
 
@@ -2740,8 +3407,12 @@ export class HighlineGameEngine {
       const d = checkAimRay(r.x, r.y + 0.3, r.z, 3.4, 0.93);
       if (d !== null && d < bestDist) {
         bestDist = d;
-        bestPrompt = `[F] Loot ${r.name}`;
-        bestAction = () => this.openCorpseLootModal(r.id, r.name, 'Outlaw Raider Corpse', r.lootGrid);
+        const rKey = `raider_${r.id}`;
+        bestPrompt = this.openedSearchKeys.has(rKey) ? `[F] Open ${r.name}` : `[F] Search ${r.name}`;
+        bestAction = () =>
+          this.startTimedSearch(rKey, r.name, r.x, r.z, 1.15, () =>
+            this.openCorpseLootModal(r.id, r.name, 'Outlaw Raider Corpse', r.lootGrid),
+          );
       }
     }
     for (const inf of this.infected) {
@@ -2749,14 +3420,19 @@ export class HighlineGameEngine {
       const d = checkAimRay(inf.x, inf.y + 0.3, inf.z, 3.4, 0.93);
       if (d !== null && d < bestDist) {
         bestDist = d;
-        bestPrompt = `[F] Loot ${inf.archetype.replace(/_/g, ' ')}`;
+        const iKey = `inf_${inf.id}`;
+        bestPrompt = this.openedSearchKeys.has(iKey)
+          ? `[F] Open ${inf.archetype.replace(/_/g, ' ')}`
+          : `[F] Search ${inf.archetype.replace(/_/g, ' ')}`;
         bestAction = () => {
           const refInf = inf as InfectedEntity & { lootGrid?: Array<InventorySlotItem | null> };
           if (!refInf.lootGrid) {
             const kind: CorpseLootKind = inf.archetype === 'uranium_ghoul' ? 'ghoul' : 'zombie';
-            refInf.lootGrid = generateCorpseLootGrid(kind, inf.id, inf.archetype);
+            refInf.lootGrid = generateCorpseLootGrid(kind, inf.id, inf.archetype, inf.outfitId);
           }
-          this.openCorpseLootModal(`inf_${inf.id}`, 'Infected Corpse', 'Search pockets & torn gear', refInf.lootGrid);
+          this.startTimedSearch(iKey, 'Infected Corpse', inf.x, inf.z, 1.05, () =>
+            this.openCorpseLootModal(iKey, 'Infected Corpse', 'Search pockets & take worn clothing', refInf.lootGrid!),
+          );
         };
       }
     }
@@ -2770,7 +3446,17 @@ export class HighlineGameEngine {
         bestAction = () => {
           const refA = a as WildlifeEntity & { lootGrid?: Array<InventorySlotItem | null> };
           if (!refA.lootGrid) {
-            refA.lootGrid = generateCorpseLootGrid(a.species as CorpseLootKind, a.id);
+            const lootKind: CorpseLootKind =
+              a.species === 'elk'
+                ? 'elk'
+                : a.species === 'cow'
+                  ? 'cow'
+                  : a.species === 'timber_wolf' || a.species === 'coyote'
+                    ? 'wolf'
+                    : a.species === 'giant_spider' || a.species === 'bark_scorpion'
+                      ? 'spider'
+                      : 'deer';
+            refA.lootGrid = generateCorpseLootGrid(lootKind, a.id);
           }
           this.openCorpseLootModal(`ani_${a.id}`, spec.label, 'Field dress carcass', refA.lootGrid);
         };
@@ -2864,6 +3550,9 @@ export class HighlineGameEngine {
         bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
       } else if (voxHit.blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
         bestPrompt = `[F] Pick Up Fallen Branch`;
+        bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
+      } else if (voxHit.blockId === BLOCK_IDS.TREE_SIDE_BRANCH) {
+        bestPrompt = `[F] Snap Branch (+2 Sticks)`;
         bestAction = () => this.breakVoxelAndCollect(voxHit.vx, voxHit.vy, voxHit.vz, voxHit.blockId, 'empty_hand');
       }
     }
@@ -3037,9 +3726,41 @@ export class HighlineGameEngine {
   // Main Loop & System Steps
   // =========================================================================
 
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+    if (!this.isSoftwareGl) {
+      this.frameId = requestAnimationFrame(this.loop);
+      return;
+    }
+    // Software WebGL (SwiftShader) fence-sync pacing: yield so compositor & UI never starve
+    const gl = this.renderer.getContext();
+    const waitReady = (sync: WebGLSync | null) => {
+      if (this.disposed) {
+        if (sync && gl instanceof WebGL2RenderingContext) gl.deleteSync(sync);
+        return;
+      }
+      if (sync && gl instanceof WebGL2RenderingContext) {
+        if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED) {
+          this.softwareGlPacingTimer = window.setTimeout(() => waitReady(sync), 8);
+          return;
+        }
+        gl.deleteSync(sync);
+      }
+      this.softwareGlPacingTimer = window.setTimeout(() => {
+        if (!this.disposed) this.frameId = requestAnimationFrame(this.loop);
+      }, 40);
+    };
+    if (gl instanceof WebGL2RenderingContext) {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      waitReady(sync);
+    } else {
+      waitReady(null);
+    }
+  }
+
   private loop = (nowMs: number): void => {
     if (this.disposed) return;
-    this.frameId = requestAnimationFrame(this.loop);
 
     const rawDt = (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
@@ -3054,6 +3775,7 @@ export class HighlineGameEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+    this.scheduleNextFrame();
   };
 
   private stepTitleOrbit(dt: number): void {
@@ -3078,6 +3800,7 @@ export class HighlineGameEngine {
     this.camera.position.set(camX, highestCanopyY, camZ);
     this.camera.lookAt(cx, this.genWorld.crashBeacon.y + 1.5, cz);
     this.viewmodel.root.visible = false;
+    this.firstPersonLegs.group.visible = false;
 
     const moon = getMoonPhase(this.climate.dayCount);
     this.skyAndClouds.update(dt, this.climate, this.camera.position, this.sunLight, this.hemiLight, this.fog, this.scene.background as THREE.Color, moon);
@@ -3094,13 +3817,28 @@ export class HighlineGameEngine {
       return;
     }
 
-    // Stream unlimited chunks gently around player
+    // Stream unlimited chunks gently around player + distance-cull shadow casters cleanly
     this.streamAccum += dt;
     if (this.streamAccum >= 0.25) {
       this.streamAccum = 0;
-      const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, 6, 13, 3);
+      const shadowsOn = !this.isSoftwareGl && this.settings.shadowsEnabled;
+      const maxShadowDistSq = 54 * 54;
+      for (const b of this.subchunkMeshes.values()) {
+        const dx = b.centerX - this.player.x;
+        const dz = b.centerZ - this.player.z;
+        const inRange = shadowsOn && dx * dx + dz * dz <= maxShadowDistSq;
+        if (b.solid) b.solid.castShadow = inRange;
+        if (b.cutout) b.cutout.castShadow = inRange;
+      }
+      // Frustum-biased column streaming (loads columns in front of camera first for silky exploration)
+      const lookDirX = -Math.sin(this.player.yaw);
+      const lookDirZ = -Math.cos(this.player.yaw);
+      const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, 6, 13, 2, lookDirX, lookDirZ);
       for (const evicted of streamRes.evictedChunkKeys) {
         this.removeSubchunkMeshes(evicted);
+      }
+      if (streamRes.generatedCols > 0 || streamRes.evictedChunkKeys.length > 0) {
+        this.updateDistantLodRings(true);
       }
       if (streamRes.newWallDecals.length > 0) {
         this.decalManager.loadWallDecals(this.genWorld.wallDecals);
@@ -3178,27 +3916,140 @@ export class HighlineGameEngine {
       sprint = (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) && moveForward > 0 && !this.mouseRightDown;
     }
 
+    // Bed Sleep fade sequence
+    if (this.sleepTimer > 0) {
+      this.sleepTimer = Math.max(0, this.sleepTimer - dt);
+      const p = 1 - this.sleepTimer / this.sleepDuration;
+      if (p < 0.42) {
+        this.sleepFadeAlpha = Math.min(1, p / 0.42);
+      } else if (p < 0.58) {
+        this.sleepFadeAlpha = 1;
+        if (!this.sleepAdvanced) {
+          this.sleepAdvanced = true;
+          this.climate.dayCount += 1;
+          this.climate.timeOfDayHours = 6.5;
+          this.player.bio.stamina = 100;
+          this.player.bio.coreTempC = Math.max(this.player.bio.coreTempC, 36.8);
+          for (const z of Object.values(this.player.bio.zones)) {
+            z.hp = Math.min(100, z.hp + 35);
+          }
+          this.pushFeed(`Slept through the night — Day ${this.climate.dayCount} morning.`);
+        }
+      } else {
+        this.sleepFadeAlpha = Math.max(0, 1 - (p - 0.58) / 0.42);
+      }
+      if (this.sleepTimer === 0) this.sleepFadeAlpha = 0;
+    }
+
     const armorDef = ARMOR_TIERS[this.equipables.armorTier];
     const packDef = BACKPACK_TIERS[this.equipables.backpackTier];
     this.player.bio.clothingClo = 0.75 + armorDef.cloBonus;
     this.player.bio.carriedMassKg = Math.max(2, this.inventory.slots.filter(Boolean).length * 0.85 - packDef.carryBonusKg * 0.25);
 
-    const phys = stepCharacterPhysics(
-      this.player,
-      {
-        moveForward,
-        moveRight,
-        sprint,
-        jumpJustPressed: this.jumpJustPressed,
-        jumpHeld: !pausedByUi && this.keys.has('Space'),
-        leanTarget,
-        stanceTarget,
-        enduranceLevel: this.skills.endurance.level,
-      },
-      this.world,
-      dt,
-    );
-    this.jumpJustPressed = false;
+    // Tick 7 Days to Die Timed Container / Abandoned Car Search
+    if (this.activeSearch) {
+      const distSearch = Math.hypot(this.player.x - this.activeSearch.x, this.player.z - this.activeSearch.z);
+      if (pausedByUi || this.mountedBikeId !== null || this.player.creativeFlying || distSearch > 3.9) {
+        this.activeSearch = null;
+      } else {
+        this.activeSearch.elapsedSec += dt;
+        if (this.activeSearch.elapsedSec >= this.activeSearch.nextAudioAt) {
+          this.activeSearch.nextAudioAt += 0.42;
+          this.audio.playSearchRummage();
+        }
+        if (this.activeSearch.elapsedSec >= this.activeSearch.durationSec) {
+          const done = this.activeSearch;
+          this.openedSearchKeys.add(done.key);
+          this.activeSearch = null;
+          done.onComplete();
+        }
+      }
+    }
+
+    // Creative Mode: 100% Godmode Invincibility (zero limb damage, zero bleeding, unlimited stamina/oxygen)
+    if (this.playMode === 'creative') {
+      applyCreativeInvincibility(this.player);
+    }
+
+    let activeBikeRoll = 0;
+    let phys = { stepped: false, swimStroke: false, foliageRustle: false };
+
+    if (this.mantleTimer > 0) {
+      this.mantleTimer = Math.max(0, this.mantleTimer - dt);
+      const t = 1 - this.mantleTimer / this.mantleDuration;
+      const ease = 1 - (1 - t) * (1 - t);
+      this.player.x = this.mantleStartX + (this.mantleTargetX - this.mantleStartX) * ease;
+      this.player.y = this.mantleStartY + (this.mantleTargetY - this.mantleStartY) * ease + Math.sin(t * Math.PI) * 0.14;
+      this.player.z = this.mantleStartZ + (this.mantleTargetZ - this.mantleStartZ) * ease;
+      this.player.vy = 0;
+    } else if (this.playMode === 'creative' && this.player.creativeFlying && this.mountedBikeId === null) {
+      stepCreativeFlightPhysics(
+        this.player,
+        {
+          moveForward,
+          moveRight,
+          sprint,
+          jumpJustPressed: false,
+          jumpHeld: !pausedByUi && this.keys.has('Space'),
+          descendHeld: !pausedByUi && (this.keys.has('KeyC') || this.keys.has('ControlLeft')),
+          leanTarget: 0,
+          stanceTarget: 'stand',
+        },
+        this.world,
+        dt,
+      );
+      this.jumpJustPressed = false;
+    } else if (this.mountedBikeId !== null) {
+      const bike = this.bicycles.find((b) => b.id === this.mountedBikeId);
+      if (bike) {
+        const bRes = stepBicycle(bike, this.player, moveForward, moveRight, this.world, dt);
+        this.bikeSteerInput = moveRight;
+        // Locked level forward pitch + free side-to-side head look anchored to bicycle heading
+        this.player.yaw = bike.yaw - Math.PI + this.bikeHeadYawOffset;
+        this.player.pitch += (-0.07 - this.player.pitch) * Math.min(1, dt * 14);
+        activeBikeRoll = bike.leanRoll;
+        if (bRes.tickSpoke) this.audio.playBikeTick();
+        if (bRes.tireTrack) {
+          const underBike = this.world.getSurfaceBlockUnder(bike.x, bike.y, bike.z);
+          this.decalManager.spawnTireTrack(
+            bike.x,
+            bike.y,
+            bike.z,
+            bike.yaw,
+            underBike === BLOCK_IDS.SNOW_DRIFT || underBike === BLOCK_IDS.PACKED_SNOW
+              ? 'snow'
+              : underBike === BLOCK_IDS.WET_BENTONITE_CLAY || underBike === BLOCK_IDS.RIVER_SILT
+                ? 'mud'
+                : 'soil',
+          );
+        }
+      }
+      this.jumpJustPressed = false;
+    } else {
+      phys = stepCharacterPhysics(
+        this.player,
+        {
+          moveForward,
+          moveRight,
+          sprint,
+          jumpJustPressed: this.jumpJustPressed,
+          jumpHeld: !pausedByUi && this.keys.has('Space'),
+          leanTarget,
+          stanceTarget,
+          enduranceLevel: this.skills.endurance.level,
+        },
+        this.world,
+        dt,
+      );
+      this.jumpJustPressed = false;
+    }
+
+    // Step unmounted resting bicycles
+    for (const bike of this.bicycles) {
+      if (!bike.mounted) {
+        stepBicycle(bike, this.player, 0, 0, this.world, dt);
+      }
+    }
 
     // Reward Endurance XP naturally as player sprints, swims, jumps & climbs
     if (this.player.isSprinting || this.player.isSwimming || this.player.onLadder) {
@@ -3316,7 +4167,8 @@ export class HighlineGameEngine {
       this.spawnParticles(dl.x, dl.y, dl.z, 2, dl.colorHex, 1.2, 0.07);
     }
     if (waterMoved > 0 || decayedLeaves.length > 0 || this.world.dirtyKeys.size > 0) {
-      this.remeshAllDirtySubchunks();
+      // Nearest-first time-budgeted remeshing prevents frame-time spikes while exploring
+      this.remeshDirtySubchunksBudgeted(6, 7.5);
     }
 
     // Periodic scent node for blood tracking
@@ -3346,11 +4198,16 @@ export class HighlineGameEngine {
       dt,
       this.wildlife,
       this.birds,
+      this.player.x,
+      this.player.z,
     );
     for (const ev of ballEvents) {
       if (ev.type === 'infected_flesh' || ev.type === 'infected_kill') {
         this.spawnParticles(ev.x, ev.y, ev.z, 9, 0x8f221e, 3.8, 0.06);
-        this.decalManager.spawnBloodDecal(ev.x, Math.max(0.2, ev.y - 0.5), ev.z, 0, 1, 0, 0.55);
+        const bloodFloorY = this.world.getSupportFloorY(ev.x, ev.y + 0.4, ev.z, 0.14, 2.5);
+        if (bloodFloorY !== null) {
+          this.decalManager.spawnBloodDecal(ev.x, bloodFloorY, ev.z, 0, 1, 0, 0.55);
+        }
         this.hitMarkerTimer = 0.22;
         this.audio.playImpact('flesh');
         if (ev.type === 'infected_kill' && ev.infectedId !== undefined) {
@@ -3362,6 +4219,10 @@ export class HighlineGameEngine {
         this.audio.playArmorClang();
       } else if (ev.type === 'wildlife_hit' || ev.type === 'wildlife_kill') {
         this.spawnParticles(ev.x, ev.y, ev.z, 8, 0x912420, 3.2, 0.06);
+        const aniFloorY = this.world.getSupportFloorY(ev.x, ev.y + 0.4, ev.z, 0.14, 2.2);
+        if (aniFloorY !== null) {
+          this.decalManager.spawnBloodDecal(ev.x, aniFloorY, ev.z, 0, 1, 0, 0.46);
+        }
         this.hitMarkerTimer = 0.2;
         if (ev.type === 'wildlife_kill') {
           this.pushFeed('Game downed — aim at carcass & press [F] to harvest.');
@@ -3437,7 +4298,35 @@ export class HighlineGameEngine {
       diffDetectMult,
     );
     this.raiderDetection = raiderRes.maxDetectionMeter;
-    this.raiderAlerted = this.raiders.some((r) => r.alive && r.state === 'combat' && Math.hypot(r.x - this.player.x, r.z - this.player.z) < 38);
+    this.raiderAlerted = this.raiders.some((r) => r.alive && r.state === 'combat' && Math.hypot(r.x - this.player.x, r.z - this.player.z) < 28);
+    this.detectionArcs = raiderRes.detectionArcs.map((a, idx) => ({
+      id: idx + 1,
+      bearingRad: (a.bearingDeg * Math.PI) / 180,
+      intensity: a.amount,
+      alerted: a.state === 'alert',
+    }));
+    for (const ev of raiderRes.speechEvents) {
+      this.audio.playRaiderChatter(ev.bearingDeg, ev.distanceM);
+      this.chatterLines.push({
+        id: `rch_${ev.raiderId}_${Math.round(this.simTime * 10)}`,
+        speaker: ev.speaker,
+        text: ev.text,
+        distanceM: ev.distanceM,
+        bearingDeg: ev.bearingDeg,
+        alpha: 1,
+        ttl: 4.2,
+        maxTtl: 4.2,
+      });
+      if (this.chatterLines.length > 4) this.chatterLines.shift();
+    }
+    for (let i = this.chatterLines.length - 1; i >= 0; i--) {
+      this.chatterLines[i].ttl -= dt;
+      if (this.chatterLines[i].ttl <= 0) {
+        this.chatterLines.splice(i, 1);
+      } else {
+        this.chatterLines[i].alpha = Math.min(1, this.chatterLines[i].ttl / 1.1);
+      }
+    }
     for (const sh of raiderRes.shots) {
       this.audio.playGunshot(false, true, false, 'semi');
       this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2b55c, 2.8, 0.05);
@@ -3455,7 +4344,15 @@ export class HighlineGameEngine {
     }
 
     // Armed Frontier Townsfolk Plaza Patrol & Defensive Rifle Fire
-    const npcShots = stepTownNpcsCombat(this.npcs, this.infected, this.raiders, this.world, dt);
+    const npcShots = stepTownNpcsCombat(
+      this.npcs,
+      this.infected,
+      this.raiders,
+      this.world,
+      dt,
+      this.player.x,
+      this.player.z,
+    );
     for (const sh of npcShots) {
       this.audio.playGunshot(false, true, false, 'semi');
       this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2cb6c, 2.8, 0.05);
@@ -3484,6 +4381,9 @@ export class HighlineGameEngine {
       armorDef.damageReduction,
       diffDmgMult,
     );
+    if (wildRes.wolfHowlDistM !== undefined) {
+      this.audio.playWolfHowl(wildRes.wolfHowlDistM);
+    }
     if (wildRes.predatorHit) {
       this.damageFlashTimer = 0.35;
       this.trauma = Math.min(1, this.trauma + 0.3);
@@ -3525,13 +4425,43 @@ export class HighlineGameEngine {
       }
     }
 
+    // Periodic NPC, raider & infected footprints on natural terrain
+    this.npcFootprintAccum += dt;
+    if (this.npcFootprintAccum >= 0.42) {
+      this.npcFootprintAccum = 0;
+      const emitEntityFootprint = (ex: number, ey: number, ez: number, eyaw: number) => {
+        if (Math.hypot(ex - this.player.x, ez - this.player.z) > 28) return;
+        const under = this.world.getSurfaceBlockUnder(ex, ey, ez);
+        if (!blockLeavesFootprint(under)) return;
+        this.decalManager.spawnFootprint(
+          ex,
+          ey,
+          ez,
+          eyaw,
+          under === BLOCK_IDS.SNOW_DRIFT || under === BLOCK_IDS.PACKED_SNOW
+            ? 'snow'
+            : under === BLOCK_IDS.WET_BENTONITE_CLAY || under === BLOCK_IDS.RIVER_SILT
+              ? 'mud'
+              : 'soil',
+        );
+      };
+      for (const r of this.raiders) {
+        if (r.alive && Math.hypot(r.vx, r.vz) > 0.35) emitEntityFootprint(r.x, r.y, r.z, r.yaw);
+      }
+      for (const inf of this.infected) {
+        if (inf.alive && Math.hypot(inf.vx, inf.vz) > 0.35) emitEntityFootprint(inf.x, inf.y, inf.z, inf.yaw);
+      }
+    }
+
     // Sync Dynamic Entity & Animated Prop Renderers
     this.infectedRenderer.sync(this.infected);
     this.wildlifeRenderer.sync(this.wildlife, this.birds);
     this.raiderRenderer.sync(this.raiders);
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, this.simTime);
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
+    this.bicycleRenderer.sync(this.bicycles);
     this.syncCampfireMeshes();
+    this.updateDistantLodRings(false);
     const isCalmWeather = this.climate.rainIntensity < 0.25 && this.climate.snowIntensity < 0.25;
     this.propsRenderer.update(dt, this.simTime, this.player.x, this.player.y, this.player.z, isNight, isCalmWeather);
 
@@ -3562,12 +4492,19 @@ export class HighlineGameEngine {
     const shakeYaw = shakeMag * Math.cos(this.simTime * 53);
     this.trauma = Math.max(0, this.trauma - dt * 1.9);
 
+    const sleepPitch = this.sleepTimer > 0 ? Math.sin(this.sleepFadeAlpha * Math.PI * 0.5) * 0.55 : 0;
+    const sleepDrop = this.sleepFadeAlpha * 0.42;
     this.camera.position.set(
       this.player.x + this.player.leanOffsetX + this.player.bobOffsetX,
-      eyeY + this.player.bobOffsetY,
+      eyeY + this.player.bobOffsetY - sleepDrop,
       this.player.z + this.player.leanOffsetZ,
     );
-    _euler.set(this.player.pitch + shakePitch, this.player.yaw + shakeYaw, this.player.bobRoll - this.player.lean * 0.08, 'YXZ');
+    _euler.set(
+      this.player.pitch + shakePitch - sleepPitch,
+      this.player.yaw + shakeYaw,
+      this.player.bobRoll - this.player.lean * 0.08 + activeBikeRoll,
+      'YXZ',
+    );
     this.camera.quaternion.setFromEuler(_euler);
 
     // Measure muzzle wall distance for viewmodel cover tuck
@@ -3575,7 +4512,10 @@ export class HighlineGameEngine {
     const wallHit = this.world.raycast(this.camera.position.x, this.camera.position.y, this.camera.position.z, fwdCam.x, fwdCam.y, fwdCam.z, 1.5, false, false);
     this.lastWallDist = wallHit ? wallHit.distanceM : 5;
 
-    const wpnReloadAlpha = activeWpn && activeWpn.reloadTimer > 0 ? 1 - activeWpn.reloadTimer / 1.7 : 0;
+    // Subtle flowing water surface shimmer
+    this.wytexGpu.waterMaterial.opacity = 0.80 + Math.sin(this.simTime * 2.2) * 0.032;
+
+    const wpnReloadAlpha = activeWpn && activeWpn.reloadTimer > 0 ? Math.min(1, Math.max(0, 1 - activeWpn.reloadTimer / Math.max(0.1, this.activeReloadTotal))) : 0;
     this.viewmodel.update({
       dt,
       ads: isAimingNow,
@@ -3598,7 +4538,34 @@ export class HighlineGameEngine {
       miningActive: this.miningTargetKey !== null && this.getActiveMeleeId() !== 'handsaw',
       activeLight: this.equipables.activeLight,
       lightOn: this.equipables.lightOn,
-      scopedHideViewmodel: isAimingNow && (scopeType === 'hunting_4x' || scopeType === 'scout_3x'),
+      scopedHideViewmodel: isAimingNow && scopeType !== 'iron',
+      bikeHeadYawOffset: this.mountedBikeId !== null ? this.bikeHeadYawOffset : 0,
+      bikeSteerAngle: this.mountedBikeId !== null ? this.bikeSteerInput : 0,
+    });
+
+    // Grounded 3D First-Person Legs (anchored to exact footGroundY so boots NEVER float on slopes/slabs!)
+    const activeBike = this.mountedBikeId !== null ? this.bicycles.find((b) => b.id === this.mountedBikeId) : null;
+    const footGroundY = this.world.getSupportFloorY(this.player.x, this.player.y + 0.28, this.player.z, 0.16, 0.85);
+    this.firstPersonLegs.update({
+      x: this.player.x,
+      y: this.player.y + this.player.visualStepOffset,
+      z: this.player.z,
+      footGroundY,
+      yaw: activeBike ? activeBike.yaw - Math.PI : this.player.yaw,
+      horizSpeed: Math.hypot(this.player.vx, this.player.vz),
+      vy: this.player.vy,
+      grounded: this.player.grounded,
+      stance: this.player.stance,
+      isSprinting: this.player.isSprinting,
+      onLadder: this.player.onLadder,
+      ladderPhase: this.player.ladderAnimPhase,
+      isSwimming: this.player.isSwimming,
+      swimPhase: this.player.swimPhase,
+      gaitPhase: this.player.gaitPhase,
+      mountedBicycle: activeBike !== null && activeBike !== undefined,
+      bikePedalPhase: activeBike ? activeBike.pedalPhase : 0,
+      creativeFlying: this.player.creativeFlying,
+      dt,
     });
 
     // Sky, Clouds, Moon Lighting & Dynamic Exposure
@@ -3610,15 +4577,47 @@ export class HighlineGameEngine {
       this.lastRemeshWeather = { wet: this.climate.surfaceWetness, snow: this.climate.surfaceSnowDust };
     }
 
-    // Audio & Wilderness Ambience
+    // Audio, Cave Reverb & Wilderness Ambience
     const distRiverM = Math.abs(this.player.x - riverCenterVx(Math.floor(this.player.z / VOXEL_SIZE)) * VOXEL_SIZE);
     let underRoof = false;
+    let overheadCaveStone = false;
     const pvx = Math.floor(this.player.x / VOXEL_SIZE);
     const pvz = Math.floor(this.player.z / VOXEL_SIZE);
-    for (let vy = Math.floor((this.player.y + 1.8) / VOXEL_SIZE); vy < Math.min(this.world.sizeY, Math.floor((this.player.y + 8) / VOXEL_SIZE)); vy++) {
+    for (let vy = Math.floor((this.player.y + 1.8) / VOXEL_SIZE); vy < Math.min(this.world.sizeY, Math.floor((this.player.y + 14) / VOXEL_SIZE)); vy++) {
+      const aboveId = this.world.getBlock(pvx, vy, pvz);
       if (this.world.isSolid(pvx, vy, pvz)) {
         underRoof = true;
+        if (
+          aboveId === BLOCK_IDS.CAVE_STONE ||
+          aboveId === BLOCK_IDS.MOSSY_CAVE_STONE ||
+          aboveId === BLOCK_IDS.WET_LIMESTONE ||
+          aboveId === BLOCK_IDS.STALACTITE ||
+          aboveId === BLOCK_IDS.WIND_RIVER_GRANITE
+        ) {
+          overheadCaveStone = true;
+        }
         break;
+      }
+    }
+    const nowInCave = underRoof && overheadCaveStone;
+    if (nowInCave !== this.inCave) {
+      this.inCave = nowInCave;
+      this.audio.setCaveAcoustics(this.inCave);
+    }
+    if (this.inCave) {
+      this.caveDripAccum -= dt;
+      if (this.caveDripAccum <= 0) {
+        this.caveDripAccum = 1.6 + Math.random() * 2.8;
+        this.audio.playCaveDrip();
+        this.spawnParticles(
+          this.player.x + (Math.random() - 0.5) * 6,
+          this.player.y + 2.8 + Math.random() * 1.4,
+          this.player.z + (Math.random() - 0.5) * 6,
+          2,
+          0x8cc9e8,
+          0.35,
+          0.035,
+        );
       }
     }
     this.audio.updateAmbience(
@@ -3731,8 +4730,12 @@ export class HighlineGameEngine {
           const speed = Math.hypot(p.vx, p.vy, p.vz);
           const keJ = 0.5 * p.bulletMassKg * speed * speed;
           const zone: 'head' | 'torso' | 'limbs' = cy - r.y > 1.44 ? 'head' : cy - r.y > 0.78 ? 'torso' : 'limbs';
-          const res = applyRaiderHit(r, zone, keJ);
+          const res = applyRaiderHit(r, zone, keJ, ndx, ndz);
           this.spawnParticles(cx, cy, cz, 9, 0x8f221e, 3.6, 0.06);
+          const raiderFloorY = this.world.getSupportFloorY(cx, cy + 0.35, cz, 0.14, 2.4);
+          if (raiderFloorY !== null) {
+            this.decalManager.spawnBloodDecal(cx, raiderFloorY, cz, 0, 1, 0, 0.52);
+          }
           this.hitMarkerTimer = 0.22;
           this.audio.playImpact('flesh');
           p.alive = false;
@@ -3831,57 +4834,99 @@ export class HighlineGameEngine {
     this.subchunkMeshes.delete(key);
   }
 
-  private remeshAllDirtySubchunks(): void {
+  private remeshSingleSubchunk(k: string): void {
+    const sc = this.world.chunkMap.get(k);
+    this.removeSubchunkMeshes(k);
+    if (!sc || (sc.isHomogeneous() && sc.uniformBlockId === BLOCK_IDS.AIR)) {
+      this.world.dirtyKeys.delete(k);
+      return;
+    }
+    const geos = buildSubchunkGeometry(
+      this.world,
+      sc,
+      this.wytexArchive,
+      this.climate.surfaceWetness,
+      this.climate.surfaceSnowDust,
+    );
+    const bundle: SubchunkMeshBundle = {
+      centerX: (sc.cx + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
+      centerZ: (sc.cz + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
+    };
+    if (geos.solidGeo) {
+      const m = new THREE.Mesh(geos.solidGeo, this.wytexGpu.solidMaterial);
+      m.castShadow = !this.isSoftwareGl;
+      m.receiveShadow = true;
+      this.terrainGroup.add(m);
+      bundle.solid = m;
+    }
+    if (geos.cutoutGeo) {
+      const m = new THREE.Mesh(geos.cutoutGeo, this.wytexGpu.cutoutMaterial);
+      m.castShadow = !this.isSoftwareGl;
+      m.receiveShadow = true;
+      this.terrainGroup.add(m);
+      bundle.cutout = m;
+    }
+    if (geos.glassGeo) {
+      const m = new THREE.Mesh(geos.glassGeo, this.wytexGpu.glassMaterial);
+      m.renderOrder = 2;
+      this.terrainGroup.add(m);
+      bundle.glass = m;
+    }
+    if (geos.waterGeo) {
+      const m = new THREE.Mesh(geos.waterGeo, this.wytexGpu.waterMaterial);
+      m.renderOrder = 1;
+      m.receiveShadow = true;
+      this.terrainGroup.add(m);
+      bundle.water = m;
+    }
+    this.subchunkMeshes.set(k, bundle);
+    sc.dirty = false;
+    this.world.dirtyKeys.delete(k);
+  }
+
+  private remeshDirtySubchunksBudgeted(maxCount = 2, maxMs = 4.2): void {
     if (this.world.dirtyKeys.size === 0) return;
-    const keys = Array.from(this.world.dirtyKeys);
-    for (const k of keys) {
+    const startMs = performance.now();
+    const px = this.player ? this.player.x : 0;
+    const pz = this.player ? this.player.z : 0;
+    const maxDistSq = this.isSoftwareGl ? 58 * 58 : 78 * 78;
+    const candidates: Array<{ key: string; distSq: number }> = [];
+    for (const k of this.world.dirtyKeys) {
       const sc = this.world.chunkMap.get(k);
-      this.removeSubchunkMeshes(k);
-      if (!sc || (sc.isHomogeneous() && sc.uniformBlockId === BLOCK_IDS.AIR)) {
+      if (!sc) {
         this.world.dirtyKeys.delete(k);
         continue;
       }
-      const geos = buildSubchunkGeometry(
-        this.world,
-        sc,
-        this.wytexArchive,
-        this.climate.surfaceWetness,
-        this.climate.surfaceSnowDust,
-      );
-      const bundle: SubchunkMeshBundle = {
-        centerX: (sc.cx + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
-        centerZ: (sc.cz + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
-      };
-      if (geos.solidGeo) {
-        const m = new THREE.Mesh(geos.solidGeo, this.wytexGpu.solidMaterial);
-        m.castShadow = !this.isSoftwareGl;
-        m.receiveShadow = true;
-        this.terrainGroup.add(m);
-        bundle.solid = m;
+      const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
+      if (distSq <= maxDistSq) {
+        candidates.push({ key: k, distSq });
       }
-      if (geos.cutoutGeo) {
-        const m = new THREE.Mesh(geos.cutoutGeo, this.wytexGpu.cutoutMaterial);
-        m.castShadow = !this.isSoftwareGl;
-        m.receiveShadow = true;
-        this.terrainGroup.add(m);
-        bundle.cutout = m;
+    }
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    let built = 0;
+    for (const item of candidates) {
+      this.remeshSingleSubchunk(item.key);
+      built++;
+      if (built >= maxCount || performance.now() - startMs >= maxMs) break;
+    }
+  }
+
+  private remeshAllDirtySubchunks(): void {
+    if (this.world.dirtyKeys.size === 0) return;
+    const px = this.player ? this.player.x : 0;
+    const pz = this.player ? this.player.z : 0;
+    const maxDistSq = this.isSoftwareGl ? 58 * 58 : 78 * 78;
+    const keys = Array.from(this.world.dirtyKeys);
+    for (const k of keys) {
+      const sc = this.world.chunkMap.get(k);
+      if (!sc) {
+        this.world.dirtyKeys.delete(k);
+        continue;
       }
-      if (geos.glassGeo) {
-        const m = new THREE.Mesh(geos.glassGeo, this.wytexGpu.glassMaterial);
-        m.renderOrder = 2;
-        this.terrainGroup.add(m);
-        bundle.glass = m;
+      const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
+      if (distSq <= maxDistSq) {
+        this.remeshSingleSubchunk(k);
       }
-      if (geos.waterGeo) {
-        const m = new THREE.Mesh(geos.waterGeo, this.wytexGpu.waterMaterial);
-        m.renderOrder = 1;
-        m.receiveShadow = true;
-        this.terrainGroup.add(m);
-        bundle.water = m;
-      }
-      this.subchunkMeshes.set(k, bundle);
-      sc.dirty = false;
-      this.world.dirtyKeys.delete(k);
     }
   }
 
@@ -3929,12 +4974,36 @@ export class HighlineGameEngine {
     this.renderer.toneMappingExposure += (target - this.renderer.toneMappingExposure) * Math.min(1, dt * 2.5);
   }
 
-  private spawnDebrisMeshes(bodies: DetachedCompoundBody[]): void {
+  private getTileBoxGeometry(tileId: number): THREE.BoxGeometry {
+    const cached = this.debrisBoxGeoCache.get(tileId);
+    if (cached) return cached;
     const geo = new THREE.BoxGeometry(VOXEL_SIZE, VOXEL_SIZE, VOXEL_SIZE);
+    const col = tileId % ATLAS_COLS;
+    const row = Math.floor(tileId / ATLAS_COLS);
+    const uStep = 1 / ATLAS_COLS;
+    const vStep = 1 / ATLAS_ROWS;
+    const pad = 0.0012;
+    const u0 = col * uStep + pad;
+    const u1 = (col + 1) * uStep - pad;
+    const v0 = (ATLAS_ROWS - 1 - row) * vStep + pad;
+    const v1 = (ATLAS_ROWS - row) * vStep - pad;
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) {
+      const lu = uv.getX(i);
+      const lv = uv.getY(i);
+      uv.setXY(i, u0 + lu * (u1 - u0), v0 + lv * (v1 - v0));
+    }
+    uv.needsUpdate = true;
+    this.debrisBoxGeoCache.set(tileId, geo);
+    return geo;
+  }
+
+  private spawnDebrisMeshes(bodies: DetachedCompoundBody[]): void {
     for (const b of bodies) {
       const grp = new THREE.Group();
       for (const rel of b.cells) {
-        const m = new THREE.Mesh(geo, this.wytexGpu.solidMaterial);
+        const tileId = getBlockTrait(rel.blockId)?.wytexTileId ?? 0;
+        const m = new THREE.Mesh(this.getTileBoxGeometry(tileId), this.wytexGpu.solidMaterial);
         m.position.set(rel.rx, rel.ry, rel.rz);
         grp.add(m);
       }
@@ -4177,13 +5246,17 @@ export class HighlineGameEngine {
       ammoInMag: activeWpn?.ammoInMag ?? 0,
       magCapacity: activeWpn?.magCapacity ?? 0,
       ammoReserve: activeWpn ? (this.ammoReserves[getWeaponAmmoKey(activeWpn.code)] ?? 0) : 0,
-      reloadProgress: activeWpn && activeWpn.reloadTimer > 0 ? Math.min(1, Math.max(0, 1 - activeWpn.reloadTimer / 1.7)) : 0,
+      reloadProgress: activeWpn && activeWpn.reloadTimer > 0 ? Math.min(1, Math.max(0, 1 - activeWpn.reloadTimer / Math.max(0.1, this.activeReloadTotal))) : 0,
       bowDrawPct: this.isDrawingBow ? Math.min(1, this.bowDrawTime / 0.65) : 0,
       chargeCleavePct: this.isChargingMelee ? Math.min(1, this.meleeChargeTime / 0.42) : 0,
       isAiming: isAimingNow,
       accuracyBloomPx: 8 + bloom * 22,
       miningProgress: this.miningTargetKey ? Math.min(1, this.miningElapsed / Math.max(0.05, this.miningTotalSec)) : 0,
       miningBlockName: this.miningBlockName,
+      searchProgress: this.activeSearch ? Math.min(1, this.activeSearch.elapsedSec / Math.max(0.1, this.activeSearch.durationSec)) : 0,
+      searchLabel: this.activeSearch?.label ?? null,
+      creativeFlying: this.player.creativeFlying,
+      creativeNoclip: this.player.creativeNoclip,
       buildMode: activeSlot?.kind === 'block',
       selectedBlockId: this.selectedBuildBlockId,
       selectedBlockName: selectedBlkCat?.name ?? 'Block',
@@ -4202,6 +5275,18 @@ export class HighlineGameEngine {
       waypointDistM,
       raiderDetection: this.raiderDetection,
       raiderAlerted: this.raiderAlerted,
+      detectionArcs: this.detectionArcs,
+      chatterLines: this.chatterLines.map((c) => ({
+        id: c.id,
+        speaker: c.speaker,
+        text: c.text,
+        distanceM: c.distanceM,
+        bearingDeg: c.bearingDeg,
+        alpha: c.alpha,
+      })),
+      inCave: this.inCave,
+      sleepFadeAlpha: this.sleepFadeAlpha,
+      onBicycle: this.mountedBikeId !== null,
       infectedAlive: this.infected.filter((i) => i.alive).length,
       infectedEliminated: this.kills,
       raidersAlive: this.raiders.filter((r) => r.alive).length,
@@ -4254,6 +5339,7 @@ export class HighlineGameEngine {
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
+    if (this.softwareGlPacingTimer) clearTimeout(this.softwareGlPacingTimer);
     this.cleanupListeners();
     this.audio.stopTitleMusic();
     this.clearMeshes();
@@ -4263,6 +5349,19 @@ export class HighlineGameEngine {
     this.raiderRenderer.dispose();
     this.npcRenderer.dispose();
     this.doorRenderer.dispose();
+    this.bicycleRenderer.dispose();
+    this.firstPersonLegs.dispose();
+    while (this.lodGroup.children.length > 0) {
+      const m = this.lodGroup.children[0] as THREE.Mesh;
+      this.lodGroup.remove(m);
+      m.geometry.dispose();
+    }
+    for (const g of this.debrisBoxGeoCache.values()) g.dispose();
+    this.debrisBoxGeoCache.clear();
+    if (this.envRenderTarget) {
+      this.envRenderTarget.dispose();
+      this.envRenderTarget = null;
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

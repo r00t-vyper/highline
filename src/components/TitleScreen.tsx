@@ -50,7 +50,7 @@ const CLIMATE_OPTIONS: Array<{ value: WeatherPreset; label: string }> = [
   { value: 'fog', label: 'Valley Fog — Heavy Timber Haze' },
   { value: 'chinook', label: 'Chinook Gale — High Wind Gusts' },
   { value: 'squall', label: 'Rain Squall — Gritty Stormfront' },
-  { value: 'blizzard', label: 'Wyoming Blizzard — Whiteout Snow' },
+  { value: 'blizzard', label: 'Highline Blizzard — Whiteout Snow' },
   { value: 'night', label: 'Starlit Night — Predator Danger' },
   { value: 'full_moon', label: 'Full Moon Night — 1.5× Infected & Wolves' },
 ];
@@ -66,7 +66,7 @@ const BIOME_OPTIONS: Array<{ value: BiomeId; label: string }> = [
 
 /**
  * Centered Terraria-Style Frontier Start Menu
- * - Sits cleanly in the middle over the high-altitude orbital Wyoming panorama.
+ * - Sits cleanly in the middle over the high-altitude orbital Highline panorama.
  * - Singleplayer, Multiplayer (placeholder), Settings, Quit (in-app exit screen).
  * - Separate Character Save/Load & World Save/Load, Game Mode, Climate/Time & Biome dropdowns.
  */
@@ -88,7 +88,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [characterProfileId, setCharacterProfileId] = useState<string | null>(null);
   const [worldSlotId, setWorldSlotId] = useState<string | null>(null);
   const [characterName, setCharacterName] = useState('Bush Pilot');
-  const [worldName, setWorldName] = useState('Wind River Basin');
+  const [worldName, setWorldName] = useState('Highline Basin');
 
   const handleDeploy = () => {
     onStartGame({
@@ -99,7 +99,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       characterProfileId,
       worldSlotId,
       characterName: characterName.trim() || 'Bush Pilot',
-      worldName: worldName.trim() || 'Wind River Basin',
+      worldName: worldName.trim() || 'Highline Basin',
     });
   };
 
@@ -413,7 +413,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               Frontier Co-Op & Dedicated Servers
             </h2>
             <p className="mt-2 font-mono text-xs leading-relaxed text-[#9aa5ae]">
-              Multiplayer lobbies, co-op base sharing, and dedicated Wyoming servers are planned for a future update. Separate Character & World saves are already active in Singleplayer.
+              Multiplayer lobbies, co-op base sharing, and dedicated frontier servers are planned for a future update. Separate Character & World saves are already active in Singleplayer.
             </p>
             <button
               type="button"
@@ -472,6 +472,23 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   step={1}
                   value={settings.fov}
                   onChange={(e) => onUpdateSettings({ fov: Number(e.target.value) })}
+                  className="w-full accent-[#d4a259]"
+                />
+              </div>
+
+              {/* Chunk Render Distance */}
+              <div>
+                <div className="mb-1 flex justify-between text-[11px]">
+                  <span className="text-[#a8b3bc]">Chunk Render Distance</span>
+                  <span className="text-[#e2b368]">{settings.renderDistanceChunks ?? 6} chunks ({(settings.renderDistanceChunks ?? 6) * 8}m + 5-Tier LOD)</span>
+                </div>
+                <input
+                  type="range"
+                  min={4}
+                  max={10}
+                  step={1}
+                  value={settings.renderDistanceChunks ?? 6}
+                  onChange={(e) => onUpdateSettings({ renderDistanceChunks: Number(e.target.value) })}
                   className="w-full accent-[#d4a259]"
                 />
               </div>

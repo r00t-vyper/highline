@@ -37,23 +37,29 @@ export class WyomingSkyAndClouds {
     uNightFactor: { value: number };
     uMoonIllum: { value: number };
     uMoonPhaseIdx: { value: number };
+    uTime: { value: number };
+    uStarVisibility: { value: number };
   };
   private readonly clouds: CloudCluster[] = [];
   private readonly cloudTopMat: THREE.MeshStandardMaterial;
   private readonly cloudBaseMat: THREE.MeshStandardMaterial;
   private readonly unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  private hasInitialized = false;
+  private skyElapsed = 0;
 
   constructor(scene: THREE.Scene) {
     this.skyUniforms = {
-      uZenithColor: { value: new THREE.Color(0x101824) },
-      uHorizonColor: { value: new THREE.Color(0x7d4c33) },
-      uGroundColor: { value: new THREE.Color(0x2a221c) },
-      uSunDir: { value: new THREE.Vector3(0.68, 0.34, -0.65).normalize() },
-      uSunColor: { value: new THREE.Color(0xf09c52) },
-      uMoonDir: { value: new THREE.Vector3(-0.55, 0.56, 0.62).normalize() },
-      uNightFactor: { value: 0.15 },
+      uZenithColor: { value: new THREE.Color(0x4c6b88) },
+      uHorizonColor: { value: new THREE.Color(0x9eacb4) },
+      uGroundColor: { value: new THREE.Color(0x94a3ab) },
+      uSunDir: { value: new THREE.Vector3(0.68, 0.48, -0.55).normalize() },
+      uSunColor: { value: new THREE.Color(0xf2ead9) },
+      uMoonDir: { value: new THREE.Vector3(-0.68, -0.48, 0.55).normalize() },
+      uNightFactor: { value: 0.0 },
       uMoonIllum: { value: 0.5 },
       uMoonPhaseIdx: { value: 4 },
+      uTime: { value: 0.0 },
+      uStarVisibility: { value: 0.0 },
     };
 
     const skyMat = new THREE.ShaderMaterial({
@@ -79,6 +85,8 @@ export class WyomingSkyAndClouds {
         uniform float uNightFactor;
         uniform float uMoonIllum;
         uniform float uMoonPhaseIdx;
+        uniform float uTime;
+        uniform float uStarVisibility;
         varying vec3 vWorldDir;
 
         float starHash(vec3 p) {
@@ -101,39 +109,67 @@ export class WyomingSkyAndClouds {
             col = mix(uHorizonColor, uGroundColor, t);
           }
 
-          // Solar halo + disc (attenuated at night)
-          float sunVisibility = clamp(uSunDir.y * 4.5 + 0.25, 0.0, 1.0) * (1.0 - uNightFactor * 0.88);
-          float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 8.0) * 0.40 * sunVisibility;
-          float core = smoothstep(0.996, 0.999, sunDot) * 1.40 * sunVisibility;
-          col += uSunColor * (halo + core);
+          // Realistic Solar Disc, Atmospheric Mie Scatter & Sunset/Sunrise Horizon Glow
+          vec3 sDir = normalize(uSunDir);
+          float sunAbove = smoothstep(-0.08, 0.08, sDir.y);
+          float sunDot = max(dot(dir, sDir), 0.0);
+          float lowSun = smoothstep(0.32, -0.04, sDir.y) * smoothstep(-0.18, 0.02, sDir.y);
+          float twilightScatter = pow(sunDot, 3.0) * exp(-abs(h) * 5.2) * lowSun * 0.58;
+          col += vec3(0.95, 0.48, 0.24) * twilightScatter;
 
-          // Crisp Frontier Stars when sky is darkened
-          if (h > 0.05 && uNightFactor > 0.12) {
-            vec3 cell = floor(dir * 165.0);
-            float st = starHash(cell);
-            if (st > 0.992) {
-              float mag = (st - 0.992) * 125.0;
-              col += vec3(0.84, 0.88, 0.95) * mag * smoothstep(0.05, 0.28, h) * uNightFactor * 0.9;
+          float halo = pow(sunDot, 10.0) * 0.44 * sunAbove * (1.0 - uNightFactor * 0.7);
+          float corona = pow(sunDot, 96.0) * 0.72 * sunAbove;
+          float core = smoothstep(0.9980, 0.9992, sunDot) * 1.85 * sunAbove;
+          col += uSunColor * (halo + corona + core);
+
+          // Rich Multi-Magnitude Twinkling Wyoming Night Starfield + Subtle Milky Way Band
+          if (h > 0.02 && uStarVisibility > 0.04) {
+            float elevFade = smoothstep(0.02, 0.24, h) * uStarVisibility;
+            // Subtle galactic Milky Way ribbon arcing overhead
+            float galPlane = abs(dot(dir, normalize(vec3(0.54, 0.42, -0.73))));
+            float milky = exp(-galPlane * galPlane * 16.0) * 0.075 * elevFade;
+            float dust = starHash(floor(dir * 26.0)) * 0.5 + 0.5;
+            col += vec3(0.42, 0.50, 0.68) * milky * dust;
+
+            // Layer 1: Primary bright navigational stars (colored warm/cool + gentle atmospheric scintillation)
+            vec3 cellA = floor(dir * 135.0);
+            float stA = starHash(cellA);
+            if (stA > 0.986) {
+              float mag = pow((stA - 0.986) / 0.014, 1.35);
+              float twinkle = 0.72 + 0.28 * sin(uTime * (2.2 + fract(stA * 91.7) * 3.8) + stA * 628.0);
+              vec3 starTint = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.90, 0.74), fract(stA * 37.3));
+              col += starTint * mag * twinkle * elevFade * 1.15;
+            }
+            // Layer 2: Crisp fine star dust across dark sky
+            vec3 cellB = floor(dir * 240.0);
+            float stB = starHash(cellB + 11.3);
+            if (stB > 0.990) {
+              float magB = (stB - 0.990) / 0.010;
+              float twinkleB = 0.78 + 0.22 * sin(uTime * 3.1 + stB * 412.0);
+              col += vec3(0.84, 0.89, 0.98) * magB * twinkleB * elevFade * 0.68;
             }
           }
 
-          // 8-Phase Moon Disc & cool silver halo
+          // Accurate 180-deg Opposite Phased Moon Disc, Lunar Maria Texture & Silver Atmospheric Glow
           vec3 mDir = normalize(uMoonDir);
+          float moonAbove = smoothstep(-0.06, 0.06, mDir.y);
           float moonDot = max(dot(dir, mDir), 0.0);
-          float moonHalo = pow(moonDot, 16.0) * (0.14 + uMoonIllum * 0.24) * max(0.25, uNightFactor);
-          float moonDisc = smoothstep(0.9982, 0.9989, moonDot);
+          float moonHalo = pow(moonDot, 18.0) * (0.14 + uMoonIllum * 0.26) * max(0.18, uNightFactor) * moonAbove;
+          float moonDisc = smoothstep(0.9980, 0.9988, moonDot) * moonAbove;
           if (moonDisc > 0.01 && h > -0.02) {
-            // Simple phase crescent shadow mask across moon disc tangent
-            vec3 rightAxis = normalize(cross(vec3(0.0, 1.0, 0.0), mDir));
-            float tx = dot(dir - mDir, rightAxis) / 0.055;
+            vec3 upRef = abs(mDir.y) > 0.95 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+            vec3 rightAxis = normalize(cross(upRef, mDir));
+            vec3 upAxis = normalize(cross(mDir, rightAxis));
+            vec2 mUv = vec2(dot(dir - mDir, rightAxis), dot(dir - mDir, upAxis)) / 0.056;
             float phaseNorm = uMoonPhaseIdx / 4.0 - 1.0; // -1 new .. 0 full .. +1 waning
-            float shade = smoothstep(-0.35 + abs(phaseNorm) * 0.85, -0.15 + abs(phaseNorm) * 0.85, tx * (phaseNorm >= 0.0 ? -1.0 : 1.0) + 0.55);
+            float shade = smoothstep(-0.32 + abs(phaseNorm) * 0.84, -0.10 + abs(phaseNorm) * 0.84, mUv.x * (phaseNorm >= 0.0 ? -1.0 : 1.0) + 0.55);
             float litDisc = mix(shade, 1.0, clamp(uMoonIllum * 1.15 - 0.15, 0.0, 1.0));
-            vec3 moonCol = mix(vec3(0.76, 0.83, 0.94), vec3(0.94, 0.96, 1.0), uMoonIllum);
-            col += moonCol * moonDisc * litDisc * (0.45 + uNightFactor * 0.9);
+            // Subtle crisp pixel-like lunar maria craters across the face
+            float maria = 0.86 + 0.14 * starHash(floor(vec3(mUv * 7.0, 1.0)));
+            vec3 moonCol = mix(vec3(0.78, 0.85, 0.96), vec3(0.96, 0.97, 1.0), uMoonIllum) * maria;
+            col = mix(col, moonCol * (0.55 + uNightFactor * 0.85), moonDisc * litDisc);
           }
-          col += vec3(0.45, 0.56, 0.72) * moonHalo;
+          col += vec3(0.46, 0.58, 0.76) * moonHalo;
 
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
@@ -147,7 +183,7 @@ export class WyomingSkyAndClouds {
     scene.add(this.skyMesh);
 
     this.cloudTopMat = new THREE.MeshStandardMaterial({
-      color: 0xa3785a,
+      color: 0xdadcd8,
       roughness: 0.95,
       metalness: 0.0,
       transparent: true,
@@ -155,7 +191,7 @@ export class WyomingSkyAndClouds {
       fog: true,
     });
     this.cloudBaseMat = new THREE.MeshStandardMaterial({
-      color: 0x24262e,
+      color: 0x6c7a86,
       roughness: 0.98,
       metalness: 0.0,
       transparent: true,
@@ -253,149 +289,198 @@ export class WyomingSkyAndClouds {
     const isNightHour = hr < 5.2 || hr >= 19.6 || climate.preset === 'night' || climate.preset === 'full_moon';
     const isFullMoon = climate.preset === 'full_moon' || Boolean(moonPhase?.isFullMoon);
 
+    this.skyElapsed += dt;
+    this.skyUniforms.uTime.value = this.skyElapsed;
+
     const moonIllum = moonPhase?.illumination ?? (isFullMoon ? 1.0 : 0.45);
     const moonIdx = moonPhase?.phaseIndex ?? (isFullMoon ? 4 : 2);
-    const nightWeight = isNightHour ? 1.0 : hr > 17.5 ? Math.min(1, (hr - 17.5) / 2.2) : 0.08;
+    const nightWeight = isNightHour
+      ? 1.0
+      : hr >= 18.0
+        ? Math.min(1, (hr - 18.0) / 1.8)
+        : hr < 6.4
+          ? Math.min(1, (6.4 - hr) / 1.4)
+          : 0.0;
 
+    // Cloud/storm/fog attenuation dims night stars authentically during blizzards, squalls & thick fog
+    const weatherClearness = isBlizz ? 0.06 : isSquall ? 0.14 : isFog ? 0.25 : 1.0;
     this.skyUniforms.uNightFactor.value = nightWeight;
+    this.skyUniforms.uStarVisibility.value = nightWeight * weatherClearness;
     this.skyUniforms.uMoonIllum.value = moonIllum;
     this.skyUniforms.uMoonPhaseIdx.value = moonIdx;
 
-    // Solar arc + counter-hemisphere Moon arc
-    const dayFrac = (hr - 5.5) / 14.5;
-    const clampedSun = Math.max(0.04, Math.min(0.95, dayFrac));
-    const sunElev = isNightHour ? 0.32 : isNoon ? 0.72 : Math.sin(clampedSun * Math.PI) * 0.46 + 0.14;
-    const sunAzim = (clampedSun - 0.5) * 2.3 + 0.78;
-    const sx = Math.cos(sunAzim) * Math.cos(sunElev);
-    const sy = Math.sin(sunElev);
-    const sz = Math.sin(sunAzim) * Math.cos(sunElev);
+    // True 360° Wyoming Solar Orbit (43°N latitude tilt: East rise at 6:00, Southern Noon apex at 12:30, West set at 19:00)
+    // Moon orbits cleanly ~180° opposite the Sun so Moon rises as Sun sets and illuminates the night terrain!
+    const orbitAngle = ((hr - 6.0) / 24.0) * Math.PI * 2; // 0 = East horizon, PI/2 = Noon zenith, PI = West horizon, 3PI/2 = Midnight nadir
+    const latTilt = 0.42; // 43°N Wyoming southern arc inclination
+    const sx = Math.cos(orbitAngle);
+    const sy = Math.sin(orbitAngle) * Math.cos(latTilt);
+    const sz = Math.sin(orbitAngle) * Math.sin(latTilt) + 0.18;
     this.skyUniforms.uSunDir.value.set(sx, sy, sz).normalize();
 
-    const moonElev = 0.54;
-    const moonAzim = sunAzim + Math.PI * 0.88;
-    const mx = Math.cos(moonAzim) * Math.cos(moonElev);
-    const my = Math.sin(moonElev);
-    const mz = Math.sin(moonAzim) * Math.cos(moonElev);
+    // Moon sits opposite the Sun with slight lunar nodal inclination so full/gibbous moon shines clearly across the sky
+    const moonAngle = orbitAngle + Math.PI + (moonIdx - 4) * 0.08;
+    const mx = Math.cos(moonAngle);
+    const my = Math.sin(moonAngle) * Math.cos(latTilt * 0.85);
+    const mz = Math.sin(moonAngle) * Math.sin(latTilt * 0.85) - 0.14;
     this.skyUniforms.uMoonDir.value.set(mx, my, mz).normalize();
 
-    // Shadow-casting light follows Sun during day and bright Silver Moon at night
-    const lx = isNightHour ? mx : sx;
-    const ly = isNightHour ? my : sy;
-    const lz = isNightHour ? mz : sz;
+    // Quantize shadow-caster light direction gently (every ~2.5 min game time) and keep elevation >= 0.28 rad
+    // so distant shadow frustums never slowly rotate/crawl across voxel edges every single frame!
+    const qHr = Math.round(hr * 24) / 24;
+    const qOrbit = ((qHr - 6.0) / 24.0) * Math.PI * 2;
+    const activeOrbit = isNightHour ? qOrbit + Math.PI + (moonIdx - 4) * 0.08 : qOrbit;
+    const activeX = Math.cos(activeOrbit);
+    const activeY = Math.max(0.28, Math.sin(activeOrbit) * Math.cos(latTilt));
+    const activeZ = Math.sin(activeOrbit) * Math.sin(latTilt) + (isNightHour ? -0.14 : 0.18);
 
-    const frustumSpan = sunLight.shadow.camera.right - sunLight.shadow.camera.left || 128;
+    const lx = activeX;
+    const ly = activeY;
+    const lz = activeZ;
+
+    // True light-view-space texel snapping: project camera focus onto directional light's (right, up, forward) basis
+    // and snap right/up to exact shadow-map world texel increments -> zero shadow edge crawl/flicker!
+    const lLen = Math.hypot(lx, ly, lz) || 1;
+    const fx = lx / lLen;
+    const fy = ly / lLen;
+    const fz = lz / lLen;
+    // right = normalize(cross(worldUp(0,1,0), forward)) = normalize(fz, 0, -fx)
+    const rLen = Math.hypot(fz, fx) || 1;
+    const rx = fz / rLen;
+    const rz = -fx / rLen;
+    // up = cross(forward, right)
+    const ux = fy * rz;
+    const uy = fz * rx - fx * rz;
+    const uz = -fy * rx;
+
+    const focusX = cameraPos.x;
+    const focusY = Math.max(4, cameraPos.y - 2);
+    const focusZ = cameraPos.z;
+
+    const frustumSpan = sunLight.shadow.camera.right - sunLight.shadow.camera.left || 96;
     const mapRes = sunLight.shadow.mapSize.x || 2048;
     const texelWorld = frustumSpan / mapRes;
-    const snapX = Math.round(cameraPos.x / texelWorld) * texelWorld;
-    const snapY = Math.round(Math.max(4, cameraPos.y - 2) / texelWorld) * texelWorld;
-    const snapZ = Math.round(cameraPos.z / texelWorld) * texelWorld;
 
-    sunLight.position.set(snapX + lx * 95, snapY + ly * 95, snapZ + lz * 95);
+    const projR = Math.round((focusX * rx + focusZ * rz) / texelWorld) * texelWorld;
+    const projU = Math.round((focusX * ux + focusY * uy + focusZ * uz) / texelWorld) * texelWorld;
+    const projF = focusX * fx + focusY * fy + focusZ * fz;
+
+    const snapX = rx * projR + ux * projU + fx * projF;
+    const snapY = uy * projU + fy * projF;
+    const snapZ = rz * projR + uz * projU + fz * projF;
+
     sunLight.target.position.set(snapX, snapY, snapZ);
+    sunLight.position.set(snapX + fx * 92, snapY + fy * 92, snapZ + fz * 92);
     sunLight.target.updateMatrixWorld();
+    sunLight.updateMatrixWorld();
 
-    let zenith = 0x3b6ea5;
-    let horizon = 0xa9c4dc;
-    let sunCol = 0xffe8c4;
-    let hemiSky = 0x89abc9;
-    let hemiGnd = 0x453b2e;
-    let fogHex = 0x9ab2c4;
-    let fogDensity = 0.0044;
-    let sunInt = 2.85;
-    let hemiInt = 0.92;
-    let topHex = 0xebebe8;
-    let baseHex = 0x6f7f91;
+    // DayZ-inspired atmospheric palette: desaturated cool overcast slate-blue zenith,
+    // misty pale-gray horizon, and subtle exponential distance fog that smoothly veils
+    // distant LOD transitions and blinds unloaded chunk edges (~75-120m).
+    let zenith = 0x4c6b88;
+    let horizon = 0x9eacb4;
+    let sunCol = 0xf2ead9;
+    let hemiSky = 0x92a8b8;
+    let hemiGnd = 0x4c473d;
+    let fogHex = 0x94a3ab;
+    let fogDensity = 0.0114;
+    let sunInt = 2.55;
+    let hemiInt = 0.96;
+    let topHex = 0xdcded9;
+    let baseHex = 0x6c7a86;
 
     if (isNightHour) {
-      zenith = isFullMoon ? 0x091322 : 0x05080f;
-      horizon = isFullMoon ? 0x1c2b3d : 0x101621;
-      sunCol = isFullMoon ? 0x8eaad1 : 0x5c7291;
-      hemiSky = isFullMoon ? 0x273a54 : 0x162030;
-      hemiGnd = 0x0b0e13;
-      fogHex = isFullMoon ? 0x16212e : 0x0c1118;
-      fogDensity = isFullMoon ? 0.0105 : 0.0135;
-      sunInt = isFullMoon ? 0.85 : 0.34 + moonIllum * 0.32;
-      hemiInt = isFullMoon ? 0.38 : 0.24;
-      topHex = isFullMoon ? 0x3f4e63 : 0x1c232e;
-      baseHex = 0x0d1118;
+      zenith = isFullMoon ? 0x0b1420 : 0x060a10;
+      horizon = isFullMoon ? 0x1b2733 : 0x10151d;
+      sunCol = isFullMoon ? 0x869db8 : 0x55677c;
+      hemiSky = isFullMoon ? 0x263547 : 0x151e29;
+      hemiGnd = 0x0b0e12;
+      fogHex = isFullMoon ? 0x17212b : 0x0d1218;
+      fogDensity = isFullMoon ? 0.0145 : 0.0175;
+      sunInt = isFullMoon ? 0.82 : 0.34 + moonIllum * 0.30;
+      hemiInt = isFullMoon ? 0.36 : 0.24;
+      topHex = isFullMoon ? 0x3b4857 : 0x1a212a;
+      baseHex = 0x0d1117;
     } else if (isBlizz) {
-      zenith = 0x384654;
-      horizon = 0x6a7885;
-      sunCol = 0xa9bac9;
-      hemiSky = 0x6d7f91;
-      hemiGnd = 0x363d42;
-      fogHex = 0x5f6b75;
-      fogDensity = 0.022;
-      sunInt = 1.05;
-      hemiInt = 0.62;
-      topHex = 0x7e8a94;
-      baseHex = 0x454f59;
+      zenith = 0x3d4952;
+      horizon = 0x6e7980;
+      sunCol = 0xa8b5bd;
+      hemiSky = 0x6f7d87;
+      hemiGnd = 0x363b3e;
+      fogHex = 0x677279;
+      fogDensity = 0.024;
+      sunInt = 1.02;
+      hemiInt = 0.64;
+      topHex = 0x7e888f;
+      baseHex = 0x464f56;
     } else if (isSquall) {
-      zenith = 0x16202b;
-      horizon = 0x33404f;
-      sunCol = 0x778ca1;
-      hemiSky = 0x425263;
-      hemiGnd = 0x1e1d1c;
-      fogHex = 0x2b3440;
-      fogDensity = 0.014;
-      sunInt = 0.86;
-      hemiInt = 0.48;
-      topHex = 0x3f4954;
-      baseHex = 0x1e252e;
+      zenith = 0x1a232b;
+      horizon = 0x37424b;
+      sunCol = 0x788894;
+      hemiSky = 0x44525e;
+      hemiGnd = 0x1f201e;
+      fogHex = 0x333e47;
+      fogDensity = 0.0175;
+      sunInt = 0.84;
+      hemiInt = 0.50;
+      topHex = 0x424b52;
+      baseHex = 0x20272e;
     } else if (isFog) {
-      zenith = 0x4e5861;
-      horizon = 0x879199;
-      sunCol = 0xd2d6d0;
-      hemiSky = 0x7e8891;
-      hemiGnd = 0x383d40;
-      fogHex = 0x768087;
-      fogDensity = 0.025;
-      sunInt = 1.15;
+      zenith = 0x535d61;
+      horizon = 0x868f92;
+      sunCol = 0xc9ceca;
+      hemiSky = 0x7c868a;
+      hemiGnd = 0x3a3e3f;
+      fogHex = 0x7f888b;
+      fogDensity = 0.0265;
+      sunInt = 1.10;
       hemiInt = 0.68;
-      topHex = 0x939ba1;
-      baseHex = 0x576069;
+      topHex = 0x8f979a;
+      baseHex = 0x586167;
     } else if (isDawn) {
-      zenith = 0x294466;
-      horizon = 0xc97b54;
-      sunCol = 0xf7b87c;
-      hemiSky = 0x6e859e;
-      hemiGnd = 0x36281f;
-      fogHex = 0x735648;
-      fogDensity = 0.0085;
-      sunInt = 2.15;
+      zenith = 0x344659;
+      horizon = 0x9e7a64;
+      sunCol = 0xdfb184;
+      hemiSky = 0x6e7f8e;
+      hemiGnd = 0x362d26;
+      fogHex = 0x7e6d61;
+      fogDensity = 0.0128;
+      sunInt = 1.95;
       hemiInt = 0.68;
-      topHex = 0xd69a76;
-      baseHex = 0x444252;
+      topHex = 0xbe9b82;
+      baseHex = 0x474852;
     } else if (isNoon) {
-      zenith = 0x386fa8;
-      horizon = 0xa9c5de;
-      sunCol = 0xfff0d4;
-      hemiSky = 0x8eb3d4;
-      hemiGnd = 0x4a4033;
-      fogHex = 0x9ab3c7;
-      fogDensity = 0.0040;
-      sunInt = 3.0;
-      hemiInt = 0.98;
-      topHex = 0xf2f0eb;
-      baseHex = 0x718194;
+      zenith = 0x48657f;
+      horizon = 0x95a4aa;
+      sunCol = 0xf0e5d0;
+      hemiSky = 0x869aa8;
+      hemiGnd = 0x433e34;
+      fogHex = 0x8e9da3;
+      fogDensity = 0.0108;
+      sunInt = 2.65;
+      hemiInt = 0.92;
+      topHex = 0xdcded9;
+      baseHex = 0x697682;
     } else if (isChinook) {
-      zenith = 0x2d4a69;
-      horizon = 0xa36e4c;
-      sunCol = 0xf0aa6e;
-      hemiSky = 0x6b839c;
-      hemiGnd = 0x362b22;
-      fogHex = 0x6d584b;
-      fogDensity = 0.0078;
-      sunInt = 2.25;
+      zenith = 0x374b5e;
+      horizon = 0x96765d;
+      sunCol = 0xdba77a;
+      hemiSky = 0x6b7e8d;
+      hemiGnd = 0x383028;
+      fogHex = 0x7a6a5e;
+      fogDensity = 0.0122;
+      sunInt = 2.08;
       hemiInt = 0.72;
-      topHex = 0xc29374;
-      baseHex = 0x4a4141;
+      topHex = 0xb5957e;
+      baseHex = 0x4c4747;
     }
 
-    const lerpRate = Math.min(1, dt * 1.4);
+    const lerpRate = this.hasInitialized ? Math.min(1, dt * 1.4) : 1.0;
+    this.hasInitialized = true;
     const tmpCol = _skyScratchColor;
     this.skyUniforms.uZenithColor.value.lerp(tmpCol.setHex(zenith), lerpRate);
     this.skyUniforms.uHorizonColor.value.lerp(tmpCol.setHex(horizon), lerpRate);
+    this.skyUniforms.uGroundColor.value.lerp(tmpCol.setHex(fogHex), lerpRate);
     this.skyUniforms.uSunColor.value.lerp(tmpCol.setHex(sunCol), lerpRate);
 
     sunLight.color.lerp(tmpCol.setHex(sunCol), lerpRate);

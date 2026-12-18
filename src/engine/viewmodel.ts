@@ -5,7 +5,7 @@
  * - Uses the SAME first-person survival arm/sleeve/glove model from swimming/ladder climbing,
  *   ergonomically positioned holding EVERY firearm, bow, melee tool, block, and empty hand!
  * - Supports all 13 hero weapons + all 9 melee/tools (Empty Hand, Crowbar, Hatchet, Fire Axe,
- *   Spiked Bat, Machete, Pickaxe, Shovel, Handsaw) + Build Block (8x13 104-tile atlas) + Medkit.
+ *   Spiked Bat, Machete, Pickaxe, Shovel, Handsaw) + Build Block (8x14 112-tile atlas) + Medkit + Bicycle.
  * - Animations: Sprint low-ready, Hold-to-charge cleave, Bow draw + arrow pullback, Handsaw rhythmic
  *   push-pull sawing, Multi-stage reload, Alternating ladder climb, Breaststroke swim, and [L] off-hand light.
  */
@@ -116,6 +116,10 @@ export interface ViewmodelUpdateParams {
   activeLight?: HandheldLightId;
   lightOn?: boolean;
   scopedHideViewmodel?: boolean;
+  /** Rider head look offset (rad) while on bicycle so handlebars stay locked to frame! */
+  bikeHeadYawOffset?: number;
+  /** Bicycle steering angle (-1..+1) for handlebar turn */
+  bikeSteerAngle?: number;
 }
 
 export class ViewmodelRig {
@@ -334,7 +338,7 @@ export class ViewmodelRig {
     rvSight.position.set(0, 0.044, -0.34);
     revolver.add(rvGrip, rvFrame, rvCyl, rvBarrel, rvSight);
 
-    // --- 6. M4A1 5.56mm Guard Carbine ---
+    // --- 6. Guardline 5.56mm Carbine ---
     const carbine556 = new THREE.Group();
     const mUpper = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.072, 0.28), darkSteel);
     mUpper.position.set(0, 0.015, -0.02);
@@ -542,7 +546,7 @@ export class ViewmodelRig {
     swTeeth.position.set(0, -0.068, -0.36);
     handsaw.add(swHandle, swBlade, swTeeth);
 
-    // --- Builder Block (104-tile 8x13 atlas) ---
+    // --- Builder Block (112-tile 8x14 atlas) ---
     const build = new THREE.Group();
     this.buildCubeMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -608,44 +612,44 @@ export class ViewmodelRig {
       bicycle: bikeBars,
     };
 
-    // Ergonomic per-weapon Arm Grip Poses!
+    // Ergonomic per-weapon Arm Grip Poses aligned directly to stock/pistol grip & forend!
     const riflePose: ArmGripPose = {
-      rightPos: [0.05, -0.09, 0.18],
-      rightRot: [0.18, -0.18, 0.08],
-      leftPos: [-0.075, -0.075, -0.11],
-      leftRot: [0.22, 0.44, -0.18],
+      rightPos: [0.026, -0.068, 0.145],
+      rightRot: [0.14, -0.08, 0.04],
+      leftPos: [-0.042, -0.048, -0.145],
+      leftRot: [0.18, 0.34, -0.12],
       leftVisible: true,
       adsY: -0.066,
     };
     const shotgunPose: ArmGripPose = {
-      rightPos: [0.05, -0.095, 0.19],
-      rightRot: [0.16, -0.16, 0.08],
-      leftPos: [-0.07, -0.065, -0.16],
-      leftRot: [0.2, 0.42, -0.14],
+      rightPos: [0.028, -0.072, 0.155],
+      rightRot: [0.13, -0.07, 0.04],
+      leftPos: [-0.04, -0.042, -0.195],
+      leftRot: [0.16, 0.32, -0.1],
       leftVisible: true,
       adsY: -0.056,
     };
     const pistolPose: ArmGripPose = {
-      rightPos: [0.03, -0.11, 0.13],
-      rightRot: [0.24, -0.14, 0.05],
-      leftPos: [-0.045, -0.125, 0.12],
-      leftRot: [0.26, 0.28, -0.08],
+      rightPos: [0.018, -0.082, 0.095],
+      rightRot: [0.22, -0.06, 0.03],
+      leftPos: [-0.032, -0.094, 0.095],
+      leftRot: [0.22, 0.22, -0.06],
       leftVisible: true,
       adsY: -0.048,
     };
     const oneHandToolPose: ArmGripPose = {
-      rightPos: [0.03, -0.15, -0.04],
-      rightRot: [0.34, -0.12, 0.06],
+      rightPos: [0.024, -0.12, -0.02],
+      rightRot: [0.3, -0.08, 0.04],
       leftPos: [-0.28, -0.22, 0.04],
       leftRot: [0.1, 0.25, 0],
       leftVisible: false,
       adsY: -0.07,
     };
     const twoHandToolPose: ArmGripPose = {
-      rightPos: [0.04, -0.15, -0.03],
-      rightRot: [0.32, -0.15, 0.08],
-      leftPos: [-0.05, -0.19, -0.01],
-      leftRot: [0.36, 0.34, -0.12],
+      rightPos: [0.028, -0.125, -0.015],
+      rightRot: [0.28, -0.1, 0.05],
+      leftPos: [-0.036, -0.165, -0.01],
+      leftRot: [0.32, 0.28, -0.1],
       leftVisible: true,
       adsY: -0.07,
     };
@@ -754,7 +758,7 @@ export class ViewmodelRig {
     isGlass = false,
   ): void {
     const cols = 8;
-    const rows = 13; // Synced to 104-tile .wytex atlas!
+    const rows = 14; // Synced to 112-tile .wytex atlas!
     const col = tileId % cols;
     const row = Math.floor(tileId / cols);
     const pad = 0.002;
@@ -820,6 +824,8 @@ export class ViewmodelRig {
       activeLight = 'none',
       lightOn = false,
       scopedHideViewmodel = false,
+      bikeHeadYawOffset = 0,
+      bikeSteerAngle = 0,
     } = params;
 
     const isFirearm =
@@ -839,7 +845,11 @@ export class ViewmodelRig {
 
     this.swimAlpha += ((isSwimming ? 1 : 0) - this.swimAlpha) * (1 - Math.exp(-7 * dt));
     this.ladderAlpha += ((onLadder && !isSwimming ? 1 : 0) - this.ladderAlpha) * (1 - Math.exp(-9 * dt));
-    this.sprintAlpha += ((isSprinting && !ads && !isSwimming && !onLadder ? 1 : 0) - this.sprintAlpha) * (1 - Math.exp(-8 * dt));
+    // Faster, authoritative transition into & out of sprint carry pose for EVERY firearm!
+    const sprintRate = isSprinting ? 11.5 : 14.0;
+    this.sprintAlpha +=
+      ((isSprinting && !ads && !isSwimming && !onLadder && reloadAlpha <= 0 ? 1 : 0) - this.sprintAlpha) *
+      (1 - Math.exp(-sprintRate * dt));
 
     const targetAds = ads && isFirearm && !isSwimming && !onLadder && reloadAlpha <= 0 ? 1 : 0;
     this.adsAlpha += (targetAds - this.adsAlpha) * (1 - Math.exp(-14 * dt));
@@ -869,14 +879,14 @@ export class ViewmodelRig {
     const pose = this.armPoses[this.activeMode];
     const hideHands = Math.max(this.swimAlpha, this.ladderAlpha);
 
-    // Organic gait & heart-rate breathing sway (smoothed during sprint to avoid harsh jitter)
-    const adsDamp = 1 - this.adsAlpha * 0.82;
-    const sprintBobDamp = 1 - this.sprintAlpha * 0.35;
-    const bobX = bobOffsetX * 0.36 * adsDamp * sprintBobDamp;
-    const bobY = bobOffsetY * 0.30 * adsDamp * sprintBobDamp;
-    const hrMult = 1 + Math.max(0, (heartRateBpm - 70) / 88);
-    const breathY = Math.sin(timeSec * 1.45) * 0.0028 * hrMult * (1 - this.adsAlpha * 0.55);
-    const breathX = Math.cos(timeSec * 0.85) * 0.0022 * hrMult * (1 - this.adsAlpha * 0.55);
+    // Heavily damp camera gait bob during sprint (90% damping) so firearms NEVER bounce erratically!
+    const adsDamp = 1 - this.adsAlpha * 0.86;
+    const sprintBobDamp = 1 - this.sprintAlpha * 0.90;
+    const bobX = bobOffsetX * 0.26 * adsDamp * sprintBobDamp;
+    const bobY = bobOffsetY * 0.20 * adsDamp * sprintBobDamp;
+    const hrMult = 1 + Math.max(0, (heartRateBpm - 70) / 96);
+    const breathY = Math.sin(timeSec * 1.45) * 0.0024 * hrMult * (1 - this.adsAlpha * 0.58) * (1 - this.sprintAlpha * 0.7);
+    const breathX = Math.cos(timeSec * 0.85) * 0.0018 * hrMult * (1 - this.adsAlpha * 0.58) * (1 - this.sprintAlpha * 0.7);
 
     const hipX = 0.21;
     const hipY = -0.19;
@@ -889,12 +899,15 @@ export class ViewmodelRig {
     let py = hipY + (adsY - hipY) * this.adsAlpha + bobY + breathY - hideHands * 0.36;
     let pz = hipZ + (adsZ - hipZ) * this.adsAlpha + this.recoilZ;
 
-    // Controlled sprint carry pose (no exaggerated snapping or crowbar twisting)
-    const spX = isFirearm ? -0.045 : -0.025;
-    const spY = isFirearm ? -0.05 : -0.032;
-    const spZ = isFirearm ? 0.025 : 0.015;
-    px += this.sprintAlpha * spX;
-    py += this.sprintAlpha * spY;
+    // Decisive, steady low-ready across-chest tactical sprint carry pose for EVERY gun (zero vertical bounce!)
+    const isOneHandedGun = this.activeMode === 'revolver_357' || this.activeMode === 'pistol_9mm';
+    const spX = isFirearm ? (isOneHandedGun ? -0.055 : -0.092) : -0.028;
+    const spY = isFirearm ? (isOneHandedGun ? -0.115 : -0.128) : -0.042;
+    const spZ = isFirearm ? 0.048 : 0.018;
+    const spSwayX = this.sprintAlpha * Math.sin(timeSec * 6.2) * 0.0048;
+    const spSwayY = this.sprintAlpha * Math.cos(timeSec * 12.4) * 0.0022;
+    px += this.sprintAlpha * spX + spSwayX;
+    py += this.sprintAlpha * spY + spSwayY;
     pz += this.sprintAlpha * spZ;
 
     // Multi-stage Reload tilt & dip
@@ -910,41 +923,60 @@ export class ViewmodelRig {
     const sawStroke = sawingActive ? Math.sin(this.sawPhase) * 0.085 : 0;
     pz += sawStroke;
 
-    // Mining progressive chip rhythm!
-    const mineStroke = miningActive ? Math.max(0, Math.sin(this.minePhase)) * 0.65 : 0;
+    // Mining progressive chip rhythm (with distinct shovel scoop motion)
+    const isShovel = this.activeMode === 'shovel';
+    const mineStroke = miningActive ? Math.max(0, Math.sin(this.minePhase)) * (isShovel ? 0.5 : 0.65) : 0;
+    const shovelScoopZ = isShovel && miningActive ? Math.sin(this.minePhase) * 0.095 : 0;
+    const shovelScoopY = isShovel && miningActive ? Math.max(0, -Math.cos(this.minePhase)) * 0.045 : 0;
 
-    pz += this.coverTuck * 0.16;
-    py -= this.coverTuck * 0.06;
+    pz += this.coverTuck * 0.16 + shovelScoopZ;
+    py -= this.coverTuck * 0.06 - shovelScoopY;
 
     const swingArc = Math.sin(this.swingAlpha * Math.PI);
-    const spRotX = isFirearm ? -0.13 : -0.06;
-    const spRotY = isFirearm ? 0.24 : 0.08;
-    const spRotZ = isFirearm ? 0.06 : 0.03;
+    const spRotX = isFirearm ? (isOneHandedGun ? -0.44 : -0.38) : -0.12;
+    const spRotY = isFirearm ? (isOneHandedGun ? 0.36 : 0.56) : 0.12;
+    const spRotZ = isFirearm ? (isOneHandedGun ? 0.18 : 0.15) : 0.04;
 
-    const rotX =
-      this.recoilPitch +
-      this.coverTuck * 0.58 -
-      swingArc * 0.95 -
-      mineStroke -
-      hideHands * 0.55 +
-      this.sprintAlpha * spRotX +
-      chargeAlpha * 0.52 -
-      reloadArc * 0.32;
-    const rotY =
-      -this.coverTuck * 0.42 +
-      swingArc * 0.28 +
-      this.sprintAlpha * spRotY +
-      reloadArc * 0.35;
-    const rotZ =
-      -leanAmount * 0.12 +
-      bobRoll * 1.15 * adsDamp * sprintBobDamp +
-      this.coverTuck * 0.18 +
-      this.sprintAlpha * spRotZ +
-      reloadArc * 0.42;
+    const isBike = this.activeMode === 'bicycle';
+    if (isBike) {
+      // Keep handlebars anchored to the bike's forward heading while the rider looks left/right!
+      const barDist = 0.36;
+      const counterYaw = -bikeHeadYawOffset;
+      px = Math.sin(counterYaw) * barDist + bobOffsetX * 0.12;
+      py = -0.23 + Math.abs(bobOffsetY) * 0.18;
+      pz = -Math.cos(counterYaw) * barDist;
+    }
+
+    const rotX = isBike
+      ? -0.07 + Math.abs(bobOffsetY) * 0.15
+      : this.recoilPitch +
+        this.coverTuck * 0.58 -
+        swingArc * 0.95 -
+        mineStroke -
+        hideHands * 0.55 +
+        this.sprintAlpha * spRotX +
+        chargeAlpha * 0.52 -
+        reloadArc * 0.32;
+    const rotY = isBike
+      ? -bikeHeadYawOffset - bikeSteerAngle * 0.28
+      : -this.coverTuck * 0.42 +
+        swingArc * 0.28 +
+        this.sprintAlpha * spRotY +
+        reloadArc * 0.35;
+    const rotZ = isBike
+      ? -leanAmount * 0.16 + bobRoll * 1.45
+      : -leanAmount * 0.12 +
+        bobRoll * 0.85 * adsDamp * sprintBobDamp +
+        this.coverTuck * 0.18 +
+        this.sprintAlpha * spRotZ +
+        reloadArc * 0.42;
 
     this.weaponPivot.position.set(px, py, pz);
     this.weaponPivot.rotation.set(rotX, rotY, rotZ);
     this.weaponPivot.visible = hideHands < 0.82 && !scopedHideViewmodel;
+    if (scopedHideViewmodel) {
+      this.muzzleFlash.visible = false;
+    }
 
     // Position the unified first-person arms on the active weapon/tool!
     this.rightGripArm.position.set(
@@ -971,7 +1003,7 @@ export class ViewmodelRig {
 
     // Off-Hand [L] Handheld Light (Flashlight, Torch, Green/Amber Glowstick)
     const showOffLight = lightOn && activeLight !== 'none' && hideHands < 0.5 && !scopedHideViewmodel && this.adsAlpha < 0.6;
-    this.offhandLightGroup.visible = showOffLight;
+    this.offhandLightGroup.visible = false;
     if (showOffLight) {
       const tipMat = this.lightTipMesh.material as THREE.MeshBasicMaterial;
       if (activeLight === 'hand_torch') {
@@ -1012,5 +1044,289 @@ export class ViewmodelRig {
         this.rightSwimArm.rotation.set(-0.18 + reach * 0.22, -0.24 - sweep * 0.42, -0.12);
       }
     }
+  }
+}
+
+export interface FirstPersonLegsParams {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  horizSpeed: number;
+  vy: number;
+  grounded: boolean;
+  stance: 'stand' | 'crouch' | 'prone';
+  isSprinting: boolean;
+  onLadder: boolean;
+  ladderPhase: number;
+  isSwimming: boolean;
+  swimPhase: number;
+  gaitPhase: number;
+  mountedBicycle: boolean;
+  bikePedalPhase: number;
+  /** Sampled real terrain/floor surface Y beneath boots so legs NEVER hover on slopes/slabs */
+  footGroundY?: number | null;
+  creativeFlying?: boolean;
+  dt: number;
+}
+
+/**
+ * Grounded First-Person 3D Survivor Legs, Waist & Boots Rig
+ *
+ * Connected seamlessly from lower frontier coat & leather belt through hips, thighs,
+ * knees, shins, and boots, dynamically anchored onto the sampled surface directly
+ * beneath the player's feet with a subtle boot contact shadow so legs never float.
+ */
+export class FirstPersonLegsRig {
+  readonly group = new THREE.Group();
+  private readonly pelvis = new THREE.Group();
+  private readonly leftHip = new THREE.Group();
+  private readonly rightHip = new THREE.Group();
+  private readonly leftKnee = new THREE.Group();
+  private readonly rightKnee = new THREE.Group();
+  private readonly groundShadow: THREE.Mesh;
+  private readonly mats: THREE.Material[] = [];
+
+  private smoothYaw = 0;
+  private smoothFootY = 0;
+  private hasInitFootY = false;
+  private leftHipAngle = 0;
+  private rightHipAngle = 0;
+  private leftKneeAngle = 0;
+  private rightKneeAngle = 0;
+  private crouchBlend = 0;
+  private airBlend = 0;
+
+  constructor(scene: THREE.Scene) {
+    const makePixelCloth = (rgb: [number, number, number], variance: number, seed: number) => {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext('2d')!;
+      let s = seed | 0;
+      const rnd = () => {
+        s = (Math.imul(s, 1664525) + 1013904223) | 0;
+        return ((s >>> 0) % 1000) / 1000;
+      };
+      for (let py = 0; py < 16; py++) {
+        for (let px = 0; px < 16; px++) {
+          const weave = (py & 1) === 0 ? 4 : -4;
+          const n = Math.round((rnd() - 0.5) * variance * 2) + weave;
+          const r = Math.max(0, Math.min(255, rgb[0] + n));
+          const g = Math.max(0, Math.min(255, rgb[1] + n));
+          const b = Math.max(0, Math.min(255, rgb[2] + n));
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(px, py, 1, 1);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestMipmapLinearFilter;
+      const m = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9, metalness: 0.04 });
+      this.mats.push(m);
+      return m;
+    };
+
+    const coatMat = makePixelCloth([84, 62, 44], 10, 710);
+    const denimMat = makePixelCloth([56, 70, 84], 10, 711);
+    const beltMat = makePixelCloth([52, 36, 24], 8, 712);
+    const buckleMat = makePixelCloth([166, 146, 98], 8, 715);
+    const bootMat = makePixelCloth([58, 41, 28], 10, 713);
+    const soleMat = makePixelCloth([28, 26, 24], 6, 714);
+
+    const makeBox = (w: number, h: number, d: number, mat: THREE.Material) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const uv = geo.attributes.uv as THREE.BufferAttribute;
+      const scales: Array<[number, number]> = [
+        [d / 0.5, h / 0.5],
+        [d / 0.5, h / 0.5],
+        [w / 0.5, d / 0.5],
+        [w / 0.5, d / 0.5],
+        [w / 0.5, h / 0.5],
+        [w / 0.5, h / 0.5],
+      ];
+      for (let f = 0; f < 6; f++) {
+        const [su, sv] = scales[f];
+        for (let k = 0; k < 4; k++) {
+          const idx = f * 4 + k;
+          uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+        }
+      }
+      uv.needsUpdate = true;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
+
+    // Connected torso/waist/pelvis core positioned naturally beneath & slightly behind eye pivot so
+    // looking straight down (pitch = -1.52) NEVER shows floating/detached legs OR clips into the viewmodel!
+    // Exact vertical chain: pelvisY (0.90) -> hip (-0.03) -> thigh (-0.43) -> knee -> boot sole bottom (-0.44) => 0.00m flush!
+    this.pelvis.position.set(0, 0.90, -0.16);
+
+    // Tapered upper waist / coat body rising smoothly upward to chest height behind eye pivot (zero hollow gap!)
+    const upperWaist = makeBox(0.30, 0.28, 0.16, coatMat);
+    upperWaist.position.set(0, 0.30, -0.025);
+    this.pelvis.add(upperWaist);
+
+    const lowerTorso = makeBox(0.32, 0.20, 0.19, coatMat);
+    lowerTorso.position.set(0, 0.11, -0.01);
+    this.pelvis.add(lowerTorso);
+
+    const belt = makeBox(0.33, 0.068, 0.20, beltMat);
+    belt.position.set(0, 0.005, -0.008);
+    this.pelvis.add(belt);
+
+    const buckle = makeBox(0.065, 0.056, 0.03, buckleMat);
+    buckle.position.set(0, 0.005, 0.094);
+    this.pelvis.add(buckle);
+
+    const pelvisBlock = makeBox(0.31, 0.14, 0.185, denimMat);
+    pelvisBlock.position.set(0, -0.055, 0);
+    this.pelvis.add(pelvisBlock);
+
+    const buildLeg = (hipGroup: THREE.Group, kneeGroup: THREE.Group, sideX: number) => {
+      hipGroup.position.set(sideX, -0.03, 0.0);
+      const thigh = makeBox(0.148, 0.46, 0.165, denimMat);
+      thigh.position.set(0, -0.21, 0);
+      hipGroup.add(thigh);
+
+      kneeGroup.position.set(0, -0.43, 0);
+      const shin = makeBox(0.134, 0.34, 0.15, denimMat);
+      shin.position.set(0, -0.16, 0);
+      kneeGroup.add(shin);
+
+      const bootUpper = makeBox(0.146, 0.12, 0.23, bootMat);
+      bootUpper.position.set(0, -0.355, 0.045);
+      kneeGroup.add(bootUpper);
+
+      const bootSole = makeBox(0.154, 0.036, 0.25, soleMat);
+      bootSole.position.set(0, -0.422, 0.048);
+      kneeGroup.add(bootSole);
+
+      hipGroup.add(kneeGroup);
+      this.pelvis.add(hipGroup);
+    };
+
+    buildLeg(this.leftHip, this.leftKnee, -0.084);
+    buildLeg(this.rightHip, this.rightKnee, 0.084);
+    this.group.add(this.pelvis);
+
+    // Subtle soft radial contact shadow beneath boots with polygonOffset (zero Z-fighting!)
+    const shadowMat = new THREE.MeshBasicMaterial({
+      color: 0x090b0c,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -2,
+    });
+    this.mats.push(shadowMat);
+    this.groundShadow = new THREE.Mesh(new THREE.CircleGeometry(0.24, 14), shadowMat);
+    this.groundShadow.rotation.x = -Math.PI * 0.5;
+    this.groundShadow.position.set(0, 0.016, -0.12);
+    this.group.add(this.groundShadow);
+
+    scene.add(this.group);
+  }
+
+  update(p: FirstPersonLegsParams): void {
+    const dt = Math.min(0.05, Math.max(0.001, p.dt));
+    // Hide while prone, flying in Creative mode, or mounted on bicycle (bike view locks forward)
+    this.group.visible = p.stance !== 'prone' && !p.creativeFlying && !p.mountedBicycle;
+    if (!this.group.visible) return;
+
+    // Smooth yaw follow so turning feels grounded like HL2/DayZ body inertia
+    let yawDiff = p.yaw - this.smoothYaw;
+    while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+    while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+    this.smoothYaw += yawDiff * (1 - Math.exp(-18 * dt));
+
+    // Anchor boots directly to real ground/slab surface when grounded (eliminates ALL floating!)
+    const desiredFootY = p.grounded && p.footGroundY != null ? Math.min(p.y + 0.04, Math.max(p.y - 0.35, p.footGroundY)) : p.y;
+    if (!this.hasInitFootY || Math.abs(desiredFootY - this.smoothFootY) > 1.5) {
+      this.smoothFootY = desiredFootY;
+      this.hasInitFootY = true;
+    } else {
+      this.smoothFootY += (desiredFootY - this.smoothFootY) * (1 - Math.exp(-22 * dt));
+    }
+
+    this.group.position.set(p.x, this.smoothFootY, p.z);
+    // Align forward (+Z in rig local space) with camera facing direction (-sin(yaw), -cos(yaw))
+    this.group.rotation.set(0, this.smoothYaw + Math.PI, 0);
+    this.groundShadow.visible = p.grounded && !p.isSwimming && !p.onLadder;
+
+    const targetCrouch = p.stance === 'crouch' ? 1 : 0;
+    this.crouchBlend += (targetCrouch - this.crouchBlend) * (1 - Math.exp(-12 * dt));
+    const targetAir = !p.grounded && !p.onLadder && !p.mountedBicycle && !p.isSwimming ? 1 : 0;
+    this.airBlend += (targetAir - this.airBlend) * (1 - Math.exp(-10 * dt));
+
+    let tLHip = 0;
+    let tRHip = 0;
+    let tLKnee = 0;
+    let tRKnee = 0;
+    let pelvisY = 0.90 - this.crouchBlend * 0.24;
+    let pelvisZ = -0.16 - this.crouchBlend * 0.06;
+
+    if (p.onLadder) {
+      // Alternating rung-stepping climb animation
+      const lStep = Math.sin(p.ladderPhase);
+      const rStep = -lStep;
+      pelvisZ = -0.15;
+      tLHip = -0.35 - Math.max(0, lStep) * 0.55;
+      tRHip = -0.35 - Math.max(0, rStep) * 0.55;
+      tLKnee = 0.38 + Math.max(0, lStep) * 0.65;
+      tRKnee = 0.38 + Math.max(0, rStep) * 0.65;
+    } else if (p.isSwimming) {
+      // Flutter kick while swimming
+      const kick = Math.sin(p.swimPhase * 2.2) * 0.45;
+      tLHip = 0.35 + kick;
+      tRHip = 0.35 - kick;
+      tLKnee = 0.22 + Math.max(0, -kick) * 0.4;
+      tRKnee = 0.22 + Math.max(0, kick) * 0.4;
+    } else {
+      // Ground locomotion (idle, walk, jog/sprint) + crouch + airborne jump tuck
+      const speedNorm = Math.min(1.25, p.horizSpeed / 4.2);
+      const strideAmp = (p.isSprinting ? 0.66 : 0.44) * Math.min(1, speedNorm);
+      const swing = Math.sin(p.gaitPhase) * strideAmp;
+      const liftL = Math.max(0, Math.cos(p.gaitPhase)) * strideAmp;
+      const liftR = Math.max(0, -Math.cos(p.gaitPhase)) * strideAmp;
+
+      // Ground gait angles (negative hip X swings thigh forward +Z; positive knee X bends calf back)
+      tLHip = -swing - this.crouchBlend * 0.52;
+      tRHip = swing - this.crouchBlend * 0.52;
+      tLKnee = liftL * 0.92 + this.crouchBlend * 0.96;
+      tRKnee = liftR * 0.92 + this.crouchBlend * 0.96;
+
+      // Jump / airborne leg tuck
+      if (this.airBlend > 0.01) {
+        const riseTuck = p.vy > 0 ? 0.48 : 0.24;
+        tLHip = tLHip * (1 - this.airBlend) + (-riseTuck - 0.12) * this.airBlend;
+        tRHip = tRHip * (1 - this.airBlend) + (-riseTuck + 0.1) * this.airBlend;
+        tLKnee = tLKnee * (1 - this.airBlend) + (riseTuck * 1.4) * this.airBlend;
+        tRKnee = tRKnee * (1 - this.airBlend) + (riseTuck * 1.1) * this.airBlend;
+      }
+    }
+
+    const blend = 1 - Math.exp(-15 * dt);
+    this.leftHipAngle += (tLHip - this.leftHipAngle) * blend;
+    this.rightHipAngle += (tRHip - this.rightHipAngle) * blend;
+    this.leftKneeAngle += (tLKnee - this.leftKneeAngle) * blend;
+    this.rightKneeAngle += (tRKnee - this.rightKneeAngle) * blend;
+
+    this.pelvis.position.set(0, pelvisY, pelvisZ);
+    this.leftHip.rotation.x = this.leftHipAngle;
+    this.rightHip.rotation.x = this.rightHipAngle;
+    this.leftKnee.rotation.x = this.leftKneeAngle;
+    this.rightKnee.rotation.x = this.rightKneeAngle;
+  }
+
+  dispose(): void {
+    this.group.parent?.remove(this.group);
+    for (const m of this.mats) m.dispose();
   }
 }

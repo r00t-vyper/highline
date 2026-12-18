@@ -14,12 +14,14 @@ import {
   validateMasterCatalog,
 } from './catalog';
 import {
+  applyCreativeInvincibility,
   applyMedicalTreatment,
   applyPlayerTrauma,
   createInitialCharacter,
   getAccuracyBloomFactor,
   stepCharacterBiometrics,
   stepCharacterPhysics,
+  stepCreativeFlightPhysics,
 } from './character';
 import {
   CRAFTING_RECIPES,
@@ -30,6 +32,8 @@ import {
 import {
   ALL_INFECTED_ARCHETYPES,
   INFECTED_ARCHETYPES,
+  ZOMBIE_OUTFITS,
+  alertInfectedOnAttack,
   applyInfectedBallisticHit,
   spawnWyomingInfected,
   stepInfectedAI,
@@ -38,6 +42,7 @@ import {
   addItemToGrid,
   createEmptyGrid,
   createStarterInventory,
+  makeBedrollInventoryItem,
   makeBlockInventoryItem,
   transferBetweenSlotGrids,
 } from './inventory';
@@ -52,6 +57,8 @@ import {
 import { VoxelPropagationSystem } from './propagation';
 import { notifyRaidersOfGunshot, spawnRaidersAtCamps, stepRaidersAI } from './raiders';
 import { spawnFrontierTownNpcs, stepTownNpcsCombat } from './npcs';
+import { createBicycle, spawnWorldBicycles, stepBicycle } from './bicycles';
+import { stampCampsite } from './structures';
 import {
   loadCharacterProfiles,
   loadWorldSlots,
@@ -59,10 +66,26 @@ import {
   saveWorldSlot,
 } from './saves';
 import { solveStructuralCollapse } from './structuralPhysics';
-import { HalfVoxelWorld, VOXEL_SIZE, WORLD_VY } from './voxelWorld';
-import { spawnWyomingWildlife } from './wildlife';
-import { createInitialClimate, generateWyomingWorld } from './worldGen';
-import { rollInfectedCorpseLoot } from './worldLoot';
+import {
+  HalfVoxelWorld,
+  VOXEL_SIZE,
+  WORLD_VY,
+  collectConnectedDoorVoxels,
+  computeDoorPlacementVoxels,
+  getDoorClosedItemId,
+} from './voxelWorld';
+import { spawnWyomingWildlife, stepWildlifeAndBirds } from './wildlife';
+import {
+  createInitialClimate,
+  generateWyomingWorld,
+  sampleCreekFactor,
+  sampleRiverFactor,
+} from './worldGen';
+import {
+  generateContainerLootGrid,
+  generateCorpseLootGrid,
+  rollInfectedCorpseLoot,
+} from './worldLoot';
 import {
   WYTEX_MAGIC,
   WYTEX_TILE_COUNT,
@@ -81,13 +104,13 @@ test('2,000-item Master Catalog passes strict schema, category & ballistic KE va
   }
 });
 
-test('Proprietary .wytex 104-tile RGBA binary packs, decodes, supports Fancy alpha cutouts & translucent glass', () => {
+test('Proprietary .wytex 112-tile RGBA binary packs, decodes, supports Fancy alpha cutouts & translucent glass', () => {
   const bin = buildWyomingWytexBinary();
   const dec = decodeWytexBinary(bin);
   assert.equal(dec.header.magic, WYTEX_MAGIC);
   assert.equal(dec.header.tileResolution, WYTEX_TILE_RES);
   assert.equal(dec.header.tileCount, WYTEX_TILE_COUNT);
-  assert.equal(WYTEX_TILE_COUNT, 104);
+  assert.equal(WYTEX_TILE_COUNT, 112);
   assert.equal(dec.lut.length, 256 * 3);
 
   const dry = evaluateWytexSurface(dec, 1, 4, 4, {
@@ -329,7 +352,7 @@ test('Unlimited infinite Wyoming world streams negative & positive chunks, space
   assert.equal(ALL_INFECTED_ARCHETYPES.length, 11);
   assert.equal(INFECTED_ARCHETYPES.uranium_ghoul.label, 'Vault Security Ghoul');
   const spawned = spawnWyomingInfected(genA.world, genA.spawn.x, genA.spawn.z, genA.seed);
-  assert.ok(spawned.length >= 4 && spawned.length <= 7, `Expected sparse 4..7 zombies, got ${spawned.length}`);
+  assert.ok(spawned.length >= 6 && spawned.length <= 12, `Expected 6..12 zombies with updated density, got ${spawned.length}`);
   assert.equal(INFECTED_ARCHETYPES.national_guard.torsoArmorClass, 4);
   for (let i = 0; i < spawned.length; i++) {
     const z = spawned[i];
@@ -656,5 +679,474 @@ test('Afternoon 14:30 start, crash safe wildlife buffer, roof stairs facing, gro
   assert.notEqual(crowbarIcon, rifleIcon);
   assert.notEqual(emptyHandIcon, cbdIcon);
 });
+
+test('Audit fixes: climbable ladders, watchtower 2x2 hatch, zero indoor dirt/slabs, solid-middle roofs & whole-door break/spawn', () => {
+  // 1. Ladders are genuinely climbable in world meters (fixes voxel-index vs world-meter bug)
+  const lw = new HalfVoxelWorld();
+  for (let x = 0; x < 16; x++) {
+    for (let z = 0; z < 16; z++) {
+      lw.setBlock(x, 2, z, BLOCK_IDS.POURED_CONCRETE, false);
+    }
+  }
+  for (let y = 3; y <= 14; y++) {
+    lw.setBlock(8, y, 7, BLOCK_IDS.PINE_TIMBER_POST, false);
+    lw.setBlock(8, y, 8, BLOCK_IDS.WOOD_LADDER, false);
+  }
+  const climber = createInitialCharacter(8.5 * VOXEL_SIZE, 3 * VOXEL_SIZE, 8.6 * VOXEL_SIZE);
+  const startClimbY = climber.y;
+  let engagedLadder = false;
+  for (let i = 0; i < 30; i++) {
+    stepCharacterPhysics(
+      climber,
+      {
+        moveForward: 1,
+        moveRight: 0,
+        sprint: false,
+        jumpHeld: false,
+        jumpJustPressed: false,
+        leanTarget: 0,
+        stanceTarget: 'stand',
+      },
+      lw,
+      1 / 30,
+    );
+    if (climber.onLadder) engagedLadder = true;
+  }
+  assert.equal(engagedLadder, true, 'Character pressing against ladder must engage onLadder');
+  assert.ok(climber.y > startClimbY + 1.5, `Character should climb upward on ladder (climbed ${(climber.y - startClimbY).toFixed(2)}m)`);
+
+  // 2. Whole-door placement (2x4 pine/iron, 3x4 vault) & whole-door BFS breaking from any single voxel
+  const dw = new HalfVoxelWorld();
+  const pinePlan = computeDoorPlacementVoxels(dw, 6, 4, 6, BLOCK_IDS.PINE_DOOR_PANEL, 0);
+  assert.ok(pinePlan, 'Pine door should compute a valid 2x4 placement');
+  assert.equal(pinePlan.voxels.length, 8, 'Pine door must spawn 2x4 = 8 voxels');
+  for (const v of pinePlan.voxels) {
+    dw.setBlock(v.vx, v.vy, v.vz, pinePlan.placedId, false);
+  }
+  // Mix open/closed state on upper voxel and break from a corner voxel -> must collect all 8!
+  dw.setBlock(pinePlan.voxels[7].vx, pinePlan.voxels[7].vy, pinePlan.voxels[7].vz, BLOCK_IDS.PINE_DOOR_OPEN, false);
+  const brokenPine = collectConnectedDoorVoxels(dw, pinePlan.voxels[0].vx, pinePlan.voxels[0].vy, pinePlan.voxels[0].vz);
+  assert.equal(brokenPine.length, 8, 'Breaking any single panel of a pine door must collect all 8 connected panels');
+  assert.equal(getDoorClosedItemId('pine'), BLOCK_IDS.PINE_DOOR_PANEL);
+
+  const vaultPlan = computeDoorPlacementVoxels(dw, 14, 4, 6, BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, Math.PI * 0.5);
+  assert.ok(vaultPlan, 'Vault blast door should compute a valid 3x4 placement');
+  assert.equal(vaultPlan.voxels.length, 12, 'Vault blast door must spawn 3x4 = 12 voxels');
+  for (const v of vaultPlan.voxels) {
+    dw.setBlock(v.vx, v.vy, v.vz, vaultPlan.placedId, false);
+  }
+  const brokenVault = collectConnectedDoorVoxels(dw, vaultPlan.voxels[6].vx, vaultPlan.voxels[6].vy, vaultPlan.voxels[6].vz);
+  assert.equal(brokenVault.length, 12, 'Breaking any single panel of a vault door must collect all 12 panels');
+
+  // 3. Zero dirt or dynamic terrain slabs inside houses & solid-core roofs across streamed world landmarks
+  const gen = generateWyomingWorld(430720, 'clear');
+  // Stream extra columns around Ranch, Red Barn & Watchtower to prove chunk boundaries never backfill indoor dirt
+  const ranchPoi = gen.pois.find((p) => p.kind === 'ranch');
+  const barnPoi = gen.pois.find((p) => p.kind === 'farm');
+  assert.ok(ranchPoi && barnPoi, 'Starting world must generate Ranch House and Red Barn');
+  gen.streamAround(ranchPoi.x, ranchPoi.z, 8, 20, 64);
+  gen.streamAround(barnPoi.x, barnPoi.z, 8, 20, 64);
+
+  const checkCleanHouseInterior = (poi: { name: string; x: number; y: number; z: number }, halfSpan: number) => {
+    const cx = Math.floor(poi.x / VOXEL_SIZE);
+    const floorVy = Math.round(poi.y / VOXEL_SIZE);
+    const cz = Math.floor(poi.z / VOXEL_SIZE);
+    for (let dx = -halfSpan; dx <= halfSpan; dx++) {
+      for (let dz = -halfSpan; dz <= halfSpan; dz++) {
+        for (let dy = 0; dy <= 3; dy++) {
+          const b = gen.world.getBlock(cx + dx, floorVy + dy, cz + dz);
+          assert.equal(
+            gen.world.isNaturalTerrainBlock(b),
+            false,
+            `Natural dirt/terrain block ${b} leaked inside ${poi.name} at (${cx + dx},${floorVy + dy},${cz + dz})`,
+          );
+          if (dy === 0) {
+            assert.equal(
+              gen.world.getDynamicTerrainSlabBlock(cx + dx, floorVy, cz + dz),
+              BLOCK_IDS.AIR,
+              `Dynamic terrain slab leaked inside ${poi.name} floor at (${cx + dx},${floorVy},${cz + dz})`,
+            );
+          }
+        }
+      }
+    }
+  };
+  checkCleanHouseInterior(ranchPoi, 4);
+  checkCleanHouseInterior(barnPoi, 4);
+
+  // Verify Red Barn roof has solid CORRUGATED_TIN_SHEET blocks across its middle core (not all stairs!)
+  const barnCx = Math.floor(barnPoi.x / VOXEL_SIZE);
+  const barnFloorY = Math.round(barnPoi.y / VOXEL_SIZE);
+  const barnCz = Math.floor(barnPoi.z / VOXEL_SIZE);
+  let solidMidRoofCount = 0;
+  let eaveStairCount = 0;
+  for (let dx = -8; dx <= 8; dx++) {
+    for (let ry = 0; ry < 4; ry++) {
+      const id = gen.world.getBlock(barnCx + dx, barnFloorY + 7 + ry, barnCz);
+      if (id === BLOCK_IDS.CORRUGATED_TIN_SHEET) solidMidRoofCount++;
+      if (id === BLOCK_IDS.SLATE_ROOF_STAIRS) eaveStairCount++;
+    }
+  }
+  assert.ok(solidMidRoofCount >= 20, `Red Barn roof should have solid middle core blocks (found ${solidMidRoofCount})`);
+  assert.ok(eaveStairCount >= 4, `Red Barn roof should have stair blocks along outer slants (found ${eaveStairCount})`);
+
+  // Verify Watchtower has a 2-wide climbable ladder + 2x2 trapdoor hatch!
+  const towerPoi = gen.pois.find((p) => p.kind === 'watchtower');
+  if (towerPoi) {
+    gen.streamAround(towerPoi.x, towerPoi.z, 6, 20, 48);
+    const tcx = Math.round(towerPoi.x / VOXEL_SIZE);
+    const deckVy = Math.round(towerPoi.y / VOXEL_SIZE);
+    const tcz = Math.round(towerPoi.z / VOXEL_SIZE);
+    let hatchCount = 0;
+    let ladderCount = 0;
+    for (let dx = -1; dx <= 2; dx++) {
+      for (let dz = -1; dz <= 2; dz++) {
+        if (gen.world.getBlock(tcx + dx, deckVy, tcz + dz) === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED) hatchCount++;
+        if (gen.world.getBlock(tcx + dx, deckVy - 2, tcz + dz) === BLOCK_IDS.WOOD_LADDER) ladderCount++;
+      }
+    }
+    assert.equal(hatchCount, 4, `Watchtower must have a 2x2 (4-voxel) trapdoor hatch on deck (found ${hatchCount})`);
+    assert.equal(ladderCount, 2, `Watchtower must have a 2-wide vertical ladder shaft (found ${ladderCount})`);
+  }
+});
+
+test('Second audit: HL2+DayZ controller, 1-block bike climbing, biome campsites/bedrolls, street-only NPCs, creeks, wildlife & zombie clothing/retaliation', () => {
+  // 1. HL2 + DayZ character movement speed & ~0.92m jump apex
+  const fw = new HalfVoxelWorld();
+  for (let x = 0; x <= 30; x++) {
+    for (let z = 0; z <= 30; z++) {
+      fw.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  const baseY = 5 * VOXEL_SIZE;
+  const mover = createInitialCharacter(10 * VOXEL_SIZE, baseY, 10 * VOXEL_SIZE);
+  // Crisp walk acceleration up to DayZ speed (~3.18 m/s)
+  for (let i = 0; i < 30; i++) {
+    stepCharacterPhysics(
+      mover,
+      { moveForward: 1, moveRight: 0, sprint: false, jumpJustPressed: false, jumpHeld: false, leanTarget: 0, stanceTarget: 'stand' },
+      fw,
+      1 / 60,
+    );
+  }
+  const walkSpeed = Math.hypot(mover.vx, mover.vz);
+  assert.ok(walkSpeed > 2.2 && walkSpeed < 3.4, `Expected DayZ walk speed (~2.48 m/s at Lv.0 Endurance), got ${walkSpeed.toFixed(2)}`);
+
+  // Jump height ~0.92m (must clear 0.75m and stay below 1.15m)
+  let maxJumpDelta = 0;
+  for (let i = 0; i < 45; i++) {
+    stepCharacterPhysics(
+      mover,
+      { moveForward: 0, moveRight: 0, sprint: false, jumpJustPressed: i === 0, jumpHeld: i === 0, leanTarget: 0, stanceTarget: 'stand' },
+      fw,
+      1 / 60,
+    );
+    maxJumpDelta = Math.max(maxJumpDelta, mover.y - baseY);
+  }
+  assert.ok(maxJumpDelta >= 0.78 && maxJumpDelta <= 1.12, `Expected DayZ jump apex ~0.92m, got ${maxJumpDelta.toFixed(2)}m`);
+
+  // 2. Bicycle climbs a full 0.5m block (and dynamic 0.25m slab) without getting stuck!
+  const bw = new HalfVoxelWorld();
+  for (let x = 0; x <= 30; x++) {
+    for (let z = 0; z <= 20; z++) {
+      bw.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+      if (x >= 16) bw.setBlock(x, 5, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false); // +1 full 0.5m step (with auto 0.25m slab at x=15)
+    }
+  }
+  const rider = createInitialCharacter(12 * VOXEL_SIZE, 5 * VOXEL_SIZE, 10 * VOXEL_SIZE);
+  const bike = createBicycle(12 * VOXEL_SIZE, 5 * VOXEL_SIZE, 10 * VOXEL_SIZE, Math.PI * 0.5); // yaw +PI/2 -> +X
+  bike.mounted = true;
+  for (let i = 0; i < 90; i++) {
+    stepBicycle(bike, rider, 1, 0, bw, 1 / 60);
+  }
+  assert.ok(bike.x > 16.5 * VOXEL_SIZE, `Bicycle should climb 0.25m slab & 0.5m full block smoothly (x=${bike.x.toFixed(2)})`);
+  assert.ok(bike.y >= 5.95 * VOXEL_SIZE, `Bicycle should reach upper block elevation (y=${bike.y.toFixed(2)})`);
+
+  // 3. Desert campsite keeps natural RED_DESERT_SAND ground, spawns canvas_tent & sleepable/pickupable bedroll
+  const cw = new HalfVoxelWorld();
+  for (let x = 0; x <= 36; x++) {
+    for (let z = 0; z <= 36; z++) {
+      cw.setBlock(x, 8, z, BLOCK_IDS.RED_DESERT_SAND, false);
+    }
+  }
+  const campContainers: import('./prefabs').WorldContainer[] = [];
+  const campProps: import('./prefabs').WorldPropPlacement[] = [];
+  stampCampsite(
+    {
+      world: cw,
+      seed: 430720,
+      sampleHeight: () => 8,
+      sampleSurfaceBlock: () => BLOCK_IDS.RED_DESERT_SAND,
+      levelPad: () => {},
+      registerLoot: () => {},
+      registerPoi: () => {},
+      registerRaiderCamp: () => {},
+      registerSuburbZone: () => {},
+      registerGhoulCave: () => {},
+      registerContainer: (c) => campContainers.push(c),
+      registerProp: (p) => campProps.push(p),
+    },
+    18,
+    18,
+    'Desert Camp',
+  );
+  assert.equal(cw.getBlock(18, 8, 18), BLOCK_IDS.RED_DESERT_SAND, 'Desert campsite must preserve natural biome sand ground');
+  assert.ok(campProps.some((p) => p.kind === 'canvas_tent'), 'Campsite must place a blocky canvas_tent');
+  assert.ok(campContainers.some((c) => c.kind === 'bedroll'), 'Campsite must place a sleepable/pickupable bedroll inside tent');
+  const bedrollItem = makeBedrollInventoryItem();
+  assert.equal(bedrollItem.code, 'deploy_bedroll');
+
+  // 4. Town NPCs never spawn on building roofs even when roofs sit directly over target plaza offsets
+  const nw = new HalfVoxelWorld();
+  for (let x = 0; x <= 64; x++) {
+    for (let z = 0; z <= 64; z++) {
+      nw.setBlock(x, 6, z, BLOCK_IDS.ASPHALT_HIGHWAY, false);
+    }
+  }
+  // Place a high solid building roof over (32..40, 14, 32..40) where an NPC offset would otherwise land
+  for (let x = 28; x <= 44; x++) {
+    for (let z = 28; z <= 44; z++) {
+      nw.setBlock(x, 14, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
+    }
+  }
+  const npcs = spawnFrontierTownNpcs(nw, 32 * VOXEL_SIZE, 32 * VOXEL_SIZE);
+  assert.ok(npcs.length >= 3, 'Frontier town must spawn grounded town NPCs');
+  for (const npc of npcs) {
+    assert.ok(npc.y <= 7.5 * VOXEL_SIZE, `Town NPC ${npc.name} spawned on roof at y=${npc.y.toFixed(2)} instead of street`);
+  }
+
+  // 5. Creeks & rivers carve channels across terrain, plus plane crash campfire is outside fuselage
+  let minCreek = 1;
+  let minRiver = 1;
+  for (let x = -120; x <= 120; x += 3) {
+    for (let z = -120; z <= 120; z += 3) {
+      minCreek = Math.min(minCreek, sampleCreekFactor(x, z, 430720));
+      minRiver = Math.min(minRiver, sampleRiverFactor(x, z, 430720));
+    }
+  }
+  assert.ok(minCreek < 0.048, `Secondary creeks should carve channels across the map (minCreek=${minCreek.toFixed(4)})`);
+  assert.ok(minRiver < 0.115, `Primary rivers should carve channels across the map (minRiver=${minRiver.toFixed(4)})`);
+
+  const gen = generateWyomingWorld(430720, 'clear');
+  const crashPlane = gen.props.find((p) => p.kind === 'crashed_plane');
+  assert.ok(crashPlane, 'Starting world must place crashed_plane');
+  assert.ok(gen.world.campfireVoxels.length >= 1, 'Starting world must place crash campfire');
+  const crashFire = gen.world.campfireVoxels[0];
+  const fireDistFromFuselage = Math.hypot(
+    (crashFire.vx + 0.5) * VOXEL_SIZE - crashPlane.x,
+    (crashFire.vz + 0.5) * VOXEL_SIZE - crashPlane.z,
+  );
+  assert.ok(fireDistFromFuselage >= 3.2, `Crash campfire must sit outside plane fuselage (dist=${fireDistFromFuselage.toFixed(2)}m)`);
+
+  // 6. New wildlife species (rabbit, squirrel, deer) spawn across world
+  const eco = spawnWyomingWildlife(gen.world, gen.seed, gen.spawn.x, gen.spawn.z);
+  const speciesSet = new Set(eco.animals.map((a) => a.species));
+  assert.ok(speciesSet.has('rabbit'), 'Wildlife must include cottontail rabbits');
+  assert.ok(speciesSet.has('squirrel'), 'Wildlife must include pine squirrels');
+  assert.ok(speciesSet.has('deer'), 'Wildlife must include whitetail deer');
+
+  // 7. Zombie immediate retaliation on attack, peer alert, and lootable/equipable worn clothing
+  const zombies = spawnWyomingInfected(fw, 0, 0, 777).slice(0, 2);
+  zombies[0].x = 12; zombies[0].z = 12; zombies[0].y = baseY; zombies[0].state = 'idle'; zombies[0].hp = 120;
+  zombies[1].x = 16; zombies[1].z = 12; zombies[1].y = baseY; zombies[1].state = 'idle'; zombies[1].hp = 120;
+  assert.ok(ZOMBIE_OUTFITS[zombies[0].outfitId], 'Every zombie must have a valid visible outfitId');
+
+  alertInfectedOnAttack(zombies[0], 6, 12, zombies);
+  assert.equal(zombies[0].state, 'chase', 'Attacked zombie must immediately retaliate and chase attacker');
+  assert.equal(zombies[0].targetX, 6);
+  assert.equal(zombies[1].state, 'chase', 'Nearby peer zombie within 11.5m must also be alerted');
+
+  const corpseGrid = generateCorpseLootGrid('zombie', zombies[0].id, zombies[0].archetype, zombies[0].outfitId);
+  assert.ok(
+    corpseGrid.some((item) => item && item.category === 'equipable' && item.equipKind === 'armor'),
+    'Looted zombie corpse must drop its worn clothing as an equipable armor item',
+  );
+});
+
+test('Overhaul: Minecraft fluid water, crash isolation, outdoor bikes, Creative flight/noclip/invincibility, 3D AI traversal & lootable cars', () => {
+  // 1. Minecraft-like fluid water: 2-source infinite source creation & clean draining when sole source removed
+  const mw = new HalfVoxelWorld();
+  for (let x = 0; x <= 20; x++) {
+    for (let z = 0; z <= 20; z++) {
+      mw.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  const prop = new VoxelPropagationSystem();
+  // Two horizontal source blocks separated by 1 air block (10,5,10) and (12,5,10) -> (11,5,10) becomes a level-7 source
+  mw.setBlock(10, 5, 10, BLOCK_IDS.SNOWMELT_WATER, true);
+  mw.setBlock(12, 5, 10, BLOCK_IDS.SNOWMELT_WATER, true);
+  for (let t = 0; t < 10; t++) prop.stepWaterFlow(mw, 0.25);
+  assert.equal(mw.getBlock(11, 5, 10), BLOCK_IDS.SNOWMELT_WATER, 'Middle cell between 2 sources must fill with water');
+  assert.equal(mw.getWaterLevel(11, 5, 10), 7, 'Middle cell between 2 horizontal sources must become an infinite level-7 source');
+
+  // Removing a sole isolated source drains all downstream flowing water cleanly back to AIR
+  const dw = new HalfVoxelWorld();
+  for (let x = 0; x <= 20; x++) {
+    for (let z = 0; z <= 20; z++) {
+      dw.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  const propDrain = new VoxelPropagationSystem();
+  dw.setBlock(10, 5, 10, BLOCK_IDS.SNOWMELT_WATER, true);
+  for (let t = 0; t < 16; t++) propDrain.stepWaterFlow(dw, 0.25);
+  assert.equal(dw.getBlock(11, 5, 10), BLOCK_IDS.SNOWMELT_WATER, 'Water should flow laterally from source');
+  dw.setBlock(10, 5, 10, BLOCK_IDS.AIR, true);
+  for (let t = 0; t < 40; t++) propDrain.stepWaterFlow(dw, 0.25);
+  assert.equal(dw.getBlock(11, 5, 10), BLOCK_IDS.AIR, 'Flowing water must drain back to AIR when its source is removed');
+
+  // 2. Crash-site wilderness isolation (>= 75m buffer) & outdoor-only bicycle spawning (never on roof tiles)
+  const gen = generateWyomingWorld(430720, 'clear');
+  for (const poi of gen.pois) {
+    if (poi.kind === 'crash') continue;
+    const distM = Math.hypot(poi.x - gen.spawn.x, poi.z - gen.spawn.z);
+    assert.ok(
+      distM >= 75,
+      `Landmark "${poi.name}" (${poi.kind}) spawned too close to Plane Crash (${distM.toFixed(1)}m < 75m)`,
+    );
+  }
+
+  const bikeWorld = new HalfVoxelWorld();
+  for (let x = 0; x <= 40; x++) {
+    for (let z = 0; z <= 40; z++) {
+      bikeWorld.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  // Place a cedar roof directly above (10..16, 12, 10..16)
+  for (let x = 10; x <= 16; x++) {
+    for (let z = 10; z <= 16; z++) {
+      bikeWorld.setBlock(x, 12, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
+    }
+  }
+  const spawnedBikes = spawnWorldBicycles(bikeWorld, [{ x: 13 * VOXEL_SIZE, z: 13 * VOXEL_SIZE }]);
+  assert.equal(spawnedBikes.length, 1, 'Bicycle should relocate off roof to clean outdoor ground');
+  assert.ok(spawnedBikes[0].y <= 5.5 * VOXEL_SIZE, `Bicycle must NEVER spawn on a building roof (y=${spawnedBikes[0].y.toFixed(2)})`);
+
+  // 3. Creative Mode GMod Flight + Noclip + Invincibility + Ignored by Hostiles
+  const wallWorld = new HalfVoxelWorld();
+  for (let x = 0; x <= 30; x++) {
+    for (let z = 0; z <= 30; z++) {
+      wallWorld.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+      if (z === 12) {
+        for (let y = 5; y <= 14; y++) {
+          wallWorld.setBlock(x, y, z, BLOCK_IDS.WIND_RIVER_GRANITE, false);
+        }
+      }
+    }
+  }
+  const cp = createInitialCharacter(15 * VOXEL_SIZE, 5 * VOXEL_SIZE, 14 * VOXEL_SIZE);
+  cp.yaw = 0; // faces -Z through the granite wall at z=12
+  cp.pitch = 0.25;
+  cp.creativeFlying = true;
+  cp.creativeNoclip = true;
+  for (let i = 0; i < 40; i++) {
+    stepCreativeFlightPhysics(
+      cp,
+      { moveForward: 1, moveRight: 0, sprint: true, jumpJustPressed: false, jumpHeld: true, descendHeld: false, leanTarget: 0, stanceTarget: 'stand' },
+      wallWorld,
+      0.05,
+    );
+  }
+  assert.ok(cp.z < 10 * VOXEL_SIZE, `Creative noclip must fly cleanly through solid stone wall (z=${cp.z.toFixed(2)})`);
+  assert.ok(cp.y > 7.5 * VOXEL_SIZE, `Creative flight with Space held must ascend smoothly (y=${cp.y.toFixed(2)})`);
+
+  applyPlayerTrauma(cp, 'leftLeg', 65, 0.9, 1.0);
+  cp.bio.bloodMl = 3100;
+  applyCreativeInvincibility(cp);
+  assert.equal(cp.bio.bloodMl, 5000, 'Creative invincibility restores full blood volume');
+  assert.equal(cp.bio.zones.leftLeg.hp, 100, 'Creative invincibility restores 100% limb HP');
+  assert.equal(cp.bio.zones.leftLeg.bleeding, 0, 'Creative invincibility clears bleeding');
+  assert.equal(cp.bio.zones.leftLeg.fractured, false, 'Creative invincibility clears fractures');
+
+  // Hostiles (Zombies, Raiders, Timber Wolves) strictly ignore Creative players (playerVulnerable = false)
+  const testClimate = createInitialClimate('clear');
+  const testZ = spawnWyomingInfected(mw, 0, 0, 123).slice(0, 1);
+  testZ[0].x = cp.x + 1.2;
+  testZ[0].y = 5 * VOXEL_SIZE;
+  testZ[0].z = cp.z;
+  testZ[0].state = 'chase';
+  cp.y = 5 * VOXEL_SIZE;
+  const zRes = stepInfectedAI(testZ, cp, mw, testClimate, [], [], 0.2, false);
+  assert.equal(zRes.playerHit, undefined, 'Zombies must NEVER hit an invincible Creative player');
+  assert.notEqual(testZ[0].state, 'chase', 'Zombies must drop chase aggro against Creative player');
+
+  const testR = spawnRaidersAtCamps(mw, [{ x: cp.x + 4, z: cp.z, count: 1 }]);
+  testR[0].state = 'combat';
+  testR[0].detectionMeter = 1;
+  const rRes = stepRaidersAI(testR, cp, mw, 0.2, false, 0, [], [], 1.0, 1.0);
+  assert.equal(rRes.shots.length, 0, 'Raiders must NEVER shoot a Creative player');
+  assert.equal(testR[0].detectionMeter, 0, 'Raiders detectionMeter must stay 0 against Creative player');
+
+  // 4. Animal 3D vertical step-up/drop-down traversal & Timber Wolf hunting prey
+  const stepW = new HalfVoxelWorld();
+  for (let x = 0; x <= 30; x++) {
+    for (let z = 0; z <= 30; z++) {
+      stepW.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+      if (x >= 16) {
+        stepW.setBlock(x, 5, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+        stepW.setBlock(x, 6, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false); // +1.0m (2-voxel) ledge
+      }
+    }
+  }
+  const ecoTest = spawnWyomingWildlife(stepW, 777, 15 * VOXEL_SIZE, 15 * VOXEL_SIZE);
+  const wolf = ecoTest.animals[0];
+  wolf.species = 'timber_wolf';
+  wolf.x = 18 * VOXEL_SIZE;
+  wolf.y = 7 * VOXEL_SIZE; // starts atop +1m ledge
+  wolf.z = 15 * VOXEL_SIZE;
+  wolf.vy = 0;
+  wolf.state = 'wander';
+  wolf.targetX = 12 * VOXEL_SIZE; // walk off ledge down to lower tier
+  wolf.targetZ = 15 * VOXEL_SIZE;
+  wolf.stateTimer = 8;
+
+  const deer = ecoTest.animals[1];
+  deer.species = 'deer';
+  deer.x = 12 * VOXEL_SIZE;
+  deer.y = 5 * VOXEL_SIZE;
+  deer.z = 15 * VOXEL_SIZE;
+  deer.vy = 0;
+  deer.state = 'graze';
+  deer.stateTimer = 8;
+
+  const farPlayer = createInitialCharacter(120, 5 * VOXEL_SIZE, 120);
+  let wolfHunted = false;
+  let deerFled = false;
+  for (let i = 0; i < 65; i++) {
+    stepWildlifeAndBirds([wolf, deer], [], stepW, farPlayer, [], 0.05, false, false, true);
+    if ((wolf.state as string) === 'hunt') wolfHunted = true;
+    if ((deer.state as string) === 'flee') deerFled = true;
+  }
+  assert.ok(wolfHunted, 'Timber wolf should actively hunt nearby prey species');
+  assert.ok(deerFled, 'Deer should actively flee from nearby timber wolf');
+  assert.ok(wolf.y < 6.8 * VOXEL_SIZE, `Wolf walking off elevated ledge must drop down smoothly via gravity (y=${wolf.y.toFixed(2)})`);
+
+  // 5. Town NPC lively street wandering stays at street elevation
+  const streetW = new HalfVoxelWorld();
+  for (let x = 0; x <= 60; x++) {
+    for (let z = 0; z <= 60; z++) {
+      streetW.setBlock(x, 6, z, BLOCK_IDS.ASPHALT_HIGHWAY, false);
+    }
+  }
+  const townNpcs = spawnFrontierTownNpcs(streetW, 30 * VOXEL_SIZE, 30 * VOXEL_SIZE);
+  const startPos = townNpcs.map((n) => ({ x: n.x, z: n.z }));
+  for (let i = 0; i < 60; i++) {
+    stepTownNpcsCombat(townNpcs, [], [], streetW, 0.1, farPlayer.x, farPlayer.z);
+  }
+  const anyMoved = townNpcs.some((n, idx) => Math.hypot(n.x - startPos[idx].x, n.z - startPos[idx].z) > 0.25);
+  assert.ok(anyMoved, 'Frontier Town NPCs should actively stroll along Main Street');
+  for (const n of townNpcs) {
+    assert.ok(n.y <= 7.5 * VOXEL_SIZE, `Wandering Town NPC ${n.name} must remain grounded on street`);
+  }
+
+  // 6. Lootable abandoned vehicles generate populated loot grids across all 3 tiers
+  for (const tier of ['car_pickup', 'car_sedan', 'car_ambulance'] as const) {
+    const grid = generateContainerLootGrid(tier, 430720, 12);
+    const items = grid.filter((s) => s !== null);
+    assert.ok(items.length >= 2, `Vehicle loot tier "${tier}" should populate >= 2 salvage items (got ${items.length})`);
+  }
+});
+
+
+
 
 

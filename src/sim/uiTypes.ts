@@ -17,6 +17,7 @@ export type DifficultyMode = 'scavenger' | 'frontier' | 'hardcore';
 
 export interface GameSettings {
   fov: number; // 65..105
+  renderDistanceChunks: number; // 4..10 active LOD0 chunks (LOD rings radiate beyond!)
   mouseSensitivity: number; // 0.35..2.4
   masterVolume: number; // 0..1
   shadowsEnabled: boolean;
@@ -26,6 +27,7 @@ export interface GameSettings {
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   fov: 76,
+  renderDistanceChunks: 6,
   mouseSensitivity: 1.0,
   masterVolume: 0.88,
   shadowsEnabled: true,
@@ -89,6 +91,22 @@ export interface NpcDialogueState {
   quests: FrontierQuest[];
 }
 
+export interface DirectionalDetectionArc {
+  id: number;
+  bearingRad: number; // relative to player forward (0 = ahead, +PI/2 = right, -PI/2 = left, PI = behind)
+  intensity: number; // 0..1 detection fill
+  alerted: boolean;
+}
+
+export interface RaiderChatterSubtitle {
+  id: string;
+  speaker: string;
+  text: string;
+  distanceM: number;
+  bearingDeg: number; // relative to player look
+  alpha: number; // 0..1 fade
+}
+
 export interface HudSnapshot {
   mode: GameMode;
   playMode: PlayMode;
@@ -119,6 +137,10 @@ export interface HudSnapshot {
   accuracyBloomPx: number; // live crosshair spread pixels (~2s post-sprint settle)
   miningProgress: number; // 0..1 Terraria progressive block break bar
   miningBlockName: string | null;
+  searchProgress: number; // 0..1 7DTD-style timed container/vehicle search wait bar
+  searchLabel: string | null;
+  creativeFlying: boolean;
+  creativeNoclip: boolean;
   buildMode: boolean;
   selectedBlockId: number;
   selectedBlockName: string;
@@ -137,6 +159,11 @@ export interface HudSnapshot {
   waypointDistM: number | null;
   raiderDetection: number; // 0..1 stealth meter when spotted by raiders
   raiderAlerted: boolean;
+  detectionArcs: DirectionalDetectionArc[];
+  chatterLines: RaiderChatterSubtitle[];
+  inCave: boolean;
+  sleepFadeAlpha: number;
+  onBicycle: boolean;
   infectedAlive: number;
   infectedEliminated: number;
   raidersAlive: number;

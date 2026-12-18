@@ -107,6 +107,8 @@ export interface CharacterState {
   inFoliage: 'none' | 'grass' | 'leaves';
   underRoof: boolean;
   stealthVisibility: number; // 0.12 (hidden in grass/leaves) .. 1.0 (exposed sprinting)
+  creativeFlying: boolean;
+  creativeNoclip: boolean;
   bio: CharacterBiometrics;
 }
 
@@ -121,7 +123,7 @@ export interface CharacterInput {
   enduranceLevel?: number;
 }
 
-const GRAVITY = 22.0; // crisp grounded gravity
+const GRAVITY = 20.5; // crisp HL2-style gravity paired with DayZ ~0.92m jump arc
 const PLAYER_RADIUS = 0.28; // fits cleanly through 1.0m-1.5m half-voxel doorways!
 
 export function createInitialCharacter(x: number, y: number, z: number, yaw = 0): CharacterState {
@@ -172,6 +174,8 @@ export function createInitialCharacter(x: number, y: number, z: number, yaw = 0)
     inFoliage: 'none',
     underRoof: false,
     stealthVisibility: 0.7,
+    creativeFlying: false,
+    creativeNoclip: false,
     bio: {
       zones: {
         head: mkZone(),
@@ -256,11 +260,8 @@ export function stepCharacterPhysics(
   char.isSwimming = chestInWater || headInWater;
   char.isUnderwater = headInWater;
 
-  // Check vertical ladder climbing (at feet or chest voxel, or immediately adjacent face)
-  const onLadderHere =
-    world.isClimbableAt(pVx, footVy, pVz) ||
-    world.isClimbableAt(pVx, chestVy, pVz) ||
-    world.isClimbableAt(pVx, Math.max(0, footVy - 1), pVz);
+  // Check vertical ladder climbing in WORLD METERS (at feet, torso, and slightly below feet for top-out!)
+  const onLadderHere = world.isClimbableAt(char.x, char.y, char.z);
   char.onLadder = onLadderHere && !char.isSwimming;
 
   // Detect walk-through foliage (tall grass, berry bushes, tree leaves) for drag & stealth cover!
@@ -320,7 +321,8 @@ export function stepCharacterPhysics(
   const foliageDrag = foliageMode === 'leaves' ? 0.68 : foliageMode === 'grass' ? 0.84 : 1.0;
   const surfaceDrag = char.isSwimming ? 0.68 * endMod.swimSpeedMult : char.inWater ? 0.76 : isSnow ? 0.8 : 1.0;
 
-  let baseSpeed = char.stance === 'prone' ? 1.45 : char.stance === 'crouch' ? 2.55 : 4.1;
+  // DayZ grounded pacing (deliberate walk/jog/sprint) with HL2 crisp acceleration & stopping feel
+  let baseSpeed = char.stance === 'prone' ? 1.18 : char.stance === 'crouch' ? 1.92 : 3.18;
   const canSprint =
     input.sprint &&
     char.stance === 'stand' &&
@@ -328,7 +330,7 @@ export function stepCharacterPhysics(
     !char.isSwimming &&
     !char.onLadder &&
     Math.abs(input.moveForward) + Math.abs(input.moveRight) > 0.1;
-  if (canSprint) baseSpeed = 6.1;
+  if (canSprint) baseSpeed = 4.95;
   char.isSprinting = canSprint;
   // ~2.0s post-sprint accuracy settle timer!
   if (canSprint) {
@@ -349,14 +351,32 @@ export function stepCharacterPhysics(
     wishZ /= wishLen;
   }
 
-  // Real traction & inertia coupling: wet bentonite clay slides, water gives fluid swim glide!
-  const grip = char.isSwimming ? 0.55 : char.grounded ? Math.max(0.14, char.surfaceFrictionMu) : 0.2;
-  const accelRate = (13.5 * grip) / Math.max(0.8, 0.7 + char.bio.carriedMassKg * 0.02);
+  // HL2 Source-inspired crisp ground acceleration & snappy friction deceleration + subtle air control
+  const stopping = wishLen <= 1e-4;
   const targetVx = wishX * maxSpeed;
   const targetVz = wishZ * maxSpeed;
-  const blend = 1 - Math.exp(-accelRate * dt);
-  char.vx += (targetVx - char.vx) * blend;
-  char.vz += (targetVz - char.vz) * blend;
+  if (char.isSwimming) {
+    const swimBlend = 1 - Math.exp(-5.8 * dt);
+    char.vx += (targetVx - char.vx) * swimBlend;
+    char.vz += (targetVz - char.vz) * swimBlend;
+  } else if (char.grounded) {
+    const grip = Math.max(0.24, Math.min(1.0, char.surfaceFrictionMu));
+    // Snappy HL2 start/stop traction on dry ground, authentic slip on wet bentonite clay
+    const rate = (stopping ? 18.5 : 15.8) * grip / Math.max(0.85, 0.8 + char.bio.carriedMassKg * 0.014);
+    const blend = 1 - Math.exp(-rate * dt);
+    char.vx += (targetVx - char.vx) * blend;
+    char.vz += (targetVz - char.vz) * blend;
+    if (stopping && Math.hypot(char.vx, char.vz) < 0.04) {
+      char.vx = 0;
+      char.vz = 0;
+    }
+  } else {
+    // HL2 subtle air-strafe responsiveness without breaking momentum
+    const airAccel = stopping ? 1.4 : 4.2;
+    const airBlend = 1 - Math.exp(-airAccel * dt);
+    char.vx += (targetVx - char.vx) * airBlend;
+    char.vz += (targetVz - char.vz) * airBlend;
+  }
 
   // Coyote time + jump buffering + Swimming vertical mobility + 1.0m/1.5m vault & mantle
   if (char.grounded) char.coyoteTimer = 0.11;
@@ -368,14 +388,25 @@ export function stepCharacterPhysics(
   if (char.onLadder) {
     // Clean vertical ladder climb/descend (W/Space climbs up, S/Crouch descends, pitch assists!)
     let climbVel = 0;
-    if (input.jumpHeld || input.moveForward > 0.1) {
-      climbVel = input.moveForward > 0.1 && char.pitch < -0.55 && !input.jumpHeld ? -2.6 : 2.95 * endMod.runSpeedMult;
-    } else if (input.moveForward < -0.1 || char.stance === 'crouch') {
-      climbVel = -2.85;
+    const climbingUp = input.jumpHeld || (input.moveForward > 0.1 && char.pitch >= -0.6);
+    const climbingDown =
+      !input.jumpHeld &&
+      (input.moveForward < -0.1 || char.stance === 'crouch' || (input.moveForward > 0.1 && char.pitch < -0.6));
+    if (climbingUp) {
+      climbVel = 3.25 * endMod.runSpeedMult;
+    } else if (climbingDown) {
+      climbVel = -3.0;
     }
-    char.vy += (climbVel - char.vy) * (1 - Math.exp(-12 * dt));
-    char.vx *= 0.65;
-    char.vz *= 0.65;
+    // Smooth top-out assist: when reaching the top rung while pushing forward/up, lift cleanly onto deck
+    const nearLadderTop = climbingUp && !world.isClimbableAt(char.x, char.y + 0.85, char.z);
+    if (nearLadderTop) {
+      climbVel = Math.max(climbVel, 3.6);
+    }
+    char.vy += (climbVel - char.vy) * (1 - Math.exp(-14 * dt));
+    // Keep crisp control while climbing, but allow stepping cleanly off at top or bottom
+    const horizScale = nearLadderTop ? 0.95 : 0.72;
+    char.vx *= horizScale;
+    char.vz *= horizScale;
     if (Math.abs(char.vy) > 0.25) {
       char.ladderAnimPhase += Math.abs(char.vy) * dt * 2.4;
     }
@@ -411,16 +442,13 @@ export function stepCharacterPhysics(
         char.bio.stamina = Math.max(0, char.bio.stamina - 10 * endMod.sprintDrainMult);
         vaulted = true;
       } else {
-        char.vy = 6.9 * endMod.jumpMult * Math.max(0.75, weightFactor);
+        // DayZ / HL2 consistent grounded jump height: ~0.88m..0.98m peak (reliably clears 0.5m steps & low fences without superhero hops)
+        char.vy = 6.72 * Math.max(0.95, endMod.jumpMult) * Math.max(0.88, weightFactor);
         char.bio.stamina = Math.max(0, char.bio.stamina - 7 * endMod.sprintDrainMult);
       }
       char.grounded = false;
       char.coyoteTimer = 0;
       char.jumpBufferTimer = 0;
-    }
-
-    if (!input.jumpHeld && char.vy > 2.2) {
-      char.vy *= Math.pow(0.45, dt * 10);
     }
 
     char.vy -= (char.inWater ? GRAVITY * 0.45 : GRAVITY) * dt;
@@ -565,32 +593,27 @@ export function stepCharacterPhysics(
     char.bobOffsetX += (targetBobX - char.bobOffsetX) * (1 - Math.exp(-5.5 * dt));
     char.bobOffsetY += (targetBobY - char.bobOffsetY) * (1 - Math.exp(-5.5 * dt));
     char.bobRoll += (targetRoll - char.bobRoll) * (1 - Math.exp(-5.5 * dt));
-  } else if (char.grounded && horizSpeed > 0.22) {
-    // Slow, grounded, incommensurate-harmonic human gait (stride frequency slows naturally with weight/stance)
-    const stanceTempo = char.stance === 'prone' ? 0.62 : char.stance === 'crouch' ? 0.78 : canSprint ? 1.12 : 0.9;
-    const unevenTerrain = underBlockId === BLOCK_IDS.ALPINE_SCREE || underBlockId === BLOCK_IDS.CREEK_GRAVEL ? 1.15 : 1.0;
-    // Slow organic drift breaks any fixed-frequency repetition
-    char.gaitDrift += dt * (0.41 + speedRatio * 0.27);
-    const tempoJitter = 1 + Math.sin(char.gaitDrift * 1.37) * 0.075 + Math.cos(char.gaitDrift * 0.63) * 0.045;
-    const strideRadPerSec = (1.35 + speedRatio * 2.15) * stanceTempo * tempoJitter;
+  } else if (char.grounded && horizSpeed > 0.18) {
+    // DayZ-weighted, heavy-booted human gait: deliberate heel-strike drop & subtle shoulder roll
+    const stanceTempo = char.stance === 'prone' ? 0.58 : char.stance === 'crouch' ? 0.76 : canSprint ? 1.18 : 0.92;
+    const unevenTerrain = underBlockId === BLOCK_IDS.ALPINE_SCREE || underBlockId === BLOCK_IDS.CREEK_GRAVEL ? 1.12 : 1.0;
+    char.gaitDrift += dt * (0.36 + speedRatio * 0.22);
+    const tempoJitter = 1 + Math.sin(char.gaitDrift * 1.25) * 0.045;
+    const strideRadPerSec = (1.55 + speedRatio * 2.45) * stanceTempo * tempoJitter;
     char.gaitPhase += strideRadPerSec * dt;
 
-    // Asymmetric human weight-transfer curve (soft drop on heel strike, smooth rise through mid-stance)
-    const ampScale = (0.014 + speedRatio * 0.022 + fatigue * 0.01) * unevenTerrain * (char.stance === 'crouch' ? 0.68 : 1.0);
+    // Grounded DayZ head-bob curve (noticeable rhythmic weight shift without harsh sprint jitter)
+    const ampScale = (0.015 + speedRatio * 0.024 + fatigue * 0.008) * unevenTerrain * (char.stance === 'crouch' ? 0.65 : 1.0);
     const rawY =
-      Math.sin(char.gaitPhase * 2.0) * 0.65 +
-      Math.sin(char.gaitPhase * 1.0 + 0.6) * 0.22 +
-      Math.cos(char.gaitPhase * 3.0 + char.gaitDrift) * 0.13;
-    const rawX =
-      Math.sin(char.gaitPhase) * 0.8 +
-      Math.sin(char.gaitPhase * 0.5 + char.gaitDrift * 0.7) * 0.2;
-    const rawRoll =
-      Math.sin(char.gaitPhase) * (0.008 + speedRatio * 0.01 + fatigue * 0.008) +
-      Math.sin(char.gaitDrift * 1.1) * 0.0025;
+      Math.sin(char.gaitPhase * 2.0) * 0.72 +
+      Math.sin(char.gaitPhase * 1.0 + 0.55) * 0.20 +
+      Math.cos(char.gaitPhase * 3.0) * 0.08;
+    const rawX = Math.sin(char.gaitPhase) * 0.88 + Math.sin(char.gaitPhase * 0.5) * 0.12;
+    const rawRoll = Math.sin(char.gaitPhase) * (0.009 + speedRatio * 0.011 + fatigue * 0.006);
 
-    char.bobOffsetY += (rawY * ampScale - char.bobOffsetY) * (1 - Math.exp(-7.5 * dt));
-    char.bobOffsetX += (rawX * ampScale * 0.85 - char.bobOffsetX) * (1 - Math.exp(-7.5 * dt));
-    char.bobRoll += (rawRoll - char.bobRoll) * (1 - Math.exp(-6.5 * dt));
+    char.bobOffsetY += (rawY * ampScale - char.bobOffsetY) * (1 - Math.exp(-8.5 * dt));
+    char.bobOffsetX += (rawX * ampScale * 0.78 - char.bobOffsetX) * (1 - Math.exp(-8.5 * dt));
+    char.bobRoll += (rawRoll - char.bobRoll) * (1 - Math.exp(-7.5 * dt));
   } else {
     // Calm living breathing micro-settle when standing still or airborne
     char.gaitDrift += dt * 0.7;
@@ -649,6 +672,107 @@ export function stepCharacterPhysics(
   }
 
   return { stepped, vaulted, landedImpact, foliageRustle, swimStroke };
+}
+
+/**
+ * GMod-style Creative Free Flight & Noclip Controller:
+ * - WASD flies cleanly along the full 3D camera look direction (yaw + pitch)
+ * - Space ascends vertically, Crouch/Ctrl descends vertically, Shift enables 2.4x turbo speed
+ * - Zero voxel collision when creativeNoclip is active (fly smoothly through walls, floors & caves!)
+ */
+export function stepCreativeFlightPhysics(
+  char: CharacterState,
+  input: CharacterInput & { descendHeld?: boolean },
+  world: HalfVoxelWorld,
+  dt: number,
+): void {
+  const cosP = Math.cos(char.pitch);
+  const sinP = Math.sin(char.pitch);
+  const sinY = Math.sin(char.yaw);
+  const cosY = Math.cos(char.yaw);
+
+  // Full 3D camera forward vector + horizontal right vector (exact GMod noclip feel)
+  const fwdX = -sinY * cosP;
+  const fwdY = sinP;
+  const fwdZ = -cosY * cosP;
+  const rightX = cosY;
+  const rightZ = -sinY;
+
+  let wishX = fwdX * input.moveForward + rightX * input.moveRight;
+  let wishY = fwdY * input.moveForward + (input.jumpHeld ? 1 : 0) - (input.descendHeld ? 1 : 0);
+  let wishZ = fwdZ * input.moveForward + rightZ * input.moveRight;
+
+  const len = Math.hypot(wishX, wishY, wishZ);
+  if (len > 1e-4) {
+    wishX /= len;
+    wishY /= len;
+    wishZ /= len;
+  }
+
+  const speed = input.sprint ? 24.0 : 10.5;
+  const accel = 1 - Math.exp(-12 * dt);
+  char.vx += (wishX * speed - char.vx) * accel;
+  char.vy += (wishY * speed - char.vy) * accel;
+  char.vz += (wishZ * speed - char.vz) * accel;
+
+  if (len <= 1e-4 && Math.hypot(char.vx, char.vy, char.vz) < 0.08) {
+    char.vx = 0;
+    char.vy = 0;
+    char.vz = 0;
+  }
+
+  if (char.creativeNoclip) {
+    char.x += char.vx * dt;
+    char.y = Math.max(1.2, Math.min(84.0, char.y + char.vy * dt));
+    char.z += char.vz * dt;
+  } else {
+    const dims = getStanceHeight('stand');
+    if (!collidesAt(world, char.x + char.vx * dt, char.y, char.z, dims.colliderH)) char.x += char.vx * dt;
+    else char.vx = 0;
+    if (!collidesAt(world, char.x, char.y, char.z + char.vz * dt, dims.colliderH)) char.z += char.vz * dt;
+    else char.vz = 0;
+    const ny = Math.max(1.2, Math.min(84.0, char.y + char.vy * dt));
+    if (!collidesAt(world, char.x, ny, char.z, dims.colliderH)) char.y = ny;
+    else char.vy = 0;
+  }
+
+  world.ensureColumn(Math.floor(char.x / 8), Math.floor(char.z / 8));
+  char.grounded = false;
+  char.inWater = false;
+  char.isSwimming = false;
+  char.isUnderwater = false;
+  char.onLadder = false;
+  char.isSprinting = false;
+  char.stance = 'stand';
+  char.eyeHeight += (1.62 - char.eyeHeight) * (1 - Math.exp(-12 * dt));
+  char.bobOffsetX *= Math.exp(-10 * dt);
+  char.bobOffsetY *= Math.exp(-10 * dt);
+  char.bobRoll *= Math.exp(-10 * dt);
+  char.visualStepOffset = 0;
+  char.footstepEmitDb = 0;
+  char.surfaceName = char.creativeNoclip ? 'Creative Noclip Flight' : 'Creative Flight';
+}
+
+/** Keeps Creative Mode players 100% invincible: full limb health, zero bleeding/fractures, max vitals */
+export function applyCreativeInvincibility(char: CharacterState): void {
+  const bio = char.bio;
+  bio.alive = true;
+  bio.bloodMl = 5000;
+  bio.coreTempC = 37.0;
+  bio.wetness = 0;
+  bio.calories = 2500;
+  bio.hydration = 100;
+  bio.stamina = 100;
+  bio.radiationMsv = 0;
+  bio.currentRadRateMsvH = 0;
+  bio.heartRateBpm = 66;
+  bio.adrenaline = 0;
+  char.oxygenPct = 100;
+  for (const z of Object.values(bio.zones)) {
+    z.hp = 100;
+    z.bleeding = 0;
+    z.fractured = false;
+  }
 }
 
 /**

@@ -34,7 +34,7 @@ export const WYTEX_MAGIC = 'WYTX';
 export const WYTEX_HEADER_BYTES = 32;
 export const WYTEX_LUT_BYTES = 256 * 3;
 export const WYTEX_TILE_RES = 16;
-export const WYTEX_TILE_COUNT = 104;
+export const WYTEX_TILE_COUNT = 112;
 export const WYTEX_FLAG_EMISSIVE = 1;
 export const WYTEX_FLAG_CUTOUT = 2;
 export const WYTEX_FLAG_GLASS = 4;
@@ -93,24 +93,24 @@ function clampByte(v: number): number {
  */
 export function buildWyomingMasterLUT(): Uint8Array {
   const lut = new Uint8Array(256 * 3);
-  // 16 domain-native Wyoming base material hue anchors [rMin,gMin,bMin, rMax,gMax,bMax]
+  // 16 DayZ-grounded Wyoming geological/ecological ramps (desaturated filmic olive-slate & weathered earth)
   const ramps: Array<[number, number, number, number, number, number]> = [
-    [42, 43, 45, 166, 164, 158],   // 0: Wind River Granite (cool-neutral stone)
-    [88, 56, 40, 188, 134, 96],    // 1: Red Desert Sandstone / Ironstone
-    [28, 30, 33, 98, 102, 106],    // 2: Columbia Basalt / Asphalt / Charcoal
-    [54, 58, 56, 124, 128, 122],   // 3: Mowry Shale / Wet Bentonite Slate
-    [122, 118, 106, 206, 201, 186],// 4: Madison Limestone / Alkaline Crust
-    [94, 46, 36, 168, 86, 62],     // 5: Powder River Scoria / Hematite Iron
-    [56, 47, 36, 132, 110, 84],    // 6: High Plains Loam / Ranch Dirt
-    [86, 78, 58, 164, 149, 116],   // 7: Sandy Sage Soil / Sandbag Burlap
-    [54, 66, 52, 122, 136, 108],   // 8: Big Sagebrush / Dry Steppe Olive
-    [32, 48, 34, 84, 108, 72],     // 9: Lodgepole & Spruce Conifer Needles
-    [92, 96, 44, 178, 164, 84],    // 10: Quaking Aspen Autumn Gold / Yarrow
-    [66, 48, 34, 154, 118, 82],    // 11: Weathered Pine Lumber & Bark
-    [152, 150, 144, 224, 222, 214],// 12: Aspen White Bark / Snow / Alkali
-    [38, 66, 82, 108, 146, 162],   // 13: Rocky Mountain Snowmelt Creek
-    [68, 92, 62, 146, 164, 82],    // 14: Roll-Front Uranium / Malachite Mineral
-    [136, 58, 24, 222, 148, 64],   // 15: Campfire Ember / Dried Blood / Gold Vein
+    [38, 41, 44, 152, 154, 150],   // 0: Wind River Granite (cool overcast slate stone)
+    [82, 56, 44, 166, 124, 94],    // 1: Red Desert Sandstone / Ironstone (earthy muted ochre)
+    [24, 27, 30, 88, 93, 98],      // 2: Columbia Basalt / Asphalt / Charcoal
+    [48, 54, 53, 114, 120, 116],   // 3: Mowry Shale / Wet Bentonite Slate
+    [114, 113, 104, 192, 190, 178],// 4: Madison Limestone / Alkaline Crust
+    [86, 46, 38, 152, 82, 62],     // 5: Powder River Scoria / Hematite Iron
+    [52, 46, 37, 118, 102, 81],    // 6: High Plains Loam / Ranch Dirt (rich damp earth)
+    [80, 76, 60, 148, 138, 112],   // 7: Sandy Sage Soil / Sandbag Burlap
+    [46, 58, 45, 104, 118, 94],    // 8: Big Sagebrush / Dry Steppe Olive (DayZ Chernarus olive)
+    [26, 42, 30, 72, 92, 64],      // 9: Lodgepole & Spruce Conifer Needles (deep moody pine)
+    [86, 88, 46, 158, 148, 82],    // 10: Quaking Aspen Autumn Gold / Yarrow
+    [60, 46, 34, 138, 108, 78],    // 11: Weathered Pine Lumber & Bark
+    [144, 146, 144, 212, 214, 210],// 12: Aspen White Bark / Snow / Alkali (overcast snow)
+    [34, 58, 72, 92, 126, 140],    // 13: Rocky Mountain Snowmelt Creek (cold mountain teal-slate)
+    [60, 82, 56, 128, 146, 78],    // 14: Roll-Front Uranium / Malachite Mineral
+    [126, 54, 26, 206, 138, 62],   // 15: Campfire Ember / Dried Blood / Gold Vein
   ];
 
   for (let r = 0; r < 16; r++) {
@@ -210,18 +210,22 @@ export function buildWyomingWytexBinary(): Uint8Array {
   const rampIdx = (ramp: number, shade01: number) =>
     ramp * 16 + Math.max(0, Math.min(15, Math.floor(shade01 * 15.99)));
 
-  // 0: Granite
-  writeTile(WYTEX_TILES.GRANITE, [0.82, 0.25, 0.9, 0.75, 0], (x, y) => {
-    const n = hash2d(x, y, 10) * 0.6 + hash2d(x >> 1, y >> 1, 11) * 0.4;
-    const fleck = hash2d(x, y, 12) > 0.88 ? 0.15 : 0;
-    return [rampIdx(0, 0.28 + n * 0.55 - fleck), Math.floor(n * 6), 1, Math.floor(n * 3.9), 0];
+  // 0: Granite (crisp quartz/mica crystal speckles + weathered fracture micro-relief)
+  writeTile(WYTEX_TILES.GRANITE, [0.82, 0.25, 0.9, 0.78, 0], (x, y) => {
+    const n = hash2d(x, y, 10) * 0.55 + hash2d(x >> 1, y >> 1, 11) * 0.45;
+    const crack = ((x + (y >> 1)) % 11 === 0) && n < 0.36;
+    const quartz = hash2d(x, y, 12) > 0.86 ? 0.18 : hash2d(x, y, 13) < 0.12 ? -0.14 : 0;
+    const shade = crack ? 0.14 : Math.max(0.14, Math.min(0.92, 0.28 + n * 0.52 + quartz));
+    return [rampIdx(0, shade), Math.floor(n * 6), 1, crack ? 0 : Math.floor(shade * 3.8), 0];
   });
 
-  // 1: Red Desert Sandstone (stratified horizontal layers)
-  writeTile(WYTEX_TILES.SANDSTONE, [0.88, 0.72, 0.65, 0.7, 0], (x, y) => {
-    const band = Math.sin(y * 0.85 + hash2d(x >> 2, y, 20) * 0.9) * 0.2 + 0.55;
-    const grain = hash2d(x, y, 21) * 0.22;
-    return [rampIdx(1, band + grain - 0.12), Math.floor(grain * 24), 3, Math.floor(band * 3.5), 0];
+  // 1: Red Desert Sandstone (stratified horizontal sedimentary ledges + iron-oxide banding)
+  writeTile(WYTEX_TILES.SANDSTONE, [0.88, 0.72, 0.65, 0.74, 0], (x, y) => {
+    const strata = y % 4 === 0 ? -0.14 : y % 4 === 1 ? 0.08 : 0;
+    const band = Math.sin(y * 0.85 + hash2d(x >> 2, y, 20) * 0.9) * 0.22 + 0.54 + strata;
+    const grain = hash2d(x, y, 21) * 0.2;
+    const shade = Math.max(0.12, Math.min(0.94, band + grain - 0.1));
+    return [rampIdx(1, shade), Math.floor(grain * 24), 3, y % 4 === 0 ? 0 : Math.floor(shade * 3.6), 0];
   });
 
   // 2: Basalt
@@ -249,11 +253,13 @@ export function buildWyomingWytexBinary(): Uint8Array {
     return [rampIdx(5, 0.22 + n * 0.62), 6, 3, Math.floor(n * 3.9), 0];
   });
 
-  // 6: High Plains Loam
-  writeTile(WYTEX_TILES.LOAM, [0.9, 0.85, 0.3, 0.6, 0], (x, y) => {
-    const n = hash2d(x, y, 70) * 0.5 + hash2d(x >> 1, y >> 1, 71) * 0.5;
-    const grass = hash2d(x, y, 72) > 0.72;
-    return [grass ? rampIdx(8, 0.35 + n * 0.4) : rampIdx(6, 0.28 + n * 0.5), 6, 3, Math.floor(n * 3.5), 0];
+  // 6: High Plains Loam (rich organic prairie soil with tufts & tiny river pebbles)
+  writeTile(WYTEX_TILES.LOAM, [0.9, 0.85, 0.3, 0.64, 0], (x, y) => {
+    const n = hash2d(x, y, 70) * 0.52 + hash2d(x >> 1, y >> 1, 71) * 0.48;
+    const grass = hash2d(x, y, 72) > 0.68;
+    const pebble = !grass && hash2d(x, y, 73) > 0.91;
+    if (pebble) return [rampIdx(0, 0.48 + n * 0.22), 5, 1, 3, 0];
+    return [grass ? rampIdx(8, 0.32 + n * 0.46) : rampIdx(6, 0.24 + n * 0.52), 6, 3, Math.floor(n * 3.6), 0];
   });
 
   // 7: Sandy Sage Soil
@@ -262,10 +268,14 @@ export function buildWyomingWytexBinary(): Uint8Array {
     return [rampIdx(7, 0.3 + n * 0.55), 6, 3, Math.floor(n * 3.5), 0];
   });
 
-  // 8: Wet Bentonite Clay (very slick low roughness when wet!)
-  writeTile(WYTEX_TILES.WET_BENTONITE, [0.22, 0.9, 0.25, 0.45, 0], (x, y) => {
-    const n = hash2d(x >> 1, y >> 1, 90) * 0.5 + hash2d(x, y, 91) * 0.3;
-    return [rampIdx(3, 0.16 + n * 0.42), 1, 3, Math.floor(n * 3.0), 0];
+  // 8: Bentonite Clay (crisp matte 16x16 mud/clay with pixel drying cracks — matches voxel pixel-art aesthetic)
+  writeTile(WYTEX_TILES.WET_BENTONITE, [0.76, 0.78, 0.35, 0.62, 0], (x, y) => {
+    const n = hash2d(x, y, 91) * 0.58 + hash2d(x >> 1, y >> 1, 90) * 0.42;
+    const crack = ((x + y * 2) % 7 === 0 && hash2d(x, y, 93) > 0.42) || ((x * 3 - y) % 11 === 0 && hash2d(x, y, 94) > 0.62);
+    const pebble = !crack && hash2d(x, y, 95) > 0.90;
+    if (crack) return [rampIdx(3, 0.14 + n * 0.16), 6, 3, 0, 0];
+    if (pebble) return [rampIdx(0, 0.42 + n * 0.2), 5, 2, 3, 0];
+    return [rampIdx(3, 0.28 + n * 0.36), 5, 3, Math.floor(n * 3.5), 0];
   });
 
   // 9: Alkaline Crust
@@ -388,19 +398,23 @@ export function buildWyomingWytexBinary(): Uint8Array {
     return [rampIdx(11, edge ? 0.14 : 0.26 + grain), 6, 2, edge ? 0 : 2, 0];
   });
 
-  // 28: Cedar Shingle Roof
-  writeTile(WYTEX_TILES.SHINGLE_ROOF, [0.86, 0.7, 0.45, 0.8, 0], (x, y) => {
-    const row = y % 4 === 0;
+  // 28: Cedar Shingle Roof (layered shake bevel highlights + crisp shadow underlap)
+  writeTile(WYTEX_TILES.SHINGLE_ROOF, [0.86, 0.7, 0.45, 0.84, 0], (x, y) => {
+    const rowLip = y % 4 === 0;
+    const rowHighlight = y % 4 === 1;
     const col = ((x + ((y >> 2) * 2)) % 4) === 0;
-    const n = hash2d(x >> 2, y >> 2, 290) * 0.25;
-    return [rampIdx(6, row || col ? 0.14 : 0.32 + n), 6, 2, row ? 0 : 2, 0];
+    const shakeVar = hash2d((x + ((y >> 2) * 2)) >> 2, y >> 2, 290) * 0.26;
+    const fine = hash2d(x, y, 291) * 0.1;
+    const shade = rowLip || col ? 0.12 : Math.min(0.92, 0.3 + shakeVar + fine + (rowHighlight ? 0.1 : 0));
+    return [rampIdx(6, shade), 6, 2, rowLip ? 0 : rowHighlight ? 3 : 2, 0];
   });
 
-  // 29: Poured Concrete
-  writeTile(WYTEX_TILES.CONCRETE, [0.86, 0.55, 0.85, 0.62, 0], (x, y) => {
+  // 29: Poured Concrete (crisp board-formed tie-rod dimples + subtle aggregate)
+  writeTile(WYTEX_TILES.CONCRETE, [0.86, 0.55, 0.85, 0.64, 0], (x, y) => {
     const formLine = y === 0 || y === 8;
-    const n = hash2d(x, y, 300) * 0.22 + hash2d(x >> 2, y >> 2, 301) * 0.16;
-    return [rampIdx(0, formLine ? 0.36 : 0.48 + n), 5, 2, formLine ? 0 : 2, 0];
+    const tieHole = (y === 4 || y === 12) && (x === 4 || x === 12);
+    const n = hash2d(x, y, 300) * 0.2 + hash2d(x >> 2, y >> 2, 301) * 0.16;
+    return [rampIdx(0, tieHole ? 0.22 : formLine ? 0.34 : 0.48 + n), 5, 2, formLine || tieHole ? 0 : 2, 0];
   });
 
   // 30: Structural Steel Beam
@@ -410,11 +424,12 @@ export function buildWyomingWytexBinary(): Uint8Array {
     return [rampIdx(2, rivet ? 0.82 : flange ? 0.55 : 0.34 + hash2d(x, y, 310) * 0.12), 2, 0, flange ? 3 : 1, 0];
   });
 
-  // 31: Corrugated Tin Sheet
-  writeTile(WYTEX_TILES.CORRUGATED_TIN, [0.48, 0.15, 0.6, 0.82, 0], (x, y) => {
-    const wave = Math.sin(x * 1.57) * 0.22 + 0.52;
-    const rust = hash2d(x >> 1, y >> 1, 320) > 0.78;
-    return [rust ? rampIdx(5, 0.36) : rampIdx(0, wave), 3, 1, Math.floor(wave * 3.5), 0];
+  // 31: Corrugated Tin Sheet (sharp sinusoidal ribs + weathered oxidized patina patches)
+  writeTile(WYTEX_TILES.CORRUGATED_TIN, [0.48, 0.15, 0.6, 0.84, 0], (x, y) => {
+    const wave = Math.sin(x * 1.57) * 0.28 + 0.52;
+    const seam = y === 0;
+    const rust = hash2d(x >> 1, y >> 1, 320) > 0.79;
+    return [rust ? rampIdx(5, 0.34 + wave * 0.18) : rampIdx(0, seam ? 0.22 : wave), 3, 1, seam ? 0 : Math.floor(wave * 3.8), 0];
   });
 
   // 32: Lead Radiation Shielding
@@ -1107,6 +1122,79 @@ export function buildWyomingWytexBinary(): Uint8Array {
     if (scorch) return [rampIdx(2, 0.16 + n), 5, 1, 1, 0];
     if (rivet) return [rampIdx(0, 0.88), 2, 0, 3, 0];
     return [rampIdx(0, (seam ? 0.38 : 0.66) + n), 2, 0, seam ? 0 : 2, 0];
+  });
+
+  // 104: Tree Side Branch (cutout deadwood pine limb extending laterally off trunks)
+  writeTile(WYTEX_TILES.TREE_SIDE_BRANCH, [0.88, 0.42, 0.45, 0.72, WYTEX_FLAG_CUTOUT], (x, y) => {
+    const mainStick = Math.abs(y - (8 + Math.round(Math.sin(x * 0.45) * 1.5))) <= (x < 6 ? 1.6 : 1.0);
+    const twigUp = x >= 5 && x <= 11 && Math.abs((y - 7) + (x - 5) * 0.9) < 1.0;
+    const twigDown = x >= 8 && x <= 13 && Math.abs((y - 9) - (x - 8) * 0.8) < 0.9;
+    const knob = x <= 2 && y >= 6 && y <= 10;
+    if (!mainStick && !twigUp && !twigDown && !knob) return [rampIdx(11, 0.25), 5, 1, 0, 1];
+    const n = hash2d(x, y, 1040) * 0.16;
+    return [rampIdx(11, (knob ? 0.22 : twigUp || twigDown ? 0.42 : 0.32) + n), 6, 2, 2, 0];
+  });
+
+  // 105: Cave Limestone Wall (stratified damp subterranean rock with dark fissure crevices)
+  writeTile(WYTEX_TILES.CAVE_STONE, [0.82, 0.36, 0.88, 0.92, 0], (x, y) => {
+    const strata = Math.sin(y * 0.55 + Math.sin(x * 0.4) * 1.1);
+    const crack = (Math.abs((x + y * 0.6) % 9 - 4) < 0.45 && hash2d(x >> 1, y >> 1, 1051) > 0.38) || y % 6 === 0;
+    const n = hash2d(x, y, 1050) * 0.18;
+    if (crack) return [rampIdx(2, 0.08 + n * 0.4), 6, 3, 0, 0];
+    if (strata > 0.35) return [rampIdx(0, 0.38 + n), 4, 2, 3, 0];
+    return [rampIdx(3, 0.26 + n), 5, 2, 2, 0];
+  });
+
+  // 106: Cave Stalactite (cutout hanging mineral dripstone cone tapering downward)
+  writeTile(WYTEX_TILES.STALACTITE, [0.58, 0.28, 0.72, 0.84, WYTEX_FLAG_CUTOUT], (x, y) => {
+    const halfW = Math.max(0.7, (1 - y / 15) * 5.2 + (hash2d(0, y, 1062) - 0.5) * 0.8);
+    if (Math.abs(x - 7.5) > halfW) return [rampIdx(4, 0.5), 4, 1, 0, 1];
+    const rib = Math.abs(x - 7.5) < 1.2 ? 0.14 : 0;
+    const wetTip = y >= 13;
+    const n = hash2d(x, y, 1060) * 0.14;
+    if (wetTip) return [rampIdx(13, 0.72 + n), 1, 0, 3, 0];
+    return [rampIdx(4, 0.48 + rib + n), 3, 1, 2, 0];
+  });
+
+  // 107: Cave Stalagmite (crisp 16x16 mineral limestone/calcite grain matching world voxel texel scale)
+  writeTile(WYTEX_TILES.STALAGMITE, [0.76, 0.34, 0.74, 0.86, 0], (x, y) => {
+    const band = (y + ((x >> 1) % 2)) % 4 === 0 ? 0.10 : 0;
+    const n = hash2d(x, y, 1070) * 0.22;
+    const streak = x % 4 === 1 && hash2d(x, y, 1073) > 0.45 ? 0.12 : 0;
+    return [rampIdx(y < 5 ? 4 : 0, 0.36 + band + streak + n), 5, 1, Math.floor((0.4 + n) * 3.6), 0];
+  });
+
+  // 108: Mossy Cave Stone (damp cavern stone mottled with cave lichen & mineral moss)
+  writeTile(WYTEX_TILES.MOSSY_CAVE_STONE, [0.84, 0.46, 0.82, 0.88, 0], (x, y) => {
+    const moss = hash2d(x >> 1, y >> 1, 1082) > 0.54 && y >= 4;
+    const n = hash2d(x, y, 1080) * 0.16;
+    if (moss) return [rampIdx(8, 0.28 + n), 6, 2, 2, 0];
+    return [rampIdx(3, 0.28 + n), 5, 2, 2, 0];
+  });
+
+  // 109: Wet Cavern Limestone (mineral karst wall with crisp pixel strata)
+  writeTile(WYTEX_TILES.WET_LIMESTONE, [0.64, 0.22, 0.88, 0.86, 0], (x, y) => {
+    const streak = x % 4 === 1 && y > 2;
+    const n = hash2d(x, y, 1090) * 0.16;
+    if (streak) return [rampIdx(13, 0.34 + n), 4, 1, 3, 0];
+    return [rampIdx(0, 0.36 + n), 5, 1, 2, 0];
+  });
+
+  // 110: Banded Dripstone Pillar (warm travertine calcite banding)
+  writeTile(WYTEX_TILES.DRIPSTONE, [0.74, 0.26, 0.78, 0.86, 0], (x, y) => {
+    const band = (y + Math.floor(Math.sin(x * 0.6) * 1.4)) % 4 === 0;
+    const n = hash2d(x, y, 1100) * 0.14;
+    return [rampIdx(band ? 7 : 4, (band ? 0.52 : 0.66) + n), 5, 1, 2, 0];
+  });
+
+  // 111: Cave Quartz Crystal (crisp 16x16 faceted quartz texture used on 3D crystal shard meshes)
+  writeTile(WYTEX_TILES.CAVE_CRYSTAL, [0.38, 0.12, 0.8, 0.9, WYTEX_FLAG_EMISSIVE], (x, y) => {
+    const facet = ((x + y) % 5 === 0) ? 0.16 : ((x * 2 - y + 16) % 7 === 0 ? -0.10 : 0);
+    const tipGlow = y < 5 ? 0.14 : 0;
+    const n = hash2d(x, y, 1110) * 0.14;
+    const v = Math.max(0.45, Math.min(0.98, 0.68 + facet + tipGlow + n));
+    const core = v > 0.86;
+    return [rampIdx(13, v), 2, 0, core ? 3 : 2, core ? 1 : 0];
   });
 
   return buffer;

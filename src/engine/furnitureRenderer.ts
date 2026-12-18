@@ -7,6 +7,7 @@
 
 import * as THREE from 'three';
 import { WorldContainer } from '../sim/prefabs';
+import { applyWorldBoxUVs } from './propsRenderer';
 
 function makePixelMat(baseHex: number, stripeHex: number, roughness = 0.78, metalness = 0.08): THREE.MeshStandardMaterial {
   const c = document.createElement('canvas');
@@ -36,8 +37,10 @@ function makePixelMat(baseHex: number, stripeHex: number, roughness = 0.78, meta
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
   return new THREE.MeshStandardMaterial({ map: tex, roughness, metalness });
 }
 
@@ -56,6 +59,8 @@ export class FurnitureRenderer {
       steel: makePixelMat(0x596268, 0x353c42, 0.42, 0.55),
       rad: makePixelMat(0xb0962c, 0x242624, 0.52, 0.35),
       cloth: makePixelMat(0x6d695c, 0x4f4c42, 0.92, 0.02),
+      bedrollPad: makePixelMat(0x536348, 0x3b4833, 0.92, 0.02),
+      bedrollBlanket: makePixelMat(0x8a6d4b, 0x624d34, 0.92, 0.02),
       glass: new THREE.MeshStandardMaterial({
         color: 0x9ab8c0,
         transparent: true,
@@ -69,7 +74,7 @@ export class FurnitureRenderer {
   private buildMesh(c: WorldContainer): THREE.Group {
     const root = new THREE.Group();
     const box = (w: number, h: number, d: number, y: number, mat: THREE.Material, x = 0, z = 0) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      const m = new THREE.Mesh(applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d), mat);
       m.position.set(x, y, z);
       m.castShadow = true;
       m.receiveShadow = true;
@@ -114,6 +119,14 @@ export class FurnitureRenderer {
       box(0.98, 0.22, 1.74, 0.45, this.mats.cloth);
       box(0.84, 0.16, 0.38, 0.58, this.mats.med, 0, -0.62);
       box(1.08, 0.84, 0.1, 0.42, this.mats.darkWood, 0, -0.92);
+    } else if (c.kind === 'bedroll') {
+      // Unrolled canvas survival sleeping bag / bedroll (sleepable [F], pickupable [G] & re-deployable)
+      box(0.88, 0.08, 1.82, 0.04, this.mats.bedrollPad);
+      box(0.82, 0.09, 1.32, 0.10, this.mats.bedrollBlanket, 0, 0.16);
+      // Rolled canvas bolster pillow + tie straps at head end
+      box(0.76, 0.18, 0.28, 0.13, this.mats.cloth, 0, -0.72);
+      box(0.08, 0.20, 0.30, 0.13, this.mats.darkWood, -0.22, -0.72);
+      box(0.08, 0.20, 0.30, 0.13, this.mats.darkWood, 0.22, -0.72);
     } else if (c.kind === 'couch') {
       // Frontier living room upholstered sofa with backrest, armrests & throw cushion
       box(1.68, 0.26, 0.78, 0.2, this.mats.darkWood);

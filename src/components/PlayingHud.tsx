@@ -128,14 +128,14 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
 
       {/* TOP-LEFT: Biome, Watch-Gated Clock & Moon Phase, Environment */}
-      <div className="fixed left-3.5 top-3 flex flex-col gap-1.5">
-        <div className="flex items-center gap-2.5 border border-[#3a434b]/85 bg-[#0e1318]/86 px-3 py-1.5 font-mono text-[11px]">
-          <span className="font-bold uppercase tracking-wider text-[#e5b567]">
+      <div className="fixed left-3.5 top-3 flex max-w-[calc(50vw-165px)] flex-col gap-1.5">
+        <div className="flex min-w-0 items-center gap-2.5 border border-[#3a434b]/85 bg-[#0e1318]/86 px-3 py-1.5 font-mono text-[11px]">
+          <span className="truncate font-bold uppercase tracking-wider text-[#e5b567]">
             {hud.biomeLabel}
           </span>
           <span className="text-[#4a545d]">|</span>
           {equipables.watchEquipped ? (
-            <span className="flex items-center gap-1.5 text-[#edf2f5]">
+            <span className="flex shrink-0 items-center gap-1.5 text-[#edf2f5]">
               <Watch className="h-3.5 w-3.5 text-[#d4a259]" />
               <span>
                 DAY {hud.dayCount} · {hud.timeOfDayStr}
@@ -151,26 +151,26 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               </span>
             </span>
           ) : (
-            <span className="flex items-center gap-1 text-[#8d99a3]" title="Find a Field Wristwatch to unlock Frontier Time & Moon Phase">
+            <span className="flex shrink-0 items-center gap-1 text-[#8d99a3]" title="Find a Field Wristwatch to unlock Frontier Time & Moon Phase">
               <Watch className="h-3 w-3 opacity-60" />
               NO WATCH
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-3 border border-[#2c343b]/80 bg-[#0d1116]/78 px-3 py-1 font-mono text-[10px] text-[#b4bfc7]">
-          <span className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-2.5 border border-[#2c343b]/80 bg-[#0d1116]/78 px-3 py-1 font-mono text-[10px] text-[#b4bfc7]">
+          <span className="flex shrink-0 items-center gap-1">
             <Thermometer className="h-3 w-3 text-[#7fb2cf]" />
             {hud.ambientTempC.toFixed(0)}°C
           </span>
-          <span className="flex items-center gap-1">
+          <span className="flex shrink-0 items-center gap-1">
             <Wind className="h-3 w-3 text-[#9eb5a8]" />
             {hud.windSpeedMs.toFixed(0)} m/s · {hud.weatherLabel}
           </span>
           {hud.nearestPoi && (
-            <span className="text-[#d4a259]">{hud.nearestPoi}</span>
+            <span className="truncate text-[#d4a259]">{hud.nearestPoi}</span>
           )}
-          <span className="ml-auto uppercase text-[#88949e]">{hud.difficulty}</span>
+          <span className="ml-auto shrink-0 uppercase text-[#88949e]">{hud.difficulty}</span>
         </div>
       </div>
 
@@ -235,7 +235,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
 
         {/* Active Banner Notification */}
         {hud.activeBanner && (
-          <div className="border border-[#d4a259]/80 bg-[#18140e]/92 px-3.5 py-1 font-mono text-[11px] font-semibold tracking-wider text-[#f5e3be]">
+          <div className="max-w-md border border-[#d4a259]/80 bg-[#18140e]/92 px-3 py-1 text-center font-mono text-[10px] font-semibold tracking-wider text-[#f5e3be]">
             {hud.activeBanner}
           </div>
         )}
@@ -327,9 +327,42 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         </button>
       </div>
 
-      {/* CENTER: Dynamic Crosshair (with ~2s Post-Sprint Bloom) + Hitmarker + Mining/Charge/Bow Bars + Crosshair-Only Prompt */}
+      {/* CENTER: Far Cry-style Directional Raider Detection Arcs */}
+      {hud.detectionArcs && hud.detectionArcs.length > 0 && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 h-64 w-64 -translate-x-1/2 -translate-y-1/2">
+          <svg width="256" height="256" viewBox="-128 -128 256 256" className="h-full w-full overflow-visible">
+            {hud.detectionArcs.map((arc) => {
+              const alpha = Math.max(0.2, Math.min(1, arc.intensity));
+              const fillLen = 28 + arc.intensity * 48;
+              const strokeCol = arc.alerted ? '#f04b3c' : '#f2c15e';
+              const deg = (arc.bearingRad * 180) / Math.PI;
+              return (
+                <g key={arc.id} transform={`rotate(${deg})`}>
+                  <path
+                    d={`M ${-fillLen * 0.5} ${-92} A 92 92 0 0 1 ${fillLen * 0.5} ${-92}`}
+                    fill="none"
+                    stroke="rgba(14,18,22,0.55)"
+                    strokeWidth="7"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d={`M ${-fillLen * 0.5} ${-92} A 92 92 0 0 1 ${fillLen * 0.5} ${-92}`}
+                    fill="none"
+                    stroke={strokeCol}
+                    strokeOpacity={alpha}
+                    strokeWidth={arc.alerted ? 5 : 4}
+                    strokeLinecap="round"
+                  />
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+
+      {/* CENTER: Dynamic Crosshair (fades out on ALL aiming: iron sights & optics) */}
       <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2">
-        {!(hud.isAiming && hud.scopeType !== 'iron') && (
+        {!hud.isAiming && (
           <div className="relative h-0 w-0">
             {/* Center dot */}
             <div className="absolute -left-[1.5px] -top-[1.5px] h-[3px] w-[3px] bg-[#f5f1e8]/95 shadow-[0_0_2px_#000]" />
@@ -368,8 +401,27 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           </svg>
         )}
 
+        {/* 7 Days to Die Timed Container / Vehicle Search Wait Bar */}
+        {hud.searchLabel && (hud.searchProgress ?? 0) > 0.005 && (
+          <div className="absolute left-1/2 top-7 w-52 -translate-x-1/2 border border-[#d4a259]/90 bg-[#0e1217]/94 px-2.5 py-1.5 shadow-lg">
+            <div className="mb-1 flex justify-between font-mono text-[10px] font-bold uppercase tracking-wider text-[#f3dfb6]">
+              <span className="truncate">SEARCHING {hud.searchLabel}</span>
+              <span>{Math.round((hud.searchProgress ?? 0) * 100)}%</span>
+            </div>
+            <div className="h-2 w-full bg-[#242c33]">
+              <div
+                className="h-full bg-[#e3b25d] transition-all duration-75"
+                style={{ width: `${Math.min(100, (hud.searchProgress ?? 0) * 100)}%` }}
+              />
+            </div>
+            <div className="mt-1 text-center font-mono text-[8px] uppercase tracking-widest text-[#9aa6b0]">
+              HOLD POSITION · [ESC] CANCEL
+            </div>
+          </div>
+        )}
+
         {/* Progressive Terraria Block Mining Bar */}
-        {hud.miningProgress > 0.01 && (
+        {hud.miningProgress > 0.01 && !(hud.searchLabel && (hud.searchProgress ?? 0) > 0.005) && (
           <div className="absolute left-1/2 top-7 w-40 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/92 px-2 py-1">
             <div className="mb-0.5 flex justify-between font-mono text-[9px] text-[#dce2e7]">
               <span className="truncate">{hud.miningBlockName ?? 'Breaking'}</span>
@@ -425,9 +477,30 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               {lightDef.name}
             </span>
           )}
+          {hud.playMode === 'creative' && (
+            <span
+              className={`border px-2 py-0.5 font-mono text-[9px] font-bold uppercase ${
+                hud.creativeFlying
+                  ? 'border-[#6ec4e8] bg-[#102633]/92 text-[#d4f2ff]'
+                  : 'border-[#5a7585] bg-[#131d24]/90 text-[#b4cddb]'
+              }`}
+            >
+              {hud.creativeFlying ? 'CREATIVE NOCLIP FLIGHT [V]' : 'CREATIVE GODMODE · [V] FLY'}
+            </span>
+          )}
           {hud.onLadder && (
             <span className="border border-[#7aa2bd] bg-[#13202a]/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-[#cde5f5]">
               LADDER [W/S]
+            </span>
+          )}
+          {hud.onBicycle && (
+            <span className="border border-[#d4a259] bg-[#241c11]/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-[#f5dcb3]">
+              TRAIL BIKE · LOOK L/R · [F] DISMOUNT
+            </span>
+          )}
+          {hud.inCave && (
+            <span className="border border-[#6a8194] bg-[#13191f]/90 px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-[#b8cbd9]">
+              LIMESTONE CAVE
             </span>
           )}
           {hud.psilocybinActive && (
@@ -464,7 +537,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             <rect x="18" y="34" width="4.5" height="17" rx="1" fill={zoneColor(z.rightLeg.hp / 100, z.rightLeg.bleeding > 0)} />
           </svg>
 
-          <div className="flex w-44 flex-col gap-1 font-mono">
+          <div className="flex w-52 flex-col gap-1 font-mono">
             <div className="flex items-center justify-between text-[11px]">
               <span className="font-bold text-[#f2ede3]">VITAL {vitalPct}%</span>
               <span className="text-[10px] text-[#9aa6b0]">
@@ -600,6 +673,25 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
         </div>
       </div>
 
+      {/* Directional Raider Chatter Subtitles */}
+      {hud.chatterLines && hud.chatterLines.length > 0 && (
+        <div className="fixed bottom-32 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
+          {hud.chatterLines.slice(0, 2).map((line) => {
+            const dir = line.bearingDeg < -30 ? '← ' : line.bearingDeg > 30 ? ' →' : '';
+            return (
+              <div
+                key={line.id}
+                className="border border-[#8c5244]/80 bg-[#17110f]/90 px-3 py-1 font-mono text-[11px] text-[#f5d5c6]"
+                style={{ opacity: Math.max(0.15, Math.min(1, line.alpha)) }}
+              >
+                <span className="font-bold uppercase text-[#e87f64]">{line.speaker}:</span>{' '}
+                “{line.text}” <span className="text-[9px] text-[#b8978a]">({Math.round(line.distanceM)}m{dir})</span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
       {/* Subtle Bottom-Center Survival Feed (only last 2 messages, fades unobtrusively) */}
       {hud.feedLog.length > 0 && (
         <div className="fixed bottom-20 left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
@@ -612,6 +704,18 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               {msg}
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Bed Sleep Fade-to-Black Overlay */}
+      {hud.sleepFadeAlpha !== undefined && hud.sleepFadeAlpha > 0.01 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#06080b]"
+          style={{ opacity: Math.max(0, Math.min(1, hud.sleepFadeAlpha)) }}
+        >
+          <span className="font-mono text-sm uppercase tracking-[0.35em] text-[#e6d7bd]">
+            RESTING UNTIL MORNING…
+          </span>
         </div>
       )}
     </div>

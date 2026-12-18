@@ -55,8 +55,9 @@ function makeDoorTex(baseHex: number, trimHex: number, accentHex: number): THREE
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.magFilter = THREE.NearestFilter;
-  tex.minFilter = THREE.NearestFilter;
-  tex.generateMipmaps = false;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -77,9 +78,8 @@ export class DoorSceneRenderer {
     scene.add(this.group);
   }
 
-  private createLeafMesh(style: 'pine' | 'iron' | 'vault', heightM: number): THREE.Group {
+  private createLeafMesh(style: 'pine' | 'iron' | 'vault', heightM: number, leafW = VOXEL_SIZE): THREE.Group {
     const pivot = new THREE.Group();
-    const leafW = VOXEL_SIZE;
     const thick = style === 'vault' ? 0.14 : style === 'iron' ? 0.11 : 0.085;
 
     const panel = new THREE.Mesh(this.unitBox, this.mats[style]);
@@ -91,8 +91,8 @@ export class DoorSceneRenderer {
 
     if (style === 'vault') {
       const wheel = new THREE.Mesh(this.unitBox, this.vaultWheelMat);
-      wheel.scale.set(0.18, 0.18, thick + 0.06);
-      wheel.position.set(leafW * 0.58, heightM * 0.52, 0);
+      wheel.scale.set(0.2, 0.2, thick + 0.06);
+      wheel.position.set(leafW * 0.68, heightM * 0.52, 0);
       pivot.add(wheel);
     } else {
       const knob = new THREE.Mesh(this.unitBox, this.handleMat);
@@ -119,6 +119,8 @@ export class DoorSceneRenderer {
       const tr = getBlockTrait(id);
       return Boolean(tr && tr.isSolid && !tr.isDoor);
     };
+    const isVaultDoorId = (id: number): boolean =>
+      id === BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED || id === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN;
 
     // Scan columns around the player for door blocks (group vertical spans in each (vx, vz) column)
     for (let cz = pCz - scanChunkRadius; cz <= pCz + scanChunkRadius; cz++) {
@@ -148,16 +150,35 @@ export class DoorSceneRenderer {
                 }
 
                 const heightM = (topVy - vy + 1) * VOXEL_SIZE;
-                const style: 'pine' | 'iron' | 'vault' =
-                  id === BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED || id === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN
-                    ? 'vault'
-                    : id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN
-                      ? 'iron'
-                      : 'pine';
+                const style: 'pine' | 'iron' | 'vault' = isVaultDoorId(id)
+                  ? 'vault'
+                  : id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN
+                    ? 'iron'
+                    : 'pine';
                 const isOpen = Boolean(tr.doorOpen);
 
-                // Determine jamb hinge orientation cleanly across mid-door height
                 const midVy = vy + Math.floor((topVy - vy) * 0.5);
+                // Detect 3-block wide vault blast doorway: skip center voxel and make 2 symmetrical 1.5-voxel leaves!
+                let leafWidthM = VOXEL_SIZE;
+                if (style === 'vault') {
+                  const vW = isVaultDoorId(world.getBlock(vx - 1, midVy, vz));
+                  const vE = isVaultDoorId(world.getBlock(vx + 1, midVy, vz));
+                  const vN = isVaultDoorId(world.getBlock(vx, midVy, vz - 1));
+                  const vS = isVaultDoorId(world.getBlock(vx, midVy, vz + 1));
+                  // Skip middle column when sandwiched by two vault door columns
+                  if ((vW && vE) || (vN && vS)) continue;
+                  // Outer column of a 3-wide vault blast door -> widen leaf to 1.5 voxels so twin leaves meet cleanly
+                  if (
+                    (vE && isVaultDoorId(world.getBlock(vx + 2, midVy, vz))) ||
+                    (vW && isVaultDoorId(world.getBlock(vx - 2, midVy, vz))) ||
+                    (vS && isVaultDoorId(world.getBlock(vx, midVy, vz + 2))) ||
+                    (vN && isVaultDoorId(world.getBlock(vx, midVy, vz - 2)))
+                  ) {
+                    leafWidthM = VOXEL_SIZE * 1.5;
+                  }
+                }
+
+                // Determine jamb hinge orientation cleanly across mid-door height
                 const wallW = isWallJamb(vx - 1, midVy, vz);
                 const wallE = isWallJamb(vx + 1, midVy, vz);
                 const wallN = isWallJamb(vx, midVy, vz - 1);
@@ -194,7 +215,6 @@ export class DoorSceneRenderer {
                   closedAngle = -Math.PI * 0.5;
                   swingSign = -1;
                 } else {
-                  // Check if doorway runs along Z or X via adjacent door neighbors
                   const doorW = Boolean(getBlockTrait(world.getBlock(vx - 1, midVy, vz))?.isDoor);
                   const doorE = Boolean(getBlockTrait(world.getBlock(vx + 1, midVy, vz))?.isDoor);
                   const doorN = Boolean(getBlockTrait(world.getBlock(vx, midVy, vz - 1))?.isDoor);
@@ -213,12 +233,12 @@ export class DoorSceneRenderer {
                 }
 
                 const openAngle = closedAngle + swingSign * (Math.PI * 0.48);
-                const key = `${vx},${vy},${vz}:${style}:${topVy - vy + 1}`;
+                const key = `${vx},${vy},${vz}:${style}:${topVy - vy + 1}:${Math.round(leafWidthM * 100)}`;
                 active.add(key);
 
                 let node = this.leaves.get(key);
                 if (!node) {
-                  const pivot = this.createLeafMesh(style, heightM);
+                  const pivot = this.createLeafMesh(style, heightM, leafWidthM);
                   pivot.position.set(hingeX, hingeY, hingeZ);
                   pivot.rotation.y = isOpen ? openAngle : closedAngle;
                   this.group.add(pivot);

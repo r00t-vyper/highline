@@ -364,12 +364,13 @@ export class WorldDecalManager {
       const mat = new THREE.MeshStandardMaterial({
         map: tex,
         transparent: true,
-        alphaTest: 0.12,
+        alphaTest: 0.14,
         roughness: 0.45,
         metalness: 0.05,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       });
       mesh = new THREE.Mesh(this.bloodGeo, mat);
       this.bloodGroup.add(mesh);
@@ -382,10 +383,16 @@ export class WorldDecalManager {
       (mesh.material as THREE.MeshStandardMaterial).map = tex;
     }
 
-    mesh.position.set(x + nx * 0.014, y + ny * 0.014, z + nz * 0.014);
-    mesh.lookAt(x + nx * 2, y + ny * 2, z + nz * 2);
-    mesh.rotation.z = (Math.random() - 0.5) * 1.4;
-    const s = scale * (0.78 + Math.random() * 0.52);
+    if (ny > 0.72) {
+      // Flat ground/floor splatter: lay strictly flush on surface with zero gimbal flip or floating
+      mesh.position.set(x, y + 0.012, z);
+      mesh.rotation.set(-Math.PI * 0.5, 0, Math.random() * Math.PI * 2);
+    } else {
+      mesh.position.set(x + nx * 0.014, y + ny * 0.014, z + nz * 0.014);
+      mesh.lookAt(x + nx * 2, y + ny * 2, z + nz * 2);
+      mesh.rotation.z = (Math.random() - 0.5) * 1.4;
+    }
+    const s = scale * (0.76 + Math.random() * 0.46);
     mesh.scale.set(s, s, 1);
     mesh.visible = true;
   }

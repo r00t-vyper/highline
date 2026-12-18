@@ -51,13 +51,128 @@ export interface InfectedArchetypeSpec {
   notes: string;
 }
 
+export type ZombieOutfitId =
+  | 'red_flannel'
+  | 'forest_flannel'
+  | 'work_tunic'
+  | 'ranch_duster'
+  | 'trapper_parka'
+  | 'miner_jacket'
+  | 'sheriff_kevlar'
+  | 'guard_plate'
+  | 'vault_hazmat';
+
+export interface ZombieOutfitSpec {
+  id: ZombieOutfitId;
+  label: string;
+  summary: string;
+  armorTier: 'flannel' | 'hemp_tunic' | 'leather_duster' | 'kevlar_vest' | 'plate_carrier' | 'hazmat_suit';
+  shirtColor: number;
+  pantsColor: number;
+  gearAccentColor: number;
+  pattern: 'flannel' | 'plain' | 'coat' | 'hivis' | 'uniform' | 'camo';
+}
+
+export const ZOMBIE_OUTFITS: Record<ZombieOutfitId, ZombieOutfitSpec> = {
+  red_flannel: {
+    id: 'red_flannel',
+    label: 'Red Plaid Flannel Shirt',
+    summary: 'Heavy frontier wool flannel salvaged from an infected traveler.',
+    armorTier: 'flannel',
+    shirtColor: 0x8a3d34,
+    pantsColor: 0x3b495c,
+    gearAccentColor: 0x6b2f28,
+    pattern: 'flannel',
+  },
+  forest_flannel: {
+    id: 'forest_flannel',
+    label: 'Timberline Green Flannel',
+    summary: 'Warm checkered woodsman flannel offering light scratch protection.',
+    armorTier: 'flannel',
+    shirtColor: 0x3f5e42,
+    pantsColor: 0x453e34,
+    gearAccentColor: 0x304732,
+    pattern: 'flannel',
+  },
+  work_tunic: {
+    id: 'work_tunic',
+    label: 'Woven Frontier Work Tunic',
+    summary: 'Sturdy hand-stitched utility tunic worn across Wyoming ranches.',
+    armorTier: 'hemp_tunic',
+    shirtColor: 0x7c7058,
+    pantsColor: 0x3f3c36,
+    gearAccentColor: 0x91846b,
+    pattern: 'plain',
+  },
+  ranch_duster: {
+    id: 'ranch_duster',
+    label: 'Highline Leather Duster',
+    summary: 'Tough oiled saddle-leather coat that resists bites and cold wind.',
+    armorTier: 'leather_duster',
+    shirtColor: 0x6b472d,
+    pantsColor: 0x354354,
+    gearAccentColor: 0x523520,
+    pattern: 'coat',
+  },
+  trapper_parka: {
+    id: 'trapper_parka',
+    label: 'Insulated Trapper Parka',
+    summary: 'Thick alpine down coat lined with shearling for blizzard survival.',
+    armorTier: 'leather_duster',
+    shirtColor: 0x584d3f,
+    pantsColor: 0x383631,
+    gearAccentColor: 0xa69b86,
+    pattern: 'coat',
+  },
+  miner_jacket: {
+    id: 'miner_jacket',
+    label: 'Hi-Vis Mine Work Jacket',
+    summary: 'Reinforced industrial canvas jacket with reflective safety stripes.',
+    armorTier: 'flannel',
+    shirtColor: 0x46525e,
+    pantsColor: 0x34383d,
+    gearAccentColor: 0xb88b2e,
+    pattern: 'hivis',
+  },
+  sheriff_kevlar: {
+    id: 'sheriff_kevlar',
+    label: 'County Sheriff Kevlar Vest',
+    summary: 'NIJ IIIA soft ballistic vest stripped from a fallen deputy.',
+    armorTier: 'kevlar_vest',
+    shirtColor: 0x6d614c,
+    pantsColor: 0x2c3036,
+    gearAccentColor: 0x2b3036,
+    pattern: 'uniform',
+  },
+  guard_plate: {
+    id: 'guard_plate',
+    label: 'National Guard Plate Carrier',
+    summary: 'Level IV ceramic plate carrier & camo fatigues built for rifle fire.',
+    armorTier: 'plate_carrier',
+    shirtColor: 0x525846,
+    pantsColor: 0x454a3b,
+    gearAccentColor: 0x3f4437,
+    pattern: 'camo',
+  },
+  vault_hazmat: {
+    id: 'vault_hazmat',
+    label: 'NBC Lead-Lined Hazmat Suit',
+    summary: 'Lead-lined protective suit blocking Vault Reactor radiation.',
+    armorTier: 'hazmat_suit',
+    shirtColor: 0x586b4a,
+    pantsColor: 0x394234,
+    gearAccentColor: 0x79d858,
+    pattern: 'plain',
+  },
+};
+
 export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeSpec> = {
   fresh_sprinter: {
     id: 'fresh_sprinter',
     label: 'Fresh Sprinter',
     bodyMassKg: 74,
-    baseSpeedMs: 1.05,
-    chaseSpeedMs: 3.35,
+    baseSpeedMs: 1.24,
+    chaseSpeedMs: 3.92,
     maxHp: 90,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -77,8 +192,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'shambler',
     label: 'Shambler',
     bodyMassKg: 78,
-    baseSpeedMs: 0.62,
-    chaseSpeedMs: 1.32,
+    baseSpeedMs: 0.78,
+    chaseSpeedMs: 1.68,
     maxHp: 115,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -92,14 +207,14 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     shirtColor: 0x5c584e,
     pantsColor: 0x3d3b37,
     gearAccentColor: 0x736b5e,
-    notes: 'High joint stiffness, slow heavy gait, relentless endurance.',
+    notes: 'High joint stiffness, heavy gait, relentless endurance.',
   },
   brisk_jogger: {
     id: 'brisk_jogger',
     label: 'Brisk Walker / Jogger',
     bodyMassKg: 76,
-    baseSpeedMs: 0.92,
-    chaseSpeedMs: 2.45,
+    baseSpeedMs: 1.1,
+    chaseSpeedMs: 2.95,
     maxHp: 100,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -119,8 +234,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'crawler',
     label: 'Crawler / Crippled',
     bodyMassKg: 68,
-    baseSpeedMs: 0.45,
-    chaseSpeedMs: 0.95,
+    baseSpeedMs: 0.56,
+    chaseSpeedMs: 1.18,
     maxHp: 85,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -140,8 +255,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'frail_exposed',
     label: 'Frail / Exposed',
     bodyMassKg: 54,
-    baseSpeedMs: 0.72,
-    chaseSpeedMs: 1.75,
+    baseSpeedMs: 0.88,
+    chaseSpeedMs: 2.15,
     maxHp: 65,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -161,8 +276,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'ranch_heavy',
     label: 'Ranch Hand / Heavy',
     bodyMassKg: 118,
-    baseSpeedMs: 0.78,
-    chaseSpeedMs: 1.92,
+    baseSpeedMs: 0.94,
+    chaseSpeedMs: 2.32,
     maxHp: 160,
     headArmorClass: 0,
     torsoArmorClass: 1,
@@ -182,8 +297,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'winter_trapper',
     label: 'Winter-Clad / Trapper',
     bodyMassKg: 94,
-    baseSpeedMs: 0.7,
-    chaseSpeedMs: 1.78,
+    baseSpeedMs: 0.86,
+    chaseSpeedMs: 2.15,
     maxHp: 135,
     headArmorClass: 1,
     torsoArmorClass: 1,
@@ -204,8 +319,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'miner_industrial',
     label: 'Miner / Industrial',
     bodyMassKg: 92,
-    baseSpeedMs: 0.76,
-    chaseSpeedMs: 1.88,
+    baseSpeedMs: 0.92,
+    chaseSpeedMs: 2.26,
     maxHp: 130,
     headArmorClass: 2,
     torsoArmorClass: 1,
@@ -227,8 +342,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'county_sheriff',
     label: 'County Sheriff / Deputy',
     bodyMassKg: 88,
-    baseSpeedMs: 0.86,
-    chaseSpeedMs: 2.15,
+    baseSpeedMs: 1.02,
+    chaseSpeedMs: 2.58,
     maxHp: 125,
     headArmorClass: 0,
     torsoArmorClass: 3,
@@ -249,8 +364,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'national_guard',
     label: 'National Guard / Military',
     bodyMassKg: 102,
-    baseSpeedMs: 0.84,
-    chaseSpeedMs: 2.08,
+    baseSpeedMs: 0.98,
+    chaseSpeedMs: 2.48,
     maxHp: 150,
     headArmorClass: 4,
     torsoArmorClass: 4,
@@ -272,8 +387,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'uranium_ghoul',
     label: 'Vault Security Ghoul',
     bodyMassKg: 80,
-    baseSpeedMs: 0.88,
-    chaseSpeedMs: 2.55,
+    baseSpeedMs: 1.04,
+    chaseSpeedMs: 2.98,
     maxHp: 145,
     headArmorClass: 0,
     torsoArmorClass: 1,
@@ -317,10 +432,12 @@ export interface ScentNode {
 export interface InfectedEntity {
   id: number;
   archetype: InfectedArchetypeId;
+  outfitId: ZombieOutfitId;
   x: number;
   y: number;
   z: number;
   vx: number;
+  vy?: number;
   vz: number;
   yaw: number;
   hp: number;
@@ -424,6 +541,17 @@ function pickArchetypeForCoord(vx: number, vz: number, r: number): InfectedArche
   return 'national_guard';
 }
 
+function pickOutfitForArchetype(arch: InfectedArchetypeId, id: number): ZombieOutfitId {
+  if (arch === 'county_sheriff') return 'sheriff_kevlar';
+  if (arch === 'national_guard') return 'guard_plate';
+  if (arch === 'miner_industrial') return 'miner_jacket';
+  if (arch === 'winter_trapper') return 'trapper_parka';
+  if (arch === 'ranch_heavy') return id % 2 === 0 ? 'ranch_duster' : 'red_flannel';
+  if (arch === 'uranium_ghoul') return 'vault_hazmat';
+  const civilianPool: ZombieOutfitId[] = ['red_flannel', 'forest_flannel', 'work_tunic', 'ranch_duster'];
+  return civilianPool[Math.abs(id) % civilianPool.length];
+}
+
 function makeInfectedEntity(
   arch: InfectedArchetypeId,
   x: number,
@@ -435,13 +563,16 @@ function makeInfectedEntity(
 ): InfectedEntity {
   const spec = INFECTED_ARCHETYPES[arch];
   const scaledHp = Math.round(spec.maxHp * hpMult);
+  const id = nextInfectedId++;
   return {
-    id: nextInfectedId++,
+    id,
     archetype: arch,
+    outfitId: pickOutfitForArchetype(arch, id),
     x,
     y,
     z,
     vx: 0,
+    vy: 0,
     vz: 0,
     yaw,
     hp: scaledHp,
@@ -497,7 +628,7 @@ export function spawnWyomingInfected(
   hpMult = 1.0,
 ): InfectedEntity[] {
   const list: InfectedEntity[] = [];
-  const targetCount = 6; // Sparse, tense frontier encounters — never crowded or spammy!
+  const targetCount = 10; // Slightly denser frontier encounters while preserving a safe crash buffer
 
   // Deterministic pseudo-random generator
   let s = (seed ^ 0x9e3779b9) >>> 0;
@@ -506,14 +637,14 @@ export function spawnWyomingInfected(
     return s / 4294967296;
   };
 
-  for (let attempt = 0; attempt < 260 && list.length < targetCount; attempt++) {
-    const angle = (list.length / targetCount) * Math.PI * 2 + (rand() - 0.5) * 0.7;
-    const dist = 66 + rand() * 34; // Strictly 66m..100m from crash site — zero immediate ambush at spawn!
+  for (let attempt = 0; attempt < 420 && list.length < targetCount; attempt++) {
+    const angle = (list.length / targetCount) * Math.PI * 2 + (rand() - 0.5) * 0.65;
+    const dist = 68 + rand() * 48; // Strictly outside 65m crash safe buffer with higher outer frontier density
     const candX = spawnX + Math.cos(angle) * dist;
     const candZ = spawnZ + Math.sin(angle) * dist;
 
-    // Enforce >= 22m spacing between infected so exploration feels tense & natural, not clumped
-    if (list.some((other) => Math.hypot(other.x - candX, other.z - candZ) < 22)) continue;
+    // Enforce >= 21m spacing between infected so exploration feels tense & natural
+    if (list.some((other) => Math.hypot(other.x - candX, other.z - candZ) < 21)) continue;
 
     const arch =
       list.length < SURFACE_INFECTED_ARCHETYPES.length
@@ -522,6 +653,8 @@ export function spawnWyomingInfected(
     const height = arch === 'crawler' ? 0.55 : 1.68;
     const spot = findGroundedNpcSpot(world, candX, candZ, 0.3, height, true);
     if (!spot) continue;
+    if (Math.hypot(spot.x - spawnX, spot.z - spawnZ) < 66) continue;
+    if (list.some((other) => Math.hypot(other.x - spot.x, other.z - spot.z) < 20.5)) continue;
 
     // Face them naturally away/perpendicular to spawn on start so player can observe & use stealth!
     const awayYaw = Math.atan2(spot.x - spawnX, spot.z - spawnZ) + (rand() - 0.5) * 1.4;
@@ -585,7 +718,7 @@ export function maintainInfiniteInfected(
   world: HalfVoxelWorld,
   playerX: number,
   playerZ: number,
-  targetAlive = 7,
+  targetAlive = 11,
   hpMult = 1.0,
 ): void {
   // Despawn very distant surface zombies (preserve subterranean cave ghouls)
@@ -602,12 +735,12 @@ export function maintainInfiniteInfected(
   for (const inf of infectedList) if (inf.alive && !inf.isSubterranean) aliveCount++;
   if (aliveCount >= targetAlive) return;
 
-  for (let attempt = 0; attempt < 6 && aliveCount < targetAlive; attempt++) {
+  for (let attempt = 0; attempt < 8 && aliveCount < targetAlive; attempt++) {
     const ang = Math.random() * Math.PI * 2;
-    const dist = 46 + Math.random() * 36;
+    const dist = 42 + Math.random() * 38;
     const cx = playerX + Math.cos(ang) * dist;
     const cz = playerZ + Math.sin(ang) * dist;
-    if (infectedList.some((o) => Math.hypot(o.x - cx, o.z - cz) < 22)) continue;
+    if (infectedList.some((o) => Math.hypot(o.x - cx, o.z - cz) < 18)) continue;
 
     const arch = pickArchetypeForCoord(Math.floor(cx / VOXEL_SIZE), Math.floor(cz / VOXEL_SIZE), Math.random());
     const height = arch === 'crawler' ? 0.55 : 1.68;
@@ -671,6 +804,36 @@ export function sampleOccludedSoundDb(
 }
 
 /**
+ * Immediately triggers retaliation aggro when a zombie is shot or struck in melee,
+ * locking onto the attacker's position and alerting nearby infected within 11m.
+ */
+export function alertInfectedOnAttack(
+  inf: InfectedEntity,
+  attackerX: number,
+  attackerZ: number,
+  allInfected?: InfectedEntity[],
+): void {
+  if (inf.alive) {
+    inf.state = 'chase';
+    inf.targetX = attackerX;
+    inf.targetZ = attackerZ;
+    inf.alertTimer = Math.max(inf.alertTimer, 20);
+    inf.yaw = Math.atan2(attackerX - inf.x, attackerZ - inf.z);
+  }
+  if (allInfected) {
+    for (const peer of allInfected) {
+      if (!peer.alive || peer.id === inf.id) continue;
+      if (Math.hypot(peer.x - inf.x, peer.z - inf.z) <= 11.5) {
+        peer.state = 'chase';
+        peer.targetX = attackerX;
+        peer.targetZ = attackerZ;
+        peer.alertTimer = Math.max(peer.alertTimer, 15);
+      }
+    }
+  }
+}
+
+/**
  * Resolves a ballistic impact against an infected entity's exact anatomical zone & worn armor.
  */
 export function applyInfectedBallisticHit(
@@ -680,9 +843,16 @@ export function applyInfectedBallisticHit(
   armorPenClass: number,
   dirX: number,
   dirZ: number,
+  attackerX?: number,
+  attackerZ?: number,
+  allInfected?: InfectedEntity[],
 ): { stoppedByArmor: boolean; damageDealt: number; killed: boolean; remainingEnergyJ: number } {
   const spec = INFECTED_ARCHETYPES[inf.archetype];
   const zoneArmor = zone === 'head' ? spec.headArmorClass : zone === 'torso' ? spec.torsoArmorClass : 0;
+
+  // Compute attacker fallback direction if caller didn't pass explicit coordinates
+  const aggroX = attackerX ?? inf.x - dirX * 14;
+  const aggroZ = attackerZ ?? inf.z - dirZ * 14;
 
   // Armor check: Level IV plate/helmet stops class <= 3; IIIA Kevlar stops class <= 2; Hard hat stops class <= 1
   if (zoneArmor >= 2 && armorPenClass < zoneArmor) {
@@ -691,7 +861,7 @@ export function applyInfectedBallisticHit(
     inf.hp = Math.max(1, inf.hp - bluntDmg); // armor stop doesn't instantly one-shot
     inf.hitFlashTimer = 0.08;
     inf.staggerTimer = Math.max(inf.staggerTimer, 0.25 * (1 - spec.staggerResistance));
-    inf.state = 'chase';
+    alertInfectedOnAttack(inf, aggroX, aggroZ, allInfected);
     return {
       stoppedByArmor: true,
       damageDealt: bluntDmg,
@@ -716,8 +886,10 @@ export function applyInfectedBallisticHit(
     inf.alive = false;
     inf.koTimer = 0.01;
     killed = true;
+    // Alert nearby peers even on kill!
+    alertInfectedOnAttack(inf, aggroX, aggroZ, allInfected);
   } else {
-    inf.state = 'chase';
+    alertInfectedOnAttack(inf, aggroX, aggroZ, allInfected);
   }
 
   return {
@@ -900,8 +1072,19 @@ export function stepInfectedAI(
           chaseTargetKind = 'player';
           inf.targetX = player.x;
           inf.targetZ = player.z;
-          inf.alertTimer = 7.5;
-          if (inf.state === 'idle' || inf.state === 'investigate') inf.state = 'chase';
+          inf.alertTimer = 8.5;
+          if (inf.state === 'idle' || inf.state === 'investigate') {
+            inf.state = 'chase';
+            // Subtle horde alert spread to nearby infected within 8.5m
+            for (const peer of infectedList) {
+              if (peer.alive && peer.id !== inf.id && peer.state === 'idle' && Math.hypot(peer.x - inf.x, peer.z - inf.z) < 8.5) {
+                peer.state = 'investigate';
+                peer.targetX = player.x;
+                peer.targetZ = player.z;
+                peer.alertTimer = Math.max(peer.alertTimer, 6.0);
+              }
+            }
+          }
         }
       }
 
@@ -940,6 +1123,12 @@ export function stepInfectedAI(
             break;
           }
         }
+      }
+    } else if (!perceived && !playerVulnerable) {
+      // Creative mode: immediately drop any lingering player aggro
+      if (inf.state === 'chase' || inf.state === 'windup' || inf.state === 'investigate') {
+        inf.state = 'idle';
+        inf.alertTimer = 0;
       }
     }
 
@@ -1137,31 +1326,42 @@ export function stepInfectedAI(
           }
         }
 
-        // Exact footprint slab-aware support floor (NEVER teleports onto roofs AND NEVER bounces on edges!)
-        const maxClimb = inf.archetype === 'crawler' ? 0.34 : 0.54;
-        const localFloor = world.getSupportFloorY(stepX, inf.y, stepZ, npcRadius * 0.72, maxClimb);
+        // Exact footprint slab-aware support floor: 1.04m step-up + smooth gravity drop-down
+        const maxClimb = inf.archetype === 'crawler' ? 0.54 : 1.04;
+        const localFloor = world.getSupportFloorY(stepX, inf.y + 0.06, stepZ, npcRadius * 0.72, maxClimb);
         const drop = inf.y - localFloor;
         const climb = localFloor - inf.y;
 
-        if (climb <= maxClimb && drop <= 2.2) {
-          if (!world.collidesBox(stepX, localFloor + 0.02, stepZ, npcRadius, npcHeight)) {
+        if (climb <= maxClimb && drop <= 3.6) {
+          if (!world.collidesBox(stepX, Math.max(inf.y, localFloor) + 0.03, stepZ, npcRadius, npcHeight)) {
             // Smooth velocity integration so direction changes glide instead of snapping!
             const vBlend = 1 - Math.exp(-9.5 * dt);
             inf.vx += (dirX * targetSpeed - inf.vx) * vBlend;
             inf.vz += (dirZ * targetSpeed - inf.vz) * vBlend;
             const tryX = inf.x + inf.vx * dt;
             const tryZ = inf.z + inf.vz * dt;
-            const tryFloor = world.getSupportFloorY(tryX, inf.y, tryZ, npcRadius * 0.72, maxClimb);
-            if (tryFloor - inf.y <= maxClimb && !world.collidesBox(tryX, tryFloor + 0.02, tryZ, npcRadius, npcHeight)) {
+            const tryFloor = world.getSupportFloorY(tryX, inf.y + 0.06, tryZ, npcRadius * 0.72, maxClimb);
+            let activeFloor = localFloor;
+            if (tryFloor - inf.y <= maxClimb && !world.collidesBox(tryX, Math.max(inf.y, tryFloor) + 0.03, tryZ, npcRadius, npcHeight)) {
               inf.x = tryX;
               inf.z = tryZ;
-              inf.y += (tryFloor - inf.y) * (1 - Math.exp(-10 * dt));
+              activeFloor = tryFloor;
             } else {
               inf.x = stepX;
               inf.z = stepZ;
               inf.vx = dirX * targetSpeed;
               inf.vz = dirZ * targetSpeed;
-              inf.y += (localFloor - inf.y) * (1 - Math.exp(-10 * dt));
+            }
+            if (activeFloor > inf.y + 0.02) {
+              inf.y += (activeFloor - inf.y) * (1 - Math.exp(-13 * dt));
+              inf.vy = 0;
+            } else if (inf.y > activeFloor + 0.06) {
+              inf.vy = Math.max(-14, (inf.vy ?? 0) - 18.0 * dt);
+              inf.y = Math.max(activeFloor, inf.y + inf.vy * dt);
+              if (inf.y <= activeFloor + 0.02) inf.vy = 0;
+            } else {
+              inf.y = activeFloor;
+              inf.vy = 0;
             }
             if (Math.abs(offsetAng) > 0.35) {
               inf.steerBias = offsetAng > 0 ? 1 : -1;
@@ -1186,6 +1386,11 @@ export function stepInfectedAI(
         inf.vz *= Math.exp(-10 * dt);
         inf.steerBias *= -1;
         inf.steerHoldTimer = 0.5;
+        const standFloor = world.getSupportFloorY(inf.x, inf.y + 0.06, inf.z, npcRadius * 0.72, 0.54);
+        if (inf.y > standFloor + 0.05) {
+          inf.vy = Math.max(-14, (inf.vy ?? 0) - 18.0 * dt);
+          inf.y = Math.max(standFloor, inf.y + inf.vy * dt);
+        }
       }
 
       // Crawler terrain-slope pitch conformance so prone limbs rest naturally on slopes

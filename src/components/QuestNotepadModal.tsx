@@ -10,7 +10,7 @@ interface QuestNotepadModalProps {
 /**
  * Weathered Pixel-Paper Frontier Notepad [J]
  * Tab 1: Active & Completed Town Quests (Randy, Carol, Dale)
- * Tab 2: Native Wyoming Plants & Fungi Field Guide
+ * Tab 2: Native Frontier Plants & Fungi Field Guide
  */
 export const QuestNotepadModal: React.FC<QuestNotepadModalProps> = ({ quests, onClose }) => {
   const [tab, setTab] = useState<'quests' | 'plants'>('quests');
@@ -37,7 +37,7 @@ export const QuestNotepadModal: React.FC<QuestNotepadModalProps> = ({ quests, on
                 Highline Field Notepad
               </h2>
               <p className="font-mono text-[10px] text-[#bfae92]">
-                Townsfolk Requests & Native Wyoming Flora Notes
+                Townsfolk Requests & Native Frontier Flora Notes
               </p>
             </div>
           </div>

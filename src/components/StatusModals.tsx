@@ -128,6 +128,22 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
           <div>
             <div className="mb-0.5 flex justify-between text-[10px]">
+              <span className="text-[#9aa6b0]">Chunk Render Distance</span>
+              <span className="text-[#e3b469]">{settings.renderDistanceChunks ?? 6} chunks ({(settings.renderDistanceChunks ?? 6) * 8}m)</span>
+            </div>
+            <input
+              type="range"
+              min={4}
+              max={10}
+              step={1}
+              value={settings.renderDistanceChunks ?? 6}
+              onChange={(e) => onUpdateSettings({ renderDistanceChunks: Number(e.target.value) })}
+              className="w-full accent-[#d4a259]"
+            />
+          </div>
+
+          <div>
+            <div className="mb-0.5 flex justify-between text-[10px]">
               <span className="flex items-center gap-1 text-[#9aa6b0]">
                 <Volume2 className="h-3 w-3" />
                 Master Volume

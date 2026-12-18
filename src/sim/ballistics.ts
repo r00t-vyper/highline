@@ -184,6 +184,8 @@ export function stepBallistics(
   dt: number,
   wildlifeList?: WildlifeEntity[],
   birdList?: SkyBirdEntity[],
+  attackerX?: number,
+  attackerZ?: number,
 ): BallisticImpactEvent[] {
   const events: BallisticImpactEvent[] = [];
   const G = 9.81;
@@ -371,6 +373,9 @@ export function stepBallistics(
         p.armorPenClass,
         ndx,
         ndz,
+        attackerX,
+        attackerZ,
+        infectedList,
       );
       events.push({
         type: hitRes.killed ? 'infected_kill' : hitRes.stoppedByArmor ? 'infected_armor_stop' : 'infected_flesh',

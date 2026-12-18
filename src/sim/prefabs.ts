@@ -20,6 +20,7 @@ export type ContainerKind =
   | 'rad_barrel'
   | 'vault_locker'
   | 'bed'
+  | 'bedroll'
   | 'couch'
   | 'coffee_table'
   | 'table';
@@ -33,7 +34,18 @@ export interface WorldContainer {
   z: number;
   yaw: number;
   searchable: boolean;
-  lootTier: 'crash' | 'civilian' | 'medical' | 'grocery' | 'gunshop' | 'military' | 'vault' | 'nuclear';
+  lootTier:
+    | 'crash'
+    | 'civilian'
+    | 'medical'
+    | 'grocery'
+    | 'gunshop'
+    | 'military'
+    | 'vault'
+    | 'nuclear'
+    | 'car_pickup'
+    | 'car_sedan'
+    | 'car_ambulance';
   opened: boolean;
   /** Populated lazily by inventory/worldLoot when first opened or inspected */
   slots: Array<import('./inventory').InventorySlotItem | null> | null;
@@ -44,6 +56,7 @@ export interface WorldPropPlacement {
   kind:
     | 'crashed_plane'
     | 'skeleton'
+    | 'canvas_tent'
     | 'broken_pickup'
     | 'broken_sedan'
     | 'broken_ambulance'
@@ -114,6 +127,68 @@ export function makeProp(
 }
 
 /**
+ * Guarantees a completely unobstructed walkout approach corridor in front of any doorway:
+ * carves headroom (6 half-voxels tall) and steps ground level smoothly outward so terrain
+ * or water NEVER blocks a building door.
+ */
+export function clearDoorApproach(
+  world: HalfVoxelWorld,
+  doorVx: number,
+  floorY: number,
+  doorVz: number,
+  outDx: number,
+  outDz: number,
+  halfWidth = 2,
+  depth = 6,
+  groundBlock: number = BLOCK_IDS.PACKED_RANCH_DIRT,
+): void {
+  const perpX = outDz !== 0 ? 1 : 0;
+  const perpZ = outDx !== 0 ? 1 : 0;
+  for (let d = 1; d <= depth; d++) {
+    const cx = doorVx + outDx * d;
+    const cz = doorVz + outDz * d;
+    // Gentle step-down ramp after the 2-voxel landing
+    const targetGroundY = d <= 2 ? floorY - 1 : Math.max(2, floorY - 1 - Math.floor((d - 2) / 2));
+    for (let w = -halfWidth; w <= halfWidth; w++) {
+      const vx = cx + perpX * w;
+      const vz = cz + perpZ * w;
+      // Preserve any stairs/porch planks already placed right at the doorway threshold (d <= 3)
+      const curFloor = world.getBlock(vx, floorY - 1, vz);
+      const isPorchOrStair =
+        curFloor === BLOCK_IDS.PINE_FLOOR_PLANK ||
+        curFloor === BLOCK_IDS.PINE_STAIRS ||
+        curFloor === BLOCK_IDS.BRICK_STAIRS ||
+        curFloor === BLOCK_IDS.CONCRETE_STAIRS ||
+        curFloor === BLOCK_IDS.COBBLESTONE_STAIRS;
+      if (!isPorchOrStair) {
+        // Fill solid ground underneath if terrain drops off sharply outside the door
+        for (let y = Math.max(2, targetGroundY - 3); y <= targetGroundY; y++) {
+          const b = world.getBlock(vx, y, vz);
+          if (b === BLOCK_IDS.AIR || b === BLOCK_IDS.SNOWMELT_WATER) {
+            world.setBlock(vx, y, vz, y === targetGroundY ? groundBlock : BLOCK_IDS.DRY_BENTONITE_CLAY, false);
+          }
+        }
+        // Carve obstructing hillside/dirt/foliage above the approach path
+        for (let y = targetGroundY + 1; y <= floorY + 5; y++) {
+          const b = world.getBlock(vx, y, vz);
+          if (b !== BLOCK_IDS.AIR && b !== BLOCK_IDS.PINE_STAIRS && b !== BLOCK_IDS.BRICK_STAIRS && b !== BLOCK_IDS.CONCRETE_STAIRS) {
+            world.setBlock(vx, y, vz, BLOCK_IDS.AIR, false);
+          }
+        }
+      } else {
+        // Always clear headroom above porch/stairs so door swing & player head never hit terrain
+        for (let y = floorY; y <= floorY + 5; y++) {
+          const b = world.getBlock(vx, y, vz);
+          if (b !== BLOCK_IDS.AIR && b !== BLOCK_IDS.PINE_DOOR_PANEL && b !== BLOCK_IDS.IRON_DOOR_CLOSED) {
+            world.setBlock(vx, y, vz, BLOCK_IDS.AIR, false);
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
  * Stamps a grounded modular wooden shed (optionally hiding a Doomsday Vault Trapdoor!)
  */
 export function stampBackyardShed(
@@ -155,43 +230,54 @@ export function stampBackyardShed(
       }
     }
   }
-  // Slanted pitched roof using directional cedar/slate roof stairs
+  // Solid pitched gable roof decking with slanted roof stairs on outer eaves only
   for (let x = x0 - 1; x <= x1 + 1; x++) {
     for (let z = z0 - 1; z <= z1 + 1; z++) {
-      if (z <= z0 + 2) {
+      if (z === z0 - 1) {
         world.setBlock(x, floorY + 5, z, BLOCK_IDS.CEDAR_ROOF_STAIRS, false);
         world.setBlockFacing(x, floorY + 5, z, 1);
-      } else if (z >= z0 + 4) {
+      } else if (z === z1 + 1) {
         world.setBlock(x, floorY + 5, z, BLOCK_IDS.CEDAR_ROOF_STAIRS, false);
         world.setBlockFacing(x, floorY + 5, z, 0);
+      } else if (z <= z0 + 1 || z >= z1 - 1) {
+        world.setBlock(x, floorY + 5, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
       } else {
         world.setBlock(x, floorY + 5, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
         world.setBlock(x, floorY + 6, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
       }
     }
   }
-  // Front wooden stair step facing inward toward the shed door (-Z)
-  world.setBlock(x0 + 3, floorY - 1, z1 + 1, BLOCK_IDS.PINE_STAIRS, false);
-  world.setBlockFacing(x0 + 3, floorY - 1, z1 + 1, 0);
-  world.setBlock(x0 + 4, floorY - 1, z1 + 1, BLOCK_IDS.PINE_STAIRS, false);
-  world.setBlockFacing(x0 + 4, floorY - 1, z1 + 1, 0);
-
-  if (hideVaultHatch) {
-    world.setBlock(x0 + 3, floorY - 1, z0 + 2, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+  // Flat doorway landing at floorY - 1 before stepping down
+  for (let lx = x0 + 2; lx <= x0 + 5; lx++) {
+    world.setBlock(lx, floorY - 1, z1 + 1, BLOCK_IDS.PINE_FLOOR_PLANK, false);
+    world.setBlock(lx, floorY - 1, z1 + 2, BLOCK_IDS.PINE_STAIRS, false);
+    world.setBlockFacing(lx, floorY - 1, z1 + 2, 0);
   }
-  // Tool crate flush along back wall
+  clearDoorApproach(world, x0 + 3, floorY, z1, 0, 1, 2, 5);
+
+  // Upgrade vault trapdoor opening to a spacious 2x2 (1m x 1m) hatch so player climbs easily!
+  const hatchVx = x0 + 2;
+  const hatchVz = z0 + 2;
+  if (hideVaultHatch) {
+    for (let dx = 0; dx <= 1; dx++) {
+      for (let dz = 0; dz <= 1; dz++) {
+        world.setBlock(hatchVx + dx, floorY - 1, hatchVz + dz, BLOCK_IDS.VAULT_TRAPDOOR_CLOSED, false);
+      }
+    }
+  }
+  // Tool crate flush along back wall, well clear of the 2x2 hatch
   callbacks.registerContainer(
     makeContainer(
       'crate',
       'Shed Tool Crate',
-      (x0 + 1.45) * VOXEL_SIZE,
+      (x1 - 1.35) * VOXEL_SIZE,
       floorY * VOXEL_SIZE,
       (z0 + 1.45) * VOXEL_SIZE,
       0.08,
       hideVaultHatch ? 'military' : 'civilian',
     ),
   );
-  return { hatchVx: x0 + 3, hatchVz: z0 + 2 };
+  return { hatchVx, hatchVz };
 }
 
 /**
@@ -264,17 +350,19 @@ export function stampSuburbHouse(
   const roofStair = variant % 2 === 0 ? BLOCK_IDS.SLATE_ROOF_STAIRS : BLOCK_IDS.CEDAR_ROOF_STAIRS;
   const ridgeZ = Math.floor((z0 + z1) * 0.5);
 
-  // Slanted stair gable roof with explicit facing toward ridge
+  // Solid pitched gable roof decking with slanted roof stairs strictly along outer eaves
   for (let ry = 0; ry < 4; ry++) {
     const zMin = z0 - 1 + ry;
     const zMax = z1 + 1 - ry;
     if (zMin > zMax) break;
     for (let x = x0 - 1; x <= x1 + 1; x++) {
       for (let z = zMin; z <= zMax; z++) {
-        if (z < ridgeZ && ry < 3) {
+        const isEaveNorth = z === zMin && ry < 3;
+        const isEaveSouth = z === zMax && ry < 3;
+        if (isEaveNorth && z < ridgeZ) {
           world.setBlock(x, floorY + 6 + ry, z, roofStair, false);
           world.setBlockFacing(x, floorY + 6 + ry, z, 1); // rises +Z toward ridge
-        } else if (z > ridgeZ && ry < 3) {
+        } else if (isEaveSouth && z > ridgeZ) {
           world.setBlock(x, floorY + 6 + ry, z, roofStair, false);
           world.setBlockFacing(x, floorY + 6 + ry, z, 0); // rises -Z toward ridge
         } else {
@@ -284,11 +372,20 @@ export function stampSuburbHouse(
     }
   }
 
-  // Front porch steps oriented cleanly toward doorway (-Z)
-  world.setBlock(doorX, floorY - 1, z1 + 1, BLOCK_IDS.PINE_STAIRS, false);
-  world.setBlockFacing(doorX, floorY - 1, z1 + 1, 0);
-  world.setBlock(doorX + 1, floorY - 1, z1 + 1, BLOCK_IDS.PINE_STAIRS, false);
-  world.setBlockFacing(doorX + 1, floorY - 1, z1 + 1, 0);
+  // Flat 2-voxel porch landing flush with floor before exterior steps so player never hits top of door frame!
+  for (let lx = doorX - 1; lx <= doorX + 2; lx++) {
+    world.setBlock(lx, floorY - 1, z1 + 1, BLOCK_IDS.PINE_FLOOR_PLANK, false);
+    world.setBlock(lx, floorY - 1, z1 + 2, BLOCK_IDS.PINE_FLOOR_PLANK, false);
+    for (let hy = 0; hy <= 5; hy++) {
+      world.setBlock(lx, floorY + hy, z1 + 1, BLOCK_IDS.AIR, false);
+      world.setBlock(lx, floorY + hy, z1 + 2, BLOCK_IDS.AIR, false);
+    }
+  }
+  world.setBlock(doorX, floorY - 1, z1 + 3, BLOCK_IDS.PINE_STAIRS, false);
+  world.setBlockFacing(doorX, floorY - 1, z1 + 3, 0);
+  world.setBlock(doorX + 1, floorY - 1, z1 + 3, BLOCK_IDS.PINE_STAIRS, false);
+  world.setBlockFacing(doorX + 1, floorY - 1, z1 + 3, 0);
+  clearDoorApproach(world, doorX, floorY, z1, 0, 1, 2, 6);
 
   // Bookshelf flush along the back interior wall
   world.setBlock(x0 + 1, floorY, z0 + 1, BLOCK_IDS.BOOKSHELF_CABINET, false);

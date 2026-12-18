@@ -12,7 +12,8 @@
  */
 
 import * as THREE from 'three';
-import { INFECTED_ARCHETYPES, InfectedArchetypeId, InfectedEntity } from '../sim/infected';
+import { INFECTED_ARCHETYPES, InfectedArchetypeId, InfectedEntity, ZOMBIE_OUTFITS, ZombieOutfitId } from '../sim/infected';
+import { applyWorldBoxUVs } from './propsRenderer';
 
 interface InfectedTextures {
   face: THREE.CanvasTexture;
@@ -45,7 +46,7 @@ function hexToRgb(hex: number): [number, number, number] {
   return [(hex >> 16) & 255, (hex >> 8) & 255, hex & 255];
 }
 
-function makePixelTex(draw: (ctx: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
+function makePixelTex(draw: (ctx: CanvasRenderingContext2D) => void, repeat = true): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 16;
   c.height = 16;
@@ -56,6 +57,10 @@ function makePixelTex(draw: (ctx: CanvasRenderingContext2D) => void): THREE.Canv
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  if (repeat) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+  }
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
@@ -63,11 +68,11 @@ function makePixelTex(draw: (ctx: CanvasRenderingContext2D) => void): THREE.Canv
   return tex;
 }
 
-function buildArchetypeTextures(arch: InfectedArchetypeId): InfectedTextures {
-  const spec = INFECTED_ARCHETYPES[arch];
-  const [sr, sg, sb] = hexToRgb(spec.shirtColor);
-  const [pr, pg, pb] = hexToRgb(spec.pantsColor);
-  const [gr, gg, gb] = hexToRgb(spec.gearAccentColor);
+function buildArchetypeTextures(arch: InfectedArchetypeId, outfitId: ZombieOutfitId): InfectedTextures {
+  const outfit = ZOMBIE_OUTFITS[outfitId];
+  const [sr, sg, sb] = hexToRgb(outfit.shirtColor);
+  const [pr, pg, pb] = hexToRgb(outfit.pantsColor);
+  const [gr, gg, gb] = hexToRgb(outfit.gearAccentColor);
 
   const hash = (x: number, y: number, salt: number) => {
     let n = (x * 374761 + y * 668265 + salt * 9173) | 0;
@@ -75,48 +80,38 @@ function buildArchetypeTextures(arch: InfectedArchetypeId): InfectedTextures {
     return ((n ^ (n >>> 16)) >>> 0) / 4294967296;
   };
 
-  // 1. Detailed weathered zombie face (pale necrotic mottling, hollow dark eyes, grimace, dirt & blood)
+  // 1. World-scale 8x8 pixel zombie face (0.25m head / 8px = exact 32 px/m matching dirt blocks!)
   const face = makePixelTex((ctx) => {
-    for (let y = 0; y < 16; y++) {
-      for (let x = 0; x < 16; x++) {
+    const isGhoul = arch === 'uranium_ghoul';
+    const pale = arch === 'winter_trapper' ? -12 : arch === 'frail_exposed' ? 8 : 0;
+    for (let y = 0; y < 8; y++) {
+      for (let x = 0; x < 8; x++) {
         const n = hash(x, y, 11);
-        const isGhoul = arch === 'uranium_ghoul';
-        const pale = arch === 'winter_trapper' ? -12 : arch === 'frail_exposed' ? 8 : 0;
-        let r = Math.min(255, Math.max(0, (isGhoul ? 96 : 126) + pale + Math.floor((n - 0.5) * 26)));
-        let g = Math.min(255, Math.max(0, (isGhoul ? 168 : 134) + (arch === 'winter_trapper' ? 14 : 0) + Math.floor((n - 0.5) * 24)));
-        let b = Math.min(255, Math.max(0, (isGhoul ? 88 : 112) + (arch === 'winter_trapper' ? 28 : 0) + Math.floor((n - 0.5) * 22)));
-        // Dark tangled hair along top & temples (ghouls are hairless & scarred)
-        if (!isGhoul && (y < 3 || (y < 5 && (x < 2 || x > 13)))) {
-          r = 42 + Math.floor(n * 18);
-          g = 36 + Math.floor(n * 14);
-          b = 32 + Math.floor(n * 12);
+        let r = Math.min(255, Math.max(0, (isGhoul ? 96 : 126) + pale + Math.floor((n - 0.5) * 24)));
+        let g = Math.min(255, Math.max(0, (isGhoul ? 168 : 134) + (arch === 'winter_trapper' ? 14 : 0) + Math.floor((n - 0.5) * 22)));
+        let b = Math.min(255, Math.max(0, (isGhoul ? 88 : 112) + (arch === 'winter_trapper' ? 28 : 0) + Math.floor((n - 0.5) * 20)));
+        if (!isGhoul && (y < 2 || (y === 2 && (x === 0 || x === 7)))) {
+          r = 42 + Math.floor(n * 18); g = 36 + Math.floor(n * 14); b = 32 + Math.floor(n * 12);
         }
-        // Sunken eye sockets + pale clouded sclera (radioactive green glow on ghouls)
-        if ((y === 6 || y === 7) && ((x >= 3 && x <= 5) || (x >= 10 && x <= 12))) {
-          r = 34; g = isGhoul ? 64 : 28; b = 26;
-          if (y === 6 && (x === 4 || x === 11)) {
+        if (y === 3 && (x === 1 || x === 2 || x === 5 || x === 6)) {
+          r = 34; g = isGhoul ? 68 : 28; b = 26;
+          if (x === 2 || x === 5) {
             r = isGhoul ? 150 : 165; g = isGhoul ? 245 : 158; b = isGhoul ? 110 : 132;
           }
         }
-        // Nose shadow
-        if (y >= 8 && y <= 10 && (x === 7 || x === 8)) {
-          r -= 24; g -= 24; b -= 22;
+        if (y === 4 && (x === 3 || x === 4)) { r -= 22; g -= 22; b -= 20; }
+        if (y === 6 && x >= 2 && x <= 5) {
+          r = 52; g = 22; b = 22;
+          if (x === 3 || x === 5) { r = 186; g = 176; b = 152; }
         }
-        // Snarling jaw & dried blood streaks on chin
-        if (y >= 11 && y <= 13 && x >= 4 && x <= 11) {
-          r = 48; g = 20; b = 20;
-          if (y === 12 && (x === 5 || x === 7 || x === 9 || x === 10)) {
-            r = 188; g = 178; b = 152; // uneven teeth
-          }
-        }
-        if (y >= 13 && x >= 5 && x <= 10 && n > 0.42) {
+        if (y === 7 && x >= 2 && x <= 5 && n > 0.42) {
           r = isGhoul ? 82 : 98; g = isGhoul ? 158 : 22; b = isGhoul ? 54 : 22;
         }
         ctx.fillStyle = `rgb(${Math.max(0, r)},${Math.max(0, g)},${Math.max(0, b)})`;
-        ctx.fillRect(x, y, 1, 1);
+        ctx.fillRect(x * 2, y * 2, 2, 2);
       }
     }
-  });
+  }, false);
 
   // 2. Mottled necrotic skin (back/sides of head & hands)
   const skin = makePixelTex((ctx) => {
@@ -133,23 +128,24 @@ function buildArchetypeTextures(arch: InfectedArchetypeId): InfectedTextures {
     }
   });
 
-  // 3. Textured shirt/jacket (flannel plaid, camo, hi-vis stripes, torn seams, dried blood)
+  // 3. Distinct visible lootable clothing texture (flannel plaid, camo, hi-vis, leather coat, sheriff uniform)
   const shirt = makePixelTex((ctx) => {
-    const isFlannel = arch === 'shambler' || arch === 'ranch_heavy' || arch === 'brisk_jogger' || arch === 'fresh_sprinter';
-    const isCamo = arch === 'national_guard';
-    const isHiVis = arch === 'miner_industrial';
+    const isFlannel = outfit.pattern === 'flannel';
+    const isCamo = outfit.pattern === 'camo';
+    const isHiVis = outfit.pattern === 'hivis';
+    const isCoat = outfit.pattern === 'coat';
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const n = hash(x, y, 37);
+        const n = hash(x, y, 37 + outfitId.length * 7);
         let r = sr + Math.floor((n - 0.5) * 26);
         let g = sg + Math.floor((n - 0.5) * 26);
         let b = sb + Math.floor((n - 0.5) * 26);
 
         if (isFlannel) {
           if (x % 4 === 0 || y % 4 === 0) {
-            r -= 28; g -= 28; b -= 26;
+            r -= 32; g -= 32; b -= 30;
           } else if (x % 4 === 2 && y % 4 === 2) {
-            r += 18; g += 14; b += 10;
+            r += 24; g += 18; b += 14;
           }
         } else if (isCamo) {
           const blob = hash(x >> 1, y >> 1, 91);
@@ -157,13 +153,14 @@ function buildArchetypeTextures(arch: InfectedArchetypeId): InfectedTextures {
           else if (blob > 0.72) { r += 18; g += 16; b += 10; }
         } else if (isHiVis && (y === 5 || y === 6 || y === 11 || y === 12)) {
           r = 212; g = 216; b = 152; // reflective safety strip
+        } else if (isCoat && (y === 0 || y === 1 || x === 7 || x === 8)) {
+          r -= 20; g -= 18; b -= 16; // heavy leather lapel & stitch seam
         }
 
-        // Button placket / collar & torn dirt stains
         if (x === 7 || x === 8) {
-          r -= 16; g -= 16; b -= 16;
+          r -= 14; g -= 14; b -= 14;
         }
-        if (y > 9 && n > 0.78) {
+        if (y > 9 && n > 0.8) {
           r = 86; g = 26; b = 24; // dried grime/blood stain
         }
         ctx.fillStyle = `rgb(${Math.min(255, Math.max(0, r))},${Math.min(255, Math.max(0, g))},${Math.min(255, Math.max(0, b))})`;
@@ -219,23 +216,23 @@ function buildArchetypeTextures(arch: InfectedArchetypeId): InfectedTextures {
 export class InfectedSceneRenderer {
   private readonly nodes = new Map<number, InfectedVisualNode>();
   private readonly parentGroup = new THREE.Group();
-  private readonly textureCache = new Map<InfectedArchetypeId, InfectedTextures>();
+  private readonly textureCache = new Map<string, InfectedTextures>();
 
-  // Shared articulated limb segment geometries
-  private readonly headGeo = new THREE.BoxGeometry(0.25, 0.27, 0.25);
-  private readonly pelvisGeo = new THREE.BoxGeometry(0.36, 0.16, 0.22);
-  private readonly torsoGeo = new THREE.BoxGeometry(0.41, 0.48, 0.23);
-  private readonly upperArmGeo = new THREE.BoxGeometry(0.13, 0.29, 0.13);
-  private readonly forearmGeo = new THREE.BoxGeometry(0.115, 0.28, 0.115);
-  private readonly thighGeo = new THREE.BoxGeometry(0.16, 0.35, 0.16);
-  private readonly shinGeo = new THREE.BoxGeometry(0.14, 0.36, 0.15);
-  private readonly helmetGeo = new THREE.CylinderGeometry(0.17, 0.185, 0.14, 10);
-  private readonly vestGeo = new THREE.BoxGeometry(0.45, 0.42, 0.28);
-  private readonly shadowGeo = new THREE.CircleGeometry(0.4, 16);
+  // Shared articulated limb segment geometries matched to exact 32 px/m world voxel pixel density!
+  private readonly headGeo = new THREE.BoxGeometry(0.25, 0.25, 0.25);
+  private readonly pelvisGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.36, 0.16, 0.22), 0.36, 0.16, 0.22, 0.5);
+  private readonly torsoGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.41, 0.48, 0.23), 0.41, 0.48, 0.23, 0.5);
+  private readonly upperArmGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.13, 0.29, 0.13), 0.13, 0.29, 0.13, 0.5);
+  private readonly forearmGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.115, 0.28, 0.115), 0.115, 0.28, 0.115, 0.5);
+  private readonly thighGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.16, 0.35, 0.16), 0.16, 0.35, 0.16, 0.5);
+  private readonly shinGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.14, 0.36, 0.15), 0.14, 0.36, 0.15, 0.5);
+  private readonly helmetGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.3, 0.13, 0.3), 0.3, 0.13, 0.3, 0.5);
+  private readonly vestGeo = applyWorldBoxUVs(new THREE.BoxGeometry(0.45, 0.42, 0.28), 0.45, 0.42, 0.28, 0.5);
+  private readonly shadowGeo = new THREE.PlaneGeometry(0.72, 0.72);
   private readonly shadowMat = new THREE.MeshBasicMaterial({
     color: 0x0d0c0b,
     transparent: true,
-    opacity: 0.44,
+    opacity: 0.38,
     depthWrite: false,
   });
 
@@ -244,18 +241,19 @@ export class InfectedSceneRenderer {
     scene.add(this.parentGroup);
   }
 
-  private getTextures(arch: InfectedArchetypeId): InfectedTextures {
-    let cached = this.textureCache.get(arch);
+  private getTextures(arch: InfectedArchetypeId, outfitId: ZombieOutfitId): InfectedTextures {
+    const key = `${arch}:${outfitId}`;
+    let cached = this.textureCache.get(key);
     if (!cached) {
-      cached = buildArchetypeTextures(arch);
-      this.textureCache.set(arch, cached);
+      cached = buildArchetypeTextures(arch, outfitId);
+      this.textureCache.set(key, cached);
     }
     return cached;
   }
 
   private buildNode(inf: InfectedEntity): InfectedVisualNode {
     const spec = INFECTED_ARCHETYPES[inf.archetype];
-    const tex = this.getTextures(inf.archetype);
+    const tex = this.getTextures(inf.archetype, inf.outfitId);
 
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
@@ -482,18 +480,12 @@ export class InfectedSceneRenderer {
         continue;
       }
 
-      // Dynamic sun-projected directional ground shadow underneath every NPC!
+      // Tight grounded soft contact shadow directly beneath feet (real directional PCF shadows cast long sun shadows!)
       const isCrawler = inf.archetype === 'crawler';
       node.shadowDisc.visible = true;
-      const relShadowYaw = shadowAng - inf.yaw;
-      const projDist = (isCrawler ? 0.14 : 0.44) * shadowStretch;
-      node.shadowDisc.position.set(
-        Math.sin(relShadowYaw) * projDist,
-        0.022,
-        Math.cos(relShadowYaw) * projDist,
-      );
-      node.shadowDisc.rotation.set(-Math.PI / 2, 0, -relShadowYaw);
-      node.shadowDisc.scale.set(isCrawler ? 1.15 : 0.95, isCrawler ? 1.55 : 0.85 + shadowStretch * 0.65, 1);
+      node.shadowDisc.position.set(0, 0.018, isCrawler ? -0.18 : 0);
+      node.shadowDisc.rotation.set(-Math.PI / 2, 0, 0);
+      node.shadowDisc.scale.set(isCrawler ? 0.92 : 0.72, isCrawler ? 1.25 : 0.72, 1);
 
       node.bodyGroup.rotation.x = 0;
       node.bodyGroup.position.set(0, 0, 0);

@@ -9,9 +9,10 @@
  * - Comprehensive Native Wyoming Plants & Fungi Guide rendered inside the [J] Notepad.
  */
 
+import { BLOCK_IDS } from './catalog';
 import { InfectedEntity, applyInfectedBallisticHit } from './infected';
 import { RaiderEntity, applyRaiderHit } from './raiders';
-import { HalfVoxelWorld } from './voxelWorld';
+import { HalfVoxelWorld, VOXEL_SIZE } from './voxelWorld';
 
 export type QuestStatus = 'available' | 'active' | 'completed';
 
@@ -45,6 +46,11 @@ export interface FrontierNpc {
   idleLines: string[];
   homeX: number;
   homeZ: number;
+  townCenterX?: number;
+  townCenterZ?: number;
+  streetY?: number;
+  vy?: number;
+  routineState?: 'stroll' | 'pause' | 'chat';
   targetX: number;
   targetZ: number;
   patrolTimer: number;
@@ -273,11 +279,52 @@ export function spawnFrontierTownNpcs(
     },
   ];
 
-  return specs.map((s) => {
-    const x = townCenterX + s.ox;
-    const z = townCenterZ + s.oz;
-    world.ensureColumn(Math.floor(x / 8), Math.floor(z / 8));
-    const y = world.getGroundHeightAt(x, z);
+  const isValidStreetSpawn = (wx: number, wz: number): { ok: boolean; y: number } => {
+    world.ensureColumn(Math.floor(wx / 8), Math.floor(wz / 8));
+    const gy = world.getGroundHeightAt(wx, wz);
+    const vx = Math.floor(wx / VOXEL_SIZE);
+    const vz = Math.floor(wz / VOXEL_SIZE);
+    const vy = Math.floor((gy - 0.08) / VOXEL_SIZE);
+    const floorBlk = world.getBlock(vx, vy, vz);
+    // Reject roof tiles, shingles, roof stairs, water, or elevated walls (only spawn on street/plaza/natural ground!)
+    const isStreetOrGround =
+      floorBlk === BLOCK_IDS.ASPHALT_HIGHWAY ||
+      floorBlk === BLOCK_IDS.CRACKED_ASPHALT ||
+      floorBlk === BLOCK_IDS.PACKED_RANCH_DIRT ||
+      floorBlk === BLOCK_IDS.POURED_CONCRETE ||
+      world.isNaturalTerrainBlock(floorBlk);
+    if (!isStreetOrGround) return { ok: false, y: gy };
+    // Verify clear headroom and no solid blocks directly above (prevents spawning inside roofs or clipped in walls)
+    if (world.collidesBox(wx, gy + 0.06, wz, 0.34, 1.75)) return { ok: false, y: gy };
+    // Ensure not perched high above street level (> 1.6m above town center street height)
+    world.ensureColumn(Math.floor(townCenterX / 8), Math.floor(townCenterZ / 8));
+    const centerStreetY = world.getGroundHeightAt(townCenterX, townCenterZ);
+    if (gy > centerStreetY + 1.6) return { ok: false, y: gy };
+    return { ok: true, y: gy };
+  };
+
+  return specs.map((s, idx) => {
+    let x = townCenterX + s.ox;
+    let z = townCenterZ + s.oz;
+    let check = isValidStreetSpawn(x, z);
+    if (!check.ok) {
+      // Spiral search along Main Street & town plaza (z near townCenterZ ± 3m) for clean ground
+      outer: for (let r = 1; r <= 14; r++) {
+        for (let a = 0; a < 12; a++) {
+          const ang = (a / 12) * Math.PI * 2 + idx * 0.5;
+          const cx = townCenterX + Math.cos(ang) * r * 1.4;
+          const cz = townCenterZ + Math.sin(ang) * Math.min(3.0, r * 0.5);
+          const candidate = isValidStreetSpawn(cx, cz);
+          if (candidate.ok) {
+            x = cx;
+            z = cz;
+            check = candidate;
+            break outer;
+          }
+        }
+      }
+    }
+    const y = check.y;
     return {
       id: s.id,
       name: s.name,
@@ -294,9 +341,14 @@ export function spawnFrontierTownNpcs(
       idleLines: s.idleLines,
       homeX: x,
       homeZ: z,
+      townCenterX,
+      townCenterZ,
+      streetY: y,
+      vy: 0,
+      routineState: idx % 2 === 0 ? 'stroll' : 'pause',
       targetX: x,
       targetZ: z,
-      patrolTimer: 3 + (s.name.length % 4),
+      patrolTimer: 2.5 + (s.name.length % 4),
       stridePhase: 0,
       moveSpeed: 0,
       isAiming: false,
@@ -329,8 +381,27 @@ export function stepTownNpcsCombat(
   raiders: RaiderEntity[],
   world: HalfVoxelWorld,
   dt: number,
+  playerX?: number,
+  playerZ?: number,
 ): TownNpcShotEvent[] {
   const shots: TownNpcShotEvent[] = [];
+
+  const isWalkableTownSurface = (wx: number, wy: number, wz: number, streetBaseY: number): boolean => {
+    if (wy > streetBaseY + 1.65) return false; // Never climb roofs or upper stories
+    const vx = Math.floor(wx / VOXEL_SIZE);
+    const vz = Math.floor(wz / VOXEL_SIZE);
+    const vy = Math.max(0, Math.floor((wy - 0.06) / VOXEL_SIZE));
+    const blk = world.getBlock(vx, vy, vz);
+    if (
+      blk === BLOCK_IDS.CEDAR_SHINGLE_ROOF ||
+      blk === BLOCK_IDS.CORRUGATED_TIN_SHEET ||
+      blk === BLOCK_IDS.SNOWMELT_WATER
+    ) {
+      return false;
+    }
+    if (world.getBlock(vx, vy + 1, vz) === BLOCK_IDS.SNOWMELT_WATER) return false;
+    return true;
+  };
 
   for (const npc of npcs) {
     if (npc.muzzleFlashTimer > 0) npc.muzzleFlashTimer = Math.max(0, npc.muzzleFlashTimer - dt);
@@ -423,40 +494,129 @@ export function stepTownNpcsCombat(
 
     npc.isAiming = false;
     npc.patrolTimer -= dt;
+    const centerX = npc.townCenterX ?? npc.homeX;
+    const centerZ = npc.townCenterZ ?? npc.homeZ;
+    const streetBaseY = npc.streetY ?? npc.y;
+
+    // Polite attention when player walks right up to chat
+    const nearPlayer =
+      playerX !== undefined &&
+      playerZ !== undefined &&
+      Math.hypot(playerX - npc.x, playerZ - npc.z) < 3.4;
+
+    if (nearPlayer) {
+      npc.moveSpeed = 0;
+      const lookYaw = Math.atan2(playerX! - npc.x, playerZ! - npc.z);
+      let dyaw = lookYaw - npc.yaw;
+      while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+      while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+      npc.yaw += dyaw * Math.min(1, dt * 5.2);
+      continue;
+    }
+
     if (npc.patrolTimer <= 0) {
-      npc.patrolTimer = 4 + Math.random() * 5;
-      const ang = Math.random() * Math.PI * 2;
-      const rad = 1.5 + Math.random() * 3.8;
-      npc.targetX = npc.homeX + Math.cos(ang) * rad;
-      npc.targetZ = npc.homeZ + Math.sin(ang) * rad;
+      const roll = Math.random();
+      if (npc.routineState === 'stroll' && roll < 0.58) {
+        // Pause to look around or chat with a nearby townsfolk neighbor
+        npc.routineState = roll < 0.28 ? 'chat' : 'pause';
+        npc.patrolTimer = 2.6 + Math.random() * 4.2;
+      } else {
+        // Pick a lively waypoint along Main Street, storefronts, or town plaza
+        npc.routineState = 'stroll';
+        npc.patrolTimer = 5.5 + Math.random() * 6.5;
+        if (Math.random() < 0.65) {
+          // Stroll along Main Street corridor
+          npc.targetX = centerX + (Math.random() * 2 - 1) * 14.5;
+          npc.targetZ = centerZ + (Math.random() * 2 - 1) * 4.5;
+        } else {
+          // Visit storefront porch / plaza near home post
+          const ang = Math.random() * Math.PI * 2;
+          const rad = 2.2 + Math.random() * 6.5;
+          npc.targetX = npc.homeX + Math.cos(ang) * rad;
+          npc.targetZ = npc.homeZ + Math.sin(ang) * rad;
+        }
+      }
+    }
+
+    if (npc.routineState === 'pause' || npc.routineState === 'chat') {
+      npc.moveSpeed = 0;
+      if (npc.routineState === 'chat') {
+        // Turn gently toward closest neighbor within 6m
+        let bestMate: FrontierNpc | null = null;
+        let bestMateD = 6.0;
+        for (const other of npcs) {
+          if (other.id === npc.id) continue;
+          const d = Math.hypot(other.x - npc.x, other.z - npc.z);
+          if (d < bestMateD) {
+            bestMateD = d;
+            bestMate = other;
+          }
+        }
+        if (bestMate) {
+          const chatYaw = Math.atan2(bestMate.x - npc.x, bestMate.z - npc.z);
+          let dyaw = chatYaw - npc.yaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          npc.yaw += dyaw * Math.min(1, dt * 3.8);
+        }
+      }
+      continue;
     }
 
     const dx = npc.targetX - npc.x;
     const dz = npc.targetZ - npc.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.45) {
-      const ang = Math.atan2(dx, dz);
-      const speed = 1.05;
-      const nx = npc.x + Math.sin(ang) * speed * dt;
-      const nz = npc.z + Math.cos(ang) * speed * dt;
-      world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
-      const floorY = world.getSupportFloorY(nx, npc.y, nz, 0.26, 0.52);
-      if (Math.abs(floorY - npc.y) <= 0.52 && !world.collidesBox(nx, floorY + 0.03, nz, 0.26, 1.72)) {
-        npc.x = nx;
-        npc.z = nz;
-        npc.y += (floorY - npc.y) * Math.min(1, dt * 10);
-        let dyaw = ang - npc.yaw;
-        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-        npc.yaw += dyaw * Math.min(1, dt * 5.0);
-        npc.moveSpeed = speed;
-        npc.stridePhase += speed * dt * 2.5;
-      } else {
+    if (dist > 0.55) {
+      const baseAng = Math.atan2(dx, dz);
+      const speed = 1.18;
+      const steerOffsets = [0, 0.55, -0.55, 1.15, -1.15, 1.75, -1.75];
+      let moved = false;
+      for (const off of steerOffsets) {
+        const ang = baseAng + off;
+        const nx = npc.x + Math.sin(ang) * speed * dt;
+        const nz = npc.z + Math.cos(ang) * speed * dt;
+        world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
+        const floorY = world.getSupportFloorY(nx, npc.y + 0.06, nz, 0.26, 0.58);
+        const climb = floorY - npc.y;
+        const drop = npc.y - floorY;
+        if (
+          climb <= 0.58 &&
+          drop <= 1.8 &&
+          isWalkableTownSurface(nx, floorY, nz, streetBaseY) &&
+          !world.collidesBox(nx, Math.max(npc.y, floorY) + 0.03, nz, 0.28, 1.72)
+        ) {
+          npc.x = nx;
+          npc.z = nz;
+          if (floorY > npc.y + 0.02) {
+            npc.y += (floorY - npc.y) * Math.min(1, dt * 12);
+            npc.vy = 0;
+          } else if (npc.y > floorY + 0.05) {
+            npc.vy = Math.max(-12, (npc.vy ?? 0) - 18.0 * dt);
+            npc.y = Math.max(floorY, npc.y + npc.vy * dt);
+            if (npc.y <= floorY + 0.02) npc.vy = 0;
+          } else {
+            npc.y = floorY;
+            npc.vy = 0;
+          }
+          let dyaw = ang - npc.yaw;
+          while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+          while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+          npc.yaw += dyaw * Math.min(1, dt * 5.2);
+          npc.moveSpeed = speed;
+          npc.stridePhase += speed * dt * 2.5;
+          moved = true;
+          break;
+        }
+      }
+      if (!moved) {
         npc.moveSpeed = 0;
-        npc.patrolTimer = 0.3;
+        npc.routineState = 'pause';
+        npc.patrolTimer = 1.4;
       }
     } else {
       npc.moveSpeed = 0;
+      npc.routineState = 'pause';
+      npc.patrolTimer = 2.2 + Math.random() * 3.0;
     }
   }
 

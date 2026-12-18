@@ -16,56 +16,132 @@ export class BicycleSceneRenderer {
     rearWheel: THREE.Group;
     pedalAssembly: THREE.Group;
     handlebarAssembly: THREE.Group;
+    seat: THREE.Mesh;
   }>();
 
-  private readonly frameMat = new THREE.MeshStandardMaterial({
-    color: 0x9b322a, // Frontier red enamel
-    roughness: 0.42,
-    metalness: 0.35,
-  });
-  private readonly tireMat = new THREE.MeshStandardMaterial({
-    color: 0x222426,
-    roughness: 0.88,
-  });
-  private readonly spokeMat = new THREE.MeshStandardMaterial({
-    color: 0xb5bac0,
-    roughness: 0.3,
-    metalness: 0.8,
-  });
-  private readonly seatMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1a1a,
-    roughness: 0.75,
-  });
-  private readonly metalMat = new THREE.MeshStandardMaterial({
-    color: 0xd8dde2,
-    roughness: 0.32,
-    metalness: 0.75,
-  });
+  private readonly frameMat: THREE.MeshStandardMaterial;
+  private readonly tireMat: THREE.MeshStandardMaterial;
+  private readonly spokeMat: THREE.MeshStandardMaterial;
+  private readonly seatMat: THREE.MeshStandardMaterial;
+  private readonly metalMat: THREE.MeshStandardMaterial;
 
   constructor(scene: THREE.Scene) {
+    this.frameMat = new THREE.MeshStandardMaterial({
+      map: this.makePixelTex(16, [132, 46, 38], 14, 101),
+      roughness: 0.48,
+      metalness: 0.32,
+    });
+    this.tireMat = new THREE.MeshStandardMaterial({
+      map: this.makePixelTex(16, [34, 36, 38], 10, 202),
+      roughness: 0.9,
+    });
+    this.spokeMat = new THREE.MeshStandardMaterial({
+      map: this.makePixelTex(16, [170, 176, 182], 12, 303),
+      roughness: 0.36,
+      metalness: 0.72,
+    });
+    this.seatMat = new THREE.MeshStandardMaterial({
+      map: this.makePixelTex(16, [30, 28, 28], 10, 404),
+      roughness: 0.82,
+    });
+    this.metalMat = new THREE.MeshStandardMaterial({
+      map: this.makePixelTex(16, [196, 200, 204], 14, 505),
+      roughness: 0.38,
+      metalness: 0.68,
+    });
     scene.add(this.group);
+  }
+
+  private makePixelTex(
+    size: number,
+    baseRgb: [number, number, number],
+    variance: number,
+    seed: number,
+  ): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d')!;
+    let s = seed | 0;
+    const rnd = () => {
+      s = (Math.imul(s, 1664525) + 1013904223) | 0;
+      return ((s >>> 0) % 1000) / 1000;
+    };
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        const d = Math.round((rnd() - 0.5) * variance * 2);
+        const r = Math.max(0, Math.min(255, baseRgb[0] + d));
+        const g = Math.max(0, Math.min(255, baseRgb[1] + d));
+        const b = Math.max(0, Math.min(255, baseRgb[2] + d));
+        ctx.fillStyle = `rgb(${r},${g},${b})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.NearestMipmapLinearFilter;
+    return tex;
+  }
+
+  private makeBox(w: number, h: number, d: number, mat: THREE.Material): THREE.Mesh {
+    const geo = new THREE.BoxGeometry(w, h, d);
+    const uv = geo.attributes.uv as THREE.BufferAttribute;
+    // Match 32 texels/m (0.5m per 16px tile) so pixels never stretch or shrink
+    const scales: Array<[number, number]> = [
+      [d / 0.5, h / 0.5],
+      [d / 0.5, h / 0.5],
+      [w / 0.5, d / 0.5],
+      [w / 0.5, d / 0.5],
+      [w / 0.5, h / 0.5],
+      [w / 0.5, h / 0.5],
+    ];
+    for (let f = 0; f < 6; f++) {
+      const [su, sv] = scales[f];
+      for (let k = 0; k < 4; k++) {
+        const idx = f * 4 + k;
+        uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+      }
+    }
+    uv.needsUpdate = true;
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
   }
 
   private buildWheel(): THREE.Group {
     const wheel = new THREE.Group();
-    // Blocky polygonal rim + knobby tire
-    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.065, 12), this.tireMat);
+    // Blocky 8-sided voxel-style knobby tire ring (no overly smooth round wheel)
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.065, 8), this.tireMat);
     tire.rotation.z = Math.PI / 2;
     tire.castShadow = true;
     wheel.add(tire);
 
-    // Hub
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.08, 8), this.metalMat);
-    hub.rotation.z = Math.PI / 2;
+    const hub = this.makeBox(0.085, 0.065, 0.065, this.metalMat);
     wheel.add(hub);
 
     // Blocky spokes (crossbars)
     for (let i = 0; i < 4; i++) {
-      const sp = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.58, 0.012), this.spokeMat);
+      const sp = this.makeBox(0.016, 0.58, 0.016, this.spokeMat);
       sp.rotation.x = (i * Math.PI) / 4;
       wheel.add(sp);
     }
     return wheel;
+  }
+
+  /** Welds a rectangular pixel-scaled frame tube cleanly between exact 3D joints a and b */
+  private connectTube(a: THREE.Vector3, b: THREE.Vector3, thick: number, mat: THREE.Material): THREE.Mesh {
+    const dir = new THREE.Vector3().subVectors(b, a);
+    const len = dir.length();
+    const mesh = this.makeBox(thick, len + thick * 0.35, thick, mat);
+    mesh.position.addVectors(a, b).multiplyScalar(0.5);
+    if (len > 1e-5) {
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+    }
+    return mesh;
   }
 
   private createBikeMesh(): {
@@ -74,80 +150,99 @@ export class BicycleSceneRenderer {
     rearWheel: THREE.Group;
     pedalAssembly: THREE.Group;
     handlebarAssembly: THREE.Group;
+    seat: THREE.Mesh;
   } {
     const root = new THREE.Group();
 
-    // Diamond Frame Tubes
-    const topTube = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.58), this.frameMat);
-    topTube.position.set(0, 0.65, 0.04);
-    topTube.rotation.x = 0.08;
-    root.add(topTube);
+    // Shared exact 3D structural joint coordinates (all tubes weld cleanly with ZERO gaps!)
+    const rearAxle = new THREE.Vector3(0, 0.32, -0.58);
+    const rearAxleL = new THREE.Vector3(-0.055, 0.32, -0.58);
+    const rearAxleR = new THREE.Vector3(0.055, 0.32, -0.58);
+    const bb = new THREE.Vector3(0, 0.32, -0.10);
+    const bbL = new THREE.Vector3(-0.048, 0.32, -0.10);
+    const bbR = new THREE.Vector3(0.048, 0.32, -0.10);
+    const seatCluster = new THREE.Vector3(0, 0.68, -0.24);
+    const seatClusterL = new THREE.Vector3(-0.036, 0.66, -0.24);
+    const seatClusterR = new THREE.Vector3(0.036, 0.66, -0.24);
+    const seatTop = new THREE.Vector3(0, 0.80, -0.28);
+    const headTop = new THREE.Vector3(0, 0.72, 0.38);
+    const headBottom = new THREE.Vector3(0, 0.56, 0.43);
+    const forkCrownL = new THREE.Vector3(-0.055, 0.56, 0.43);
+    const forkCrownR = new THREE.Vector3(0.055, 0.56, 0.43);
+    const frontAxle = new THREE.Vector3(0, 0.32, 0.54);
+    const frontAxleL = new THREE.Vector3(-0.055, 0.32, 0.54);
+    const frontAxleR = new THREE.Vector3(0.055, 0.32, 0.54);
+    const stemTop = new THREE.Vector3(0, 0.87, 0.34);
 
-    const downTube = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.64), this.frameMat);
-    downTube.position.set(0, 0.48, 0.06);
-    downTube.rotation.x = -0.68;
-    root.add(downTube);
+    // Welded Diamond Main Triangle + Head Tube + Seat Post
+    root.add(this.connectTube(seatCluster, headTop, 0.042, this.frameMat)); // Top tube
+    root.add(this.connectTube(bb, headBottom, 0.044, this.frameMat)); // Down tube
+    root.add(this.connectTube(bb, seatCluster, 0.042, this.frameMat)); // Seat tube
+    root.add(this.connectTube(headBottom, headTop, 0.048, this.frameMat)); // Head tube
+    root.add(this.connectTube(seatCluster, seatTop, 0.03, this.metalMat)); // Seat post
 
-    const seatTube = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.52), this.frameMat);
-    seatTube.position.set(0, 0.52, -0.22);
-    seatTube.rotation.x = 0.32;
-    root.add(seatTube);
+    // Bottom bracket shell & rear triangle (dual chainstays + dual seatstays!)
+    const bbShell = this.makeBox(0.11, 0.06, 0.06, this.metalMat);
+    bbShell.position.copy(bb);
+    root.add(bbShell);
+    root.add(this.connectTube(bbL, rearAxleL, 0.026, this.frameMat));
+    root.add(this.connectTube(bbR, rearAxleR, 0.026, this.frameMat));
+    root.add(this.connectTube(seatClusterL, rearAxleL, 0.024, this.frameMat));
+    root.add(this.connectTube(seatClusterR, rearAxleR, 0.024, this.frameMat));
 
-    const chainStays = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.45), this.frameMat);
-    chainStays.position.set(0, 0.32, -0.42);
-    root.add(chainStays);
+    // Fork crown + dual front fork blades welded right into the front axle!
+    const forkCrown = this.makeBox(0.13, 0.042, 0.046, this.metalMat);
+    forkCrown.position.copy(headBottom);
+    root.add(forkCrown);
+    root.add(this.connectTube(forkCrownL, frontAxleL, 0.028, this.metalMat));
+    root.add(this.connectTube(forkCrownR, frontAxleR, 0.028, this.metalMat));
 
-    // Saddle / Seat
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.05, 0.22), this.seatMat);
-    seat.position.set(0, 0.78, -0.26);
-    seat.castShadow = true;
+    // Saddle / Seat seated directly atop seatTop
+    const seat = this.makeBox(0.14, 0.052, 0.24, this.seatMat);
+    seat.position.set(seatTop.x, seatTop.y + 0.02, seatTop.z + 0.02);
     root.add(seat);
 
-    // Wheels
+    // Knobby Blocky Wheels anchored cleanly on rearAxle & frontAxle
     const rearWheel = this.buildWheel();
-    rearWheel.position.set(0, 0.32, -0.62);
+    rearWheel.position.copy(rearAxle);
     root.add(rearWheel);
 
-    const frontFork = new THREE.Group();
-    frontFork.position.set(0, 0.32, 0.58);
     const frontWheel = this.buildWheel();
-    frontFork.add(frontWheel);
+    frontWheel.position.copy(frontAxle);
+    root.add(frontWheel);
 
-    const forkBlades = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.48, 0.03), this.metalMat);
-    forkBlades.position.set(0, 0.22, 0);
-    frontFork.add(forkBlades);
-    root.add(frontFork);
-
-    // Handlebars
+    // Connected Handlebar & Stem Assembly (hidden when mounted so FP viewmodel is the ONLY handlebar)
     const handlebarAssembly = new THREE.Group();
-    handlebarAssembly.position.set(0, 0.88, 0.42);
+    handlebarAssembly.add(this.connectTube(headTop, stemTop, 0.032, this.metalMat));
 
-    const stem = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.16, 0.03), this.metalMat);
-    stem.position.set(0, -0.06, 0);
-    handlebarAssembly.add(stem);
-
-    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.03, 0.03), this.metalMat);
+    const bar = this.makeBox(0.58, 0.032, 0.032, this.metalMat);
+    bar.position.copy(stemTop);
     handlebarAssembly.add(bar);
 
-    const leftGrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.04), this.seatMat);
-    leftGrip.position.set(-0.24, 0, 0);
-    const rightGrip = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.04), this.seatMat);
-    rightGrip.position.set(0.24, 0, 0);
+    const leftGrip = this.makeBox(0.125, 0.044, 0.044, this.seatMat);
+    leftGrip.position.set(stemTop.x - 0.24, stemTop.y, stemTop.z);
+    const rightGrip = this.makeBox(0.125, 0.044, 0.044, this.seatMat);
+    rightGrip.position.set(stemTop.x + 0.24, stemTop.y, stemTop.z);
     handlebarAssembly.add(leftGrip, rightGrip);
     root.add(handlebarAssembly);
 
-    // Pedals & Crank
+    // Pedals & Crank anchored directly onto the Bottom Bracket!
     const pedalAssembly = new THREE.Group();
-    pedalAssembly.position.set(0, 0.32, -0.12);
-    const crank = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.18, 0.03), this.metalMat);
-    const leftPedal = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.02, 0.07), this.seatMat);
-    leftPedal.position.set(-0.11, 0.08, 0);
-    const rightPedal = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.02, 0.07), this.seatMat);
-    rightPedal.position.set(0.11, -0.08, 0);
-    pedalAssembly.add(crank, leftPedal, rightPedal);
+    pedalAssembly.position.copy(bb);
+    const chainRing = this.makeBox(0.018, 0.14, 0.14, this.metalMat);
+    chainRing.position.set(0.056, 0, 0);
+    const leftCrank = this.makeBox(0.02, 0.14, 0.024, this.metalMat);
+    leftCrank.position.set(-0.072, 0.055, 0);
+    const rightCrank = this.makeBox(0.02, 0.14, 0.024, this.metalMat);
+    rightCrank.position.set(0.072, -0.055, 0);
+    const leftPedal = this.makeBox(0.09, 0.026, 0.07, this.seatMat);
+    leftPedal.position.set(-0.115, 0.11, 0);
+    const rightPedal = this.makeBox(0.09, 0.026, 0.07, this.seatMat);
+    rightPedal.position.set(0.115, -0.11, 0);
+    pedalAssembly.add(chainRing, leftCrank, rightCrank, leftPedal, rightPedal);
     root.add(pedalAssembly);
 
-    return { root, frontWheel, rearWheel, pedalAssembly, handlebarAssembly };
+    return { root, frontWheel, rearWheel, pedalAssembly, handlebarAssembly, seat };
   }
 
   sync(bicycles: BicycleEntity[]): void {
@@ -163,6 +258,10 @@ export class BicycleSceneRenderer {
 
       meshData.root.position.set(b.x, b.y, b.z);
       meshData.root.rotation.set(0, b.yaw, b.leanRoll, 'YXZ');
+
+      // Eliminate double handlebars when mounted: first-person viewmodel renders the handlebars & hands
+      meshData.handlebarAssembly.visible = !b.mounted;
+      meshData.seat.visible = !b.mounted;
 
       // Rotate wheels with spokePhase
       meshData.frontWheel.rotation.x = b.spokePhase;

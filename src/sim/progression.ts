@@ -34,7 +34,7 @@ export const SKILL_META: Record<
   hunting: {
     label: 'Hunting & Tracking',
     shortLabel: 'HUNT',
-    description: 'More venison, hides, and cleaner vitals hits on Wyoming game.',
+    description: 'More venison, hides, and cleaner vitals hits on Highline game.',
     color: '#d99a4a',
   },
   zombies: {
@@ -103,7 +103,7 @@ export const BACKPACK_TIERS: Record<BackpackTierId, BackpackTierDef> = {
     name: 'Canvas Trail Daypack',
     slots: 18,
     carryBonusKg: 8,
-    summary: '18 grid slots — waxed Wyoming canvas hiking pack.',
+    summary: '18 grid slots — waxed Highline canvas hiking pack.',
   },
   hemp_rucksack: {
     id: 'hemp_rucksack',
@@ -124,7 +124,7 @@ export const BACKPACK_TIERS: Record<BackpackTierId, BackpackTierDef> = {
     name: 'Expedition Alpine Pack',
     slots: 32,
     carryBonusKg: 24,
-    summary: '32 grid slots — high-capacity Tetons frame pack from vaults.',
+    summary: '32 grid slots — high-capacity Alpine ridge frame pack from vaults.',
   },
 };
 
@@ -173,7 +173,7 @@ export const ARMOR_TIERS: Record<ArmorTierId, ArmorTierDef> = {
   },
   leather_duster: {
     id: 'leather_duster',
-    name: 'Wyoming Saddle Duster',
+    name: 'Highline Saddle Duster',
     damageReduction: 0.28,
     radProtection: 0.12,
     cloBonus: 0.95,

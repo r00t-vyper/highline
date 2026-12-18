@@ -8,7 +8,7 @@
  */
 
 import { BLOCK_IDS, MeleeWeaponId } from './catalog';
-import { InfectedArchetypeId } from './infected';
+import { InfectedArchetypeId, ZOMBIE_OUTFITS, ZombieOutfitId } from './infected';
 import {
   addItemToGrid,
   createEmptyGrid,
@@ -74,7 +74,7 @@ export const FIREARM_DISPLAY_LABELS: Record<string, string> = {
   wpn_12ga_pump: '870 12ga Pump Shotgun',
   wpn_3030_lever: 'Model 94 .30-30 Lever Carbine',
   wpn_357_revolver: 'Security-Six .357 Revolver',
-  wpn_ar15_556: 'M4A1 5.56mm Guard Carbine',
+  wpn_ar15_556: 'Guardline 5.56mm Carbine',
   wpn_9mm_pistol: 'M9 9mm Field Pistol',
   wpn_mp5_smg: 'MP5A3 9mm Submachine Gun',
   wpn_dbl_12ga: 'Coach 12ga Double-Barrel',
@@ -90,7 +90,7 @@ export const FIREARM_HOTBAR_LABELS: Record<string, string> = {
   wpn_12ga_pump: '12ga Pump',
   wpn_3030_lever: '.30-30 Lever',
   wpn_357_revolver: '.357 Rev',
-  wpn_ar15_556: '5.56 M4A1',
+  wpn_ar15_556: '5.56 Guard',
   wpn_9mm_pistol: '9mm Pistol',
   wpn_mp5_smg: 'MP5 SMG',
   wpn_dbl_12ga: 'Coach 12ga',
@@ -122,7 +122,10 @@ export type ContainerLootTier =
   | 'weed_stash'
   | 'silo_crate'
   | 'vault_locker'
-  | 'raider_cache';
+  | 'raider_cache'
+  | 'car_pickup'
+  | 'car_sedan'
+  | 'car_ambulance';
 
 export function generateContainerLootGrid(
   tier: ContainerLootTier,
@@ -342,6 +345,46 @@ export function generateContainerLootGrid(
     return grid;
   }
 
+  if (tier === 'car_pickup' || tier === 'car_sedan' || tier === 'car_ambulance') {
+    if (tier === 'car_ambulance') {
+      addItemToGrid(grid, makeMedicalInventoryItem('bandage', 2 + Math.floor(rng() * 2)));
+      addItemToGrid(grid, makeMedicalInventoryItem('splint', 1 + (rng() < 0.5 ? 1 : 0)));
+      addItemToGrid(grid, makeMedicalInventoryItem('painkillers', 2));
+      addItemToGrid(grid, makeMedicalInventoryItem('ki_tablet', 1));
+      addItemToGrid(grid, makeMaterialInventoryItem('iron', 'Salvaged Auto Scrap', 2 + Math.floor(rng() * 2), '#7a828a', 'IRN'));
+      if (rng() < 0.5) {
+        addItemToGrid(
+          grid,
+          makeEquipableInventoryItem('light', 'flashlight', 'EMT Field Flashlight', 'Press [L] to illuminate dark nights and caves.'),
+        );
+      }
+      return grid;
+    }
+    if (tier === 'car_pickup') {
+      addItemToGrid(grid, makeMaterialInventoryItem('iron', 'Truck Scrap & Bolts', 3 + Math.floor(rng() * 3), '#7a828a', 'IRN'));
+      addItemToGrid(grid, makeMeleeInventoryItem(rng() < 0.5 ? 'crowbar' : 'hatchet'));
+      if (rng() < 0.65) addItemToGrid(grid, makeMedicalInventoryItem('ration', 1));
+      if (rng() < 0.55) addItemToGrid(grid, makeMedicalInventoryItem('water_bottle', 1));
+      if (rng() < 0.45) addItemToGrid(grid, makeAmmoInventoryItem(rng() < 0.5 ? 'shotgun12ga' : 'rifle3006', 8 + Math.floor(rng() * 6)));
+      if (rng() < 0.25) {
+        const wpn = rng() < 0.5 ? 'wpn_3030_lever' : 'wpn_12ga_pump';
+        addItemToGrid(grid, makeWeaponInventoryItem(wpn, FIREARM_DISPLAY_LABELS[wpn]));
+      }
+      return grid;
+    }
+    // car_sedan
+    addItemToGrid(grid, makeMaterialInventoryItem('cloth', 'Seat Upholstery Cloth', 2 + Math.floor(rng() * 2), '#a89c88', 'CLT'));
+    addItemToGrid(grid, makeMaterialInventoryItem('iron', 'Car Trunk Scrap', 2 + Math.floor(rng() * 2), '#7a828a', 'IRN'));
+    if (rng() < 0.65) addItemToGrid(grid, makeMedicalInventoryItem('water_bottle', 1));
+    if (rng() < 0.55) addItemToGrid(grid, makeMedicalInventoryItem('bandage', 1));
+    if (rng() < 0.45) addItemToGrid(grid, makeMedicalInventoryItem('ration', 1));
+    if (rng() < 0.35) addItemToGrid(grid, makeAmmoInventoryItem('pistol9mm', 8 + Math.floor(rng() * 8)));
+    if (rng() < 0.22) {
+      addItemToGrid(grid, makeWeaponInventoryItem('wpn_9mm_pistol', FIREARM_DISPLAY_LABELS.wpn_9mm_pistol));
+    }
+    return grid;
+  }
+
   // Default house_dresser
   addItemToGrid(grid, makeMaterialInventoryItem('cloth', 'Clean Cloth', 2 + Math.floor(rng() * 3), '#b5a894', 'CLT'));
   if (rng() < 0.45) addItemToGrid(grid, makeMedicalInventoryItem('bandage', 1));
@@ -363,7 +406,7 @@ export function generateContainerLootGrid(
       makeEquipableInventoryItem(
         'armor',
         rng() < 0.5 ? 'flannel' : 'leather_duster',
-        rng() < 0.5 ? 'Heavy Wool Flannel' : 'Wyoming Saddle Duster',
+        rng() < 0.5 ? 'Heavy Wool Flannel' : 'Highline Saddle Duster',
         'Frontier outerwear for cold weather and scratch resistance.',
       ),
     );
@@ -386,6 +429,7 @@ export function generateCorpseLootGrid(
   kind: CorpseLootKind,
   entityId: number,
   archetype?: InfectedArchetypeId,
+  outfitId?: ZombieOutfitId,
 ): Array<InventorySlotItem | null> {
   const rng = seededRand(entityId * 7919 + kind.length * 313);
   const grid = createEmptyGrid(8);
@@ -461,7 +505,12 @@ export function generateCorpseLootGrid(
     return grid;
   }
 
-  // Infected zombie corpse
+  // Infected zombie corpse: ALWAYS includes the visible clothing worn by this zombie!
+  const outfit = outfitId ? ZOMBIE_OUTFITS[outfitId] : ZOMBIE_OUTFITS.red_flannel;
+  addItemToGrid(
+    grid,
+    makeEquipableInventoryItem('armor', outfit.armorTier, outfit.label, outfit.summary),
+  );
   addItemToGrid(grid, makeMaterialInventoryItem('cloth', 'Torn Cloth', 1 + (rng() < 0.5 ? 1 : 0), '#9c9282', 'CLT'));
   if (rng() < 0.65) addItemToGrid(grid, makeAmmoInventoryItem('pistol9mm', 4 + Math.floor(rng() * 6)));
   if (rng() < 0.45) addItemToGrid(grid, makeMedicalInventoryItem('bandage', 1));
