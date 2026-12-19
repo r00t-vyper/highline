@@ -43,7 +43,17 @@ import {
   WORLD_VY,
   packEnvField,
 } from './voxelWorld';
-import { FIREARM_DISPLAY_LABELS, WorldLootItem, createWorldLootItem } from './worldLoot';
+import {
+  EXPANSION_BIOME_REGISTRY,
+  EXPANSION_ITEM_REGISTRY,
+  type ExpansionBiomeId,
+} from './ironAshfallRegistry';
+import {
+  FIREARM_DISPLAY_LABELS,
+  WorldLootItem,
+  createWorldLootItem,
+  rollExpansionLootForContainer,
+} from './worldLoot';
 
 export type WeatherPreset =
   | 'clear'
@@ -62,7 +72,8 @@ export type BiomeId =
   | 'river_meadow'
   | 'red_badlands'
   | 'alpine_ridge'
-  | 'frontier_town';
+  | 'frontier_town'
+  | ExpansionBiomeId;
 
 export const BIOME_LABELS: Record<BiomeId, string> = {
   conifer_forest: 'Timberline Conifer Forest',
@@ -71,6 +82,12 @@ export const BIOME_LABELS: Record<BiomeId, string> = {
   red_badlands: 'Red Mesa Badlands',
   alpine_ridge: 'Highline Alpine Ridge',
   frontier_town: 'Highline Frontier Town',
+  scorched_timber_burn: EXPANSION_BIOME_REGISTRY.scorched_timber_burn.name,
+  alkali_salt_flats: EXPANSION_BIOME_REGISTRY.alkali_salt_flats.name,
+  peat_bog_mire: EXPANSION_BIOME_REGISTRY.peat_bog_mire.name,
+  alpine_talus_ridge: EXPANSION_BIOME_REGISTRY.alpine_talus_ridge.name,
+  ashfall_exclusion_zone: EXPANSION_BIOME_REGISTRY.ashfall_exclusion_zone.name,
+  flooded_quarry_flats: EXPANSION_BIOME_REGISTRY.flooded_quarry_flats.name,
 };
 
 export interface ClimateState {
@@ -415,6 +432,18 @@ export function getBiomeAt(vx: number, vz: number, seed = activeWorldSeed): Biom
   const elevField = fbm2D(wx * 0.0034, wz * 0.0034, seed + 401, 3);
   const tempField = fbm2D(wx * 0.0029 + 41.3, wz * 0.0029 - 22.1, seed + 467, 3);
   const moistField = fbm2D(wx * 0.0036 - 17.4, wz * 0.0036 + 53.8, seed + 521, 3);
+  const anomField = fbm2D(wx * 0.0027 - 83.2, wz * 0.0027 + 29.7, seed + 613, 3);
+
+  // Outer Iron & Ashfall expansion biomes (keep starter plane crash clearing gentle & natural!)
+  const distFromOrigin = Math.hypot(vx - 120, vz - 120);
+  if (distFromOrigin > 140) {
+    if (anomField > 0.72 && tempField > 0.50) return 'ashfall_exclusion_zone';
+    if (anomField > 0.63 && elevField > 0.54) return 'alpine_talus_ridge';
+    if (anomField > 0.61 && moistField < 0.42 && tempField > 0.52) return 'scorched_timber_burn';
+    if (anomField < 0.30 && moistField > 0.58) return 'peat_bog_mire';
+    if (anomField < 0.33 && tempField > 0.54 && moistField < 0.43) return 'alkali_salt_flats';
+    if (anomField < 0.34 && elevField < 0.45 && moistField > 0.46) return 'flooded_quarry_flats';
+  }
 
   if (elevField > 0.67) return 'alpine_ridge';
   if (tempField > 0.59 && moistField < 0.45) return 'red_badlands';
@@ -1120,7 +1149,19 @@ export function generateWyomingWorld(
           ? 3313
           : startingBiome === 'river_meadow'
             ? 4421
-            : 0;
+            : startingBiome === 'scorched_timber_burn'
+              ? 5527
+              : startingBiome === 'alkali_salt_flats'
+                ? 6637
+                : startingBiome === 'peat_bog_mire'
+                  ? 7741
+                  : startingBiome === 'alpine_talus_ridge'
+                    ? 8849
+                    : startingBiome === 'ashfall_exclusion_zone'
+                      ? 9967
+                      : startingBiome === 'flooded_quarry_flats'
+                        ? 11083
+                        : 0;
   const effSeed = seed + biomeSeedOffset;
   activeWorldSeed = effSeed;
   resetPrefabIds();
@@ -2734,26 +2775,50 @@ export function generateWyomingWorld(
           if (y < gy - 2) {
             if (biome === 'red_badlands') {
               bId = BLOCK_IDS.RED_DESERT_SANDSTONE;
+            } else if (biome === 'alkali_salt_flats') {
+              bId = BLOCK_IDS.TRONA_SODA_ASH_ORE;
+            } else if (biome === 'flooded_quarry_flats') {
+              bId = (y & 3) === 0 ? BLOCK_IDS.COLUMBIA_BASALT : BLOCK_IDS.MADISON_LIMESTONE;
+            } else if (biome === 'ashfall_exclusion_zone' || biome === 'scorched_timber_burn') {
+              bId = BLOCK_IDS.COLUMBIA_BASALT;
             } else {
               bId = BLOCK_IDS.WIND_RIVER_GRANITE;
             }
-            // Occasional subsurface mineral veins
+            // Subsurface mineral veins tailored per biome
             if (y === gy - 3) {
               const oreRoll = hashInt(vx, vz, effSeed + y * 97);
-              if (oreRoll > 0.985) bId = BLOCK_IDS.HEMATITE_IRON_ORE;
+              if (biome === 'ashfall_exclusion_zone' && oreRoll > 0.945) bId = BLOCK_IDS.ROLL_FRONT_URANIUM_ORE;
+              else if (biome === 'alpine_talus_ridge' && oreRoll > 0.95) bId = oreRoll > 0.975 ? BLOCK_IDS.HEMATITE_IRON_ORE : BLOCK_IDS.GALENA_LEAD_ORE;
+              else if (biome === 'flooded_quarry_flats' && oreRoll > 0.955) bId = BLOCK_IDS.MAGNETITE_IRON_ORE;
+              else if (biome === 'scorched_timber_burn' && oreRoll > 0.935) bId = BLOCK_IDS.BITUMINOUS_COAL_SEAM;
+              else if (biome === 'alkali_salt_flats' && oreRoll > 0.94) bId = BLOCK_IDS.TRONA_SODA_ASH_ORE;
+              else if (oreRoll > 0.985) bId = BLOCK_IDS.HEMATITE_IRON_ORE;
               else if (oreRoll > 0.972) bId = BLOCK_IDS.BITUMINOUS_COAL_SEAM;
             }
           } else if (y < gy) {
-            bId = biome === 'red_badlands' ? BLOCK_IDS.RED_DESERT_SAND : BLOCK_IDS.DRY_BENTONITE_CLAY;
+            bId =
+              biome === 'red_badlands'
+                ? BLOCK_IDS.RED_DESERT_SAND
+                : biome === 'scorched_timber_burn'
+                  ? BLOCK_IDS.COAL_CLASTIC
+                  : biome === 'ashfall_exclusion_zone'
+                    ? BLOCK_IDS.VOLCANIC_ASH
+                    : biome === 'alkali_salt_flats'
+                      ? BLOCK_IDS.ALKALINE_CRUST
+                      : biome === 'peat_bog_mire'
+                        ? BLOCK_IDS.WET_BENTONITE_CLAY
+                        : biome === 'flooded_quarry_flats'
+                          ? BLOCK_IDS.MADISON_LIMESTONE
+                          : BLOCK_IDS.DRY_BENTONITE_CLAY;
           } else {
             // Surface material matched to elevation & biome
             if (gy <= WATER_LEVEL_VY - 1) {
-              bId = BLOCK_IDS.CREEK_GRAVEL;
-            } else if (gy === WATER_LEVEL_VY && biome === 'river_meadow') {
-              bId = BLOCK_IDS.WET_BENTONITE_CLAY;
+              bId = biome === 'ashfall_exclusion_zone' ? BLOCK_IDS.NUCLEAR_SLUDGE : BLOCK_IDS.CREEK_GRAVEL;
+            } else if (gy === WATER_LEVEL_VY && (biome === 'river_meadow' || biome === 'peat_bog_mire')) {
+              bId = biome === 'peat_bog_mire' ? BLOCK_IDS.PEAT_MOSS : BLOCK_IDS.WET_BENTONITE_CLAY;
             } else if (gy >= WATER_LEVEL_VY + 24) {
               bId = BLOCK_IDS.SNOW_DRIFT;
-            } else if (biome === 'alpine_ridge') {
+            } else if (biome === 'alpine_ridge' || biome === 'alpine_talus_ridge') {
               bId = gy >= WATER_LEVEL_VY + 18 ? BLOCK_IDS.SNOW_DRIFT : BLOCK_IDS.ALPINE_SCREE;
             } else if (biome === 'red_badlands') {
               bId = gy > WATER_LEVEL_VY + 6 ? BLOCK_IDS.RED_DESERT_SANDSTONE : BLOCK_IDS.RED_DESERT_SAND;
@@ -2761,6 +2826,17 @@ export function generateWyomingWorld(
               bId = BLOCK_IDS.PINE_DUFF;
             } else if (biome === 'river_meadow') {
               bId = BLOCK_IDS.MEADOW_SOD;
+            } else if (biome === 'scorched_timber_burn') {
+              bId = hashInt(vx, vz, effSeed + 303) > 0.35 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.VOLCANIC_ASH;
+            } else if (biome === 'alkali_salt_flats') {
+              bId = BLOCK_IDS.ALKALINE_CRUST;
+            } else if (biome === 'peat_bog_mire') {
+              bId = hashInt(vx, vz, effSeed + 303) > 0.32 ? BLOCK_IDS.PEAT_MOSS : BLOCK_IDS.WET_BENTONITE_CLAY;
+            } else if (biome === 'ashfall_exclusion_zone') {
+              const ar = hashInt(vx, vz, effSeed + 303);
+              bId = ar > 0.42 ? BLOCK_IDS.VOLCANIC_ASH : ar > 0.14 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.COLUMBIA_BASALT;
+            } else if (biome === 'flooded_quarry_flats') {
+              bId = hashInt(vx, vz, effSeed + 303) > 0.48 ? BLOCK_IDS.CREEK_GRAVEL : BLOCK_IDS.MADISON_LIMESTONE;
             } else {
               bId = hashInt(vx, vz, effSeed + 303) > 0.45 ? BLOCK_IDS.HIGH_PLAINS_LOAM : BLOCK_IDS.SANDY_SAGE_SOIL;
             }
@@ -3008,7 +3084,81 @@ export function generateWyomingWorld(
           else if (r > 0.74 - lushness * 0.3) world.setBlock(vx, gy + 1, vz, BLOCK_IDS.BUFFALO_GRASS, false);
         } else if (biome === 'red_badlands' && r > 0.965 && patchMicro > 0.5) {
           world.setBlock(vx, gy + 1, vz, BLOCK_IDS.PRICKLY_PEAR, false);
+        } else if (biome === 'peat_bog_mire') {
+          if (r > 0.955) world.setBlock(vx, gy + 1, vz, BLOCK_IDS.PSILOCYBIN_MUSHROOM, false);
+          else if (r > 0.80) world.setBlock(vx, gy + 1, vz, BLOCK_IDS.BRACKEN_FERN, false);
+          else if (r > 0.68) world.setBlock(vx, gy + 1, vz, BLOCK_IDS.BUFFALO_GRASS, false);
+        } else if (biome === 'scorched_timber_burn' && r > 0.978) {
+          world.setBlock(vx, gy + 1, vz, BLOCK_IDS.LODGEPOLE_LOG, false);
+        } else if (biome === 'ashfall_exclusion_zone' && r > 0.992) {
+          world.setBlock(vx, gy + 1, vz, BLOCK_IDS.URANIUM_WASTE_DRUM, false);
+        } else if (biome === 'alkali_salt_flats' && r > 0.985) {
+          world.setBlock(vx, gy + 1, vz, BLOCK_IDS.BIG_SAGEBRUSH, false);
+        } else if (biome === 'alpine_talus_ridge' && r > 0.98) {
+          world.setBlock(vx, gy + 1, vz, BLOCK_IDS.WIND_RIVER_GRANITE, false);
+        } else if (biome === 'flooded_quarry_flats' && r > 0.982) {
+          world.setBlock(vx, gy + 1, vz, BLOCK_IDS.MOSSY_COBBLESTONE, false);
         }
+      }
+    }
+
+    // 5. Iron & Ashfall Biome Supply Crates & Ground Pickups (covers ALL new expansion items!)
+    const colCenterVx = startVx + 8;
+    const colCenterVz = startVz + 8;
+    const centerBiome = colBiome[(8 << 4) | 8];
+    const isExpBiome = centerBiome in EXPANSION_BIOME_REGISTRY;
+    const spawnRoll = hashInt(cx, cz, effSeed + 8821);
+    const centerGy = colGy[(8 << 4) | 8];
+    if (centerGy > WATER_LEVEL_VY && !isInsideAnyLandmarkClearZone(colCenterVx, colCenterVz, 3)) {
+      const worldX = colCenterVx * VOXEL_SIZE;
+      const worldY = (centerGy + 1) * VOXEL_SIZE;
+      const worldZ = colCenterVz * VOXEL_SIZE;
+      const expKeys = Object.keys(EXPANSION_ITEM_REGISTRY);
+      if (isExpBiome && spawnRoll > 0.86) {
+        const expBiomeId = centerBiome as ExpansionBiomeId;
+        const expDef = EXPANSION_BIOME_REGISTRY[expBiomeId];
+        const crate = makeContainer(
+          'crate',
+          `${expDef.name} Supply Crate`,
+          worldX,
+          worldY,
+          worldZ,
+          hashInt(cx, cz, effSeed + 8831) * Math.PI * 2,
+          'military',
+        );
+        const rolled = rollExpansionLootForContainer(expBiomeId, Math.abs((cx * 73856093) ^ (cz * 19349663) ^ effSeed), 5);
+        const slots: Array<import('./inventory').InventorySlotItem | null> = Array.from({ length: 12 }, () => null);
+        for (let i = 0; i < rolled.length && i < slots.length; i++) {
+          slots[i] = rolled[i];
+        }
+        crate.slots = slots;
+        registerContainer(crate);
+      } else if (spawnRoll > 0.90 && expKeys.length > 0) {
+        // Deterministic ground pickup cycling cleanly through EVERY expansion item across the world
+        const idx = Math.abs(Math.floor(hashInt(cx, cz, effSeed + 8863) * expKeys.length)) % expKeys.length;
+        const expId = expKeys[idx];
+        const def = EXPANSION_ITEM_REGISTRY[expId];
+        registerLoot(
+          createWorldLootItem({
+            kind:
+              def.category === 'firearm'
+                ? 'gun'
+                : def.category === 'ammo_variant'
+                  ? 'ammo'
+                  : def.category === 'medical'
+                    ? 'medkit'
+                    : def.category === 'food_water'
+                      ? 'ration'
+                      : 'scrap',
+            x: worldX + 0.3,
+            y: worldY + 0.04,
+            z: worldZ + 0.3,
+            yaw: hashInt(cx, cz, effSeed + 8891) * Math.PI * 2,
+            label: def.name,
+            expansionItemId: def.id,
+            expansionQty: def.stackSize > 1 ? Math.min(3, def.stackSize) : 1,
+          }),
+        );
       }
     }
   };

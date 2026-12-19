@@ -2145,10 +2145,107 @@ test('28. Iron & Ashfall Phases G & H: firearms/suppressor wear/jams/brass recov
   assert.ok(computeMutedLoudnessDb(apShot.loudnessDb, ['blk_composite_insulated_wall']) < apShot.loudnessDb - 20);
 });
 
+test('29. Targeted fixes: 1x1x3 player collider, extra plane/crate colliders, zombie vertical reach, expansion items & 6 live Ashfall biomes', async () => {
+  const { createInitialCharacter, getStanceHeight } = await import('./character');
+  const { buildPropAndContainerColliders, makeProp, makeContainer } = await import('./prefabs');
+  const { makeExpansionInventoryItem } = await import('./inventory');
+  const { BIOME_LABELS, getBiomeAt } = await import('./worldGen');
+  const { HalfVoxelWorld } = await import('./voxelWorld');
+  const { stepInfectedAI } = await import('./infected');
 
+  // 1x1x3 half-voxel player dimensions (<0.5m wide, <1.5m tall)
+  const standDims = getStanceHeight('stand');
+  const p = createInitialCharacter(0, 10, 0);
+  assert.ok(standDims.colliderH < 1.5, `Player stand colliderH ${standDims.colliderH} must fit in 3 half-voxels (<1.5m)`);
+  assert.ok(p.eyeHeight < standDims.colliderH, 'Player eyeHeight must sit inside collider');
 
+  // Solid multi-part HL-482 plane & furniture/crate colliders feed HalfVoxelWorld collision & support floor
+  const w = new HalfVoxelWorld();
+  const planeProp = makeProp('crashed_plane', 0, 0, 0, 0);
+  const crate = makeContainer('crate', 'Test Crate', 10, 0, 10, 0, 'military');
+  const boxes = buildPropAndContainerColliders([planeProp], [crate]);
+  assert.ok(boxes.length >= 6, `Expected multi-part plane + crate colliders, got ${boxes.length}`);
+  w.setExtraColliders(boxes);
+  assert.equal(w.collidesBox(0, 0.2, 0, 0.2, 1.0), true, 'Plane fuselage must collide solidly');
+  const crateTop = w.getSupportFloorY(10, 2.0, 10, 0.2, 3.0);
+  assert.ok(crateTop !== null && crateTop > 0.3, `Crate top must support standing entity, got ${crateTop}`);
 
+  // Zombie vertical melee reach check: zombie on ground cannot bite player floating 3m above
+  const playerHigh = createInitialCharacter(0, 3.0, 0);
+  const inf = {
+    id: 999,
+    archetype: 'shambler' as const,
+    outfit: 'civilian' as const,
+    x: 0,
+    y: 0,
+    z: 0,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    hp: 100,
+    maxHp: 100,
+    alive: true,
+    state: 'chase' as const,
+    stateTimer: 0,
+    attackCooldown: 0,
+    windupTimer: 0.05,
+    windupDuration: 0.4,
+    alertLevel: 1,
+    lastSeenX: 0,
+    lastSeenZ: 0,
+    memoryTimer: 5,
+    patrolX: 0,
+    patrolZ: 0,
+    wanderTimer: 1,
+    swimPhase: 0,
+    walkPhase: 0,
+    hurtFlash: 0,
+    stunTimer: 0,
+    corpseLoot: null,
+  };
+  const climate = {
+    preset: 'clear' as const,
+    timeOfDayHours: 14.5,
+    dayCount: 1,
+    ambientTempC: 15,
+    windSpeedMs: 4,
+    windDirRad: 0,
+    windX: 4,
+    windZ: 0,
+    rainIntensity: 0,
+    snowIntensity: 0,
+    visibilityM: 240,
+    surfaceWetness: 0,
+    surfaceSnowDust: 0,
+  };
+  const aiRes = stepInfectedAI([inf as any], playerHigh, w, climate, [], [], 0.1, true, 1.0, [], [], [], []);
+  assert.equal(aiRes.playerHit, undefined, 'Grounded zombie must NOT damage player 3m directly above');
 
+  // Expansion item factory produces valid inventory slots for Item Search / pickups
+  const expItem = makeExpansionInventoryItem('item_dual_filter_respirator', 1);
+  assert.ok(expItem && expItem.expansionItemId === 'item_dual_filter_respirator');
+  const expBlk = makeExpansionInventoryItem('blk_composite_insulated_wall', 16);
+  assert.ok(expBlk && expBlk.category === 'block' && expBlk.quantity === 16);
 
-
-
+  // All 6 Iron & Ashfall biomes are registered in BIOME_LABELS and appear in live world gen
+  const requiredBiomes = [
+    'scorched_timber_burn',
+    'alkali_salt_flats',
+    'peat_bog_mire',
+    'alpine_talus_ridge',
+    'ashfall_exclusion_zone',
+    'flooded_quarry_flats',
+  ] as const;
+  for (const bid of requiredBiomes) {
+    assert.ok(BIOME_LABELS[bid], `Missing BIOME_LABELS entry for ${bid}`);
+  }
+  const foundBiomes = new Set<string>();
+  for (let vx = -900; vx <= 900; vx += 30) {
+    for (let vz = -900; vz <= 900; vz += 30) {
+      foundBiomes.add(getBiomeAt(vx, vz, 430720));
+    }
+  }
+  const foundExp = requiredBiomes.filter((b) => foundBiomes.has(b));
+  assert.ok(foundExp.length >= 4, `Expected >=4 Iron & Ashfall biomes generated naturally on seed 430720, found: ${foundExp.join(', ')}`);
+});

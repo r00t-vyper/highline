@@ -1424,6 +1424,7 @@ export function stepInfectedAI(
         } else if (
           nearestWildlife &&
           nearestWildlife.alive &&
+          Math.abs(nearestWildlife.y - inf.y) <= (inf.archetype === 'crawler' ? 0.95 : 1.35) &&
           (nearestWildlife.x - inf.x) * (nearestWildlife.x - inf.x) + (nearestWildlife.z - inf.z) * (nearestWildlife.z - inf.z) < 4.41
         ) {
           nearestWildlife.hp = Math.max(0, nearestWildlife.hp - spec.meleeDamage * 1.45);
@@ -1439,7 +1440,12 @@ export function stepInfectedAI(
             eatingTriggered = true;
             enteredEat = true;
           }
-        } else if (playerVulnerable && distP < 1.95 && activePlayer.bio.alive) {
+        } else if (
+          playerVulnerable &&
+          distP < 1.95 &&
+          Math.abs(activePlayer.y - inf.y) <= (inf.archetype === 'crawler' ? 0.95 : 1.35) &&
+          activePlayer.bio.alive
+        ) {
           const zones: HitZoneId[] =
             inf.archetype === 'crawler'
               ? ['leftLeg', 'rightLeg', 'pelvis']
@@ -1494,6 +1500,7 @@ export function stepInfectedAI(
       playerVulnerable &&
       activePlayer.bio.alive &&
       distP < 1.65 &&
+      Math.abs(activePlayer.y - inf.y) <= (inf.archetype === 'crawler' ? 0.95 : 1.35) &&
       Math.abs(activePlayer.y - inf.y) < 1.4,
     );
     if (

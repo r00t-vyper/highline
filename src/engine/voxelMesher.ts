@@ -1326,15 +1326,30 @@ export function buildSubchunkGeometry(
         const v0 = (ATLAS_ROWS - 1 - row) * vStep + pad;
         const v1 = (ATLAS_ROWS - row) * vStep - pad;
 
-        // 2a. Vertical Climbing Ladders (crisp 3D flush-mounted or freestanding center-shaft rungs)
+        // 2a. Vertical Climbing Ladders (column-consistent flush wall attachment so rungs NEVER float or jump!)
         if (trait.isLadder) {
           const wx = vx * VOXEL_SIZE;
           const wy = vy * VOXEL_SIZE;
           const wz = vz * VOXEL_SIZE;
-          const solidN = isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz - 1);
-          const solidS = isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz + 1);
-          const solidW = isSolidPadded(world, baseVx, baseVy, baseVz, vx - 1, vy, vz);
-          const solidE = isSolidPadded(world, baseVx, baseVy, baseVz, vx + 1, vy, vz);
+          // Resolve dominant wall face across the whole vertical ladder column (vy-6 .. vy+6)
+          let cntN = 0;
+          let cntS = 0;
+          let cntW = 0;
+          let cntE = 0;
+          for (let dy = -6; dy <= 6; dy++) {
+            const cy = vy + dy;
+            if (cy < 0 || cy >= world.sizeY) continue;
+            const cb = dy === 0 ? blockId : world.getBlock(vx, cy, vz);
+            if (cb !== blockId) {
+              // Stop scanning across breaks above/below if already beyond adjacent cell
+              if (dy > 0 && dy > 1) break;
+              continue;
+            }
+            if (world.isSolid(vx, cy, vz - 1)) cntN++;
+            if (world.isSolid(vx, cy, vz + 1)) cntS++;
+            if (world.isSolid(vx - 1, cy, vz)) cntW++;
+            if (world.isSolid(vx + 1, cy, vz)) cntE++;
+          }
           const off = 0.05;
           let x0 = wx;
           let z0 = wz + VOXEL_SIZE * 0.5;
@@ -1342,30 +1357,33 @@ export function buildSubchunkGeometry(
           let z1 = wz + VOXEL_SIZE * 0.5;
           let nx = 0;
           let nz = 1;
-          if (solidN && !solidS) {
-            z0 = wz + off;
-            z1 = wz + off;
-            nx = 0;
-            nz = 1;
-          } else if (solidS && !solidN) {
-            z0 = wz + VOXEL_SIZE - off;
-            z1 = wz + VOXEL_SIZE - off;
-            nx = 0;
-            nz = -1;
-          } else if (solidW && !solidE) {
-            x0 = wx + off;
-            x1 = wx + off;
-            z0 = wz;
-            z1 = wz + VOXEL_SIZE;
-            nx = 1;
-            nz = 0;
-          } else if (solidE && !solidW) {
-            x0 = wx + VOXEL_SIZE - off;
-            x1 = wx + VOXEL_SIZE - off;
-            z0 = wz;
-            z1 = wz + VOXEL_SIZE;
-            nx = -1;
-            nz = 0;
+          const best = Math.max(cntN, cntS, cntW, cntE);
+          if (best > 0) {
+            if (cntN === best) {
+              z0 = wz + off;
+              z1 = wz + off;
+              nx = 0;
+              nz = 1;
+            } else if (cntS === best) {
+              z0 = wz + VOXEL_SIZE - off;
+              z1 = wz + VOXEL_SIZE - off;
+              nx = 0;
+              nz = -1;
+            } else if (cntW === best) {
+              x0 = wx + off;
+              x1 = wx + off;
+              z0 = wz;
+              z1 = wz + VOXEL_SIZE;
+              nx = 1;
+              nz = 0;
+            } else {
+              x0 = wx + VOXEL_SIZE - off;
+              x1 = wx + VOXEL_SIZE - off;
+              z0 = wz;
+              z1 = wz + VOXEL_SIZE;
+              nx = -1;
+              nz = 0;
+            }
           }
           cutout.positions.push(x0, wy, z0, x1, wy, z1, x1, wy + VOXEL_SIZE, z1, x0, wy + VOXEL_SIZE, z0);
           for (let k = 0; k < 4; k++) {
@@ -1378,43 +1396,8 @@ export function buildSubchunkGeometry(
           continue;
         }
 
-        // 2b. Hinged Floor Trapdoors (horizontal hatch slab when closed, vertical swung-open panel when open)
+        // 2b. Hinged Floor Trapdoors (rendered smoothly as full 2x2 animated hatches by DoorSceneRenderer!)
         if (trait.isTrapdoor) {
-          const wx = vx * VOXEL_SIZE;
-          const wy = vy * VOXEL_SIZE;
-          const wz = vz * VOXEL_SIZE;
-          const thick = VOXEL_SIZE * 0.18;
-          const minX = wx;
-          const maxX = wx + VOXEL_SIZE;
-          const minY = trait.trapdoorOpen ? wy : wy + VOXEL_SIZE - thick;
-          const maxY = wy + VOXEL_SIZE;
-          const minZ = wz;
-          const maxZ = trait.trapdoorOpen ? wz + thick : wz + VOXEL_SIZE;
-          const spanX = maxX - minX;
-          const spanY = maxY - minY;
-          const spanZ = maxZ - minZ;
-          const du = u1 - u0;
-          const dv = v1 - v0;
-          for (let fIdx = 0; fIdx < 6; fIdx++) {
-            const face = FACES[fIdx];
-            const fSpanU = face.tangentU[0] !== 0 ? spanX : face.tangentU[1] !== 0 ? spanY : spanZ;
-            const fSpanV = face.tangentV[0] !== 0 ? spanX : face.tangentV[1] !== 0 ? spanY : spanZ;
-            const fu1 = u0 + du * Math.min(1, fSpanU / VOXEL_SIZE);
-            const fv1 = v0 + dv * Math.min(1, fSpanV / VOXEL_SIZE);
-            for (let c = 0; c < 4; c++) {
-              const corner = face.corners[c];
-              solid.positions.push(
-                minX + corner[0] * spanX,
-                minY + corner[1] * spanY,
-                minZ + corner[2] * spanZ,
-              );
-              solid.normals.push(face.dir[0], face.dir[1], face.dir[2]);
-              solid.colors.push(face.shade * 0.95, face.shade * 0.95, face.shade * 0.95);
-            }
-            solid.uvs.push(u0, v0, fu1, v0, fu1, fv1, u0, fv1);
-            solid.indices.push(solid.vCount, solid.vCount + 1, solid.vCount + 2, solid.vCount, solid.vCount + 2, solid.vCount + 3);
-            solid.vCount += 4;
-          }
           continue;
         }
 

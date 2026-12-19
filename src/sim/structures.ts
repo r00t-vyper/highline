@@ -658,6 +658,17 @@ export function stampVaultBunker(
     }
   }
 
+  // Solid steel backing column behind the vault ladder from floor to ceiling so rungs never float in mid-air!
+  for (let y = bunkerFloorY; y <= bunkerCeilY; y++) {
+    world.setBlock(hatchVx, y, hatchVz - 1, BLOCK_IDS.REINFORCED_CONCRETE, false);
+    world.setBlock(hatchVx + 1, y, hatchVz - 1, BLOCK_IDS.REINFORCED_CONCRETE, false);
+  }
+  // Ensure continuous wall-flush ladder on the north side of the 2x2 shaft
+  for (let y = bunkerFloorY; y < surfY - 1; y++) {
+    world.setBlock(hatchVx, y, hatchVz, BLOCK_IDS.METAL_LADDER, false);
+    world.setBlockFacing(hatchVx, y, hatchVz, 0);
+  }
+
   // Interior bulkhead wall + symmetrical 3-wide Vault Blast Door (renders as 2 wide leaves!)
   for (let y = bunkerFloorY; y <= bunkerCeilY; y++) {
     for (let x = bx0; x <= bx1; x++) {
@@ -669,27 +680,79 @@ export function stampVaultBunker(
     }
   }
 
-  // Bunker fluorescent ceiling lights
+  // Checkered reinforced concrete walkway down the main bunker corridor
+  for (let z = bz0 + 1; z <= bz1 - 1; z++) {
+    for (let x = hatchVx - 1; x <= hatchVx + 1; x++) {
+      world.setBlock(x, bunkerFloorY - 1, z, BLOCK_IDS.REINFORCED_CONCRETE, false);
+    }
+  }
+
+  // Full bunker fluorescent ceiling lights across both airlock and main vault bay
   world.setBlock(hatchVx - 3, bunkerCeilY, hatchVz - 2, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
   world.setBlock(hatchVx + 3, bunkerCeilY, hatchVz - 2, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+  world.setBlock(hatchVx - 4, bunkerCeilY, hatchVz + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
   world.setBlock(hatchVx, bunkerCeilY, hatchVz + 4, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+  world.setBlock(hatchVx + 4, bunkerCeilY, hatchVz + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+
+  // Structural corner pillars & framing ribs
+  for (let y = bunkerFloorY; y <= bunkerCeilY; y++) {
+    world.setBlock(bx0, y, bz0, BLOCK_IDS.REINFORCED_CONCRETE, false);
+    world.setBlock(bx1, y, bz0, BLOCK_IDS.REINFORCED_CONCRETE, false);
+    world.setBlock(bx0, y, bz1, BLOCK_IDS.REINFORCED_CONCRETE, false);
+    world.setBlock(bx1, y, bz1, BLOCK_IDS.REINFORCED_CONCRETE, false);
+  }
 
   // Workbenches & High-Tier Vault Lockers
   world.setBlock(bx0 + 1, bunkerFloorY, bz1 - 1, BLOCK_IDS.RELOADING_BENCH, false);
   world.setBlock(bx1 - 1, bunkerFloorY, bz1 - 1, BLOCK_IDS.SMITHING_FORGE, false);
+  world.setBlock(bx1 - 2, bunkerFloorY, bz0 + 1, BLOCK_IDS.CARPENTRY_BENCH, false);
 
+  // Airlock / Entry Bay furnishings (north chamber around shaft)
+  ctx.registerContainer(
+    makeContainer('grocery_shelf', 'Vault Ration Shelf', (bx0 + 2) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (bz0 + 1.5) * VOXEL_SIZE, 0, 'grocery'),
+  );
+  ctx.registerContainer(
+    makeContainer('ambulance_med', 'Vault Triage Med Cabinet', (bx1 - 1.5) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz + 1) * VOXEL_SIZE, -Math.PI * 0.5, 'medical'),
+  );
+  ctx.registerContainer(
+    makeContainer('couch', 'Crew Lounge Sofa', (bx0 + 2.2) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz - 0.5) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+  );
+  ctx.registerContainer(
+    makeContainer('coffee_table', 'Steel Utility Table', (bx0 + 4.0) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz - 0.5) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+  );
+  ctx.registerContainer(
+    makeContainer('crate', 'Vault Hardware Crate', (bx1 - 1.5) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz - 2.2) * VOXEL_SIZE, 0, 'vault'),
+  );
+
+  // Main Vault Armory & Continuity Living Bay (south chamber behind blast door)
   ctx.registerContainer(
     makeContainer('vault_locker', 'Vault Armory Locker #1', (hatchVx - 3) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (bz1 - 1) * VOXEL_SIZE, 0, 'vault'),
   );
   ctx.registerContainer(
     makeContainer('vault_locker', 'Vault Hazmat & Medical Locker', (hatchVx + 3) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (bz1 - 1) * VOXEL_SIZE, 0, 'vault'),
   );
+  ctx.registerContainer(
+    makeContainer('gun_case', 'Vault Weapons Display Case', hatchVx * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (bz1 - 1) * VOXEL_SIZE, Math.PI, 'gunshop'),
+  );
+  ctx.registerContainer(
+    makeContainer('bed', 'Continuity Bunk A', (bx0 + 1.8) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz + 5.2) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+  );
+  ctx.registerContainer(
+    makeContainer('footlocker', 'Bunk Footlocker', (bx0 + 1.4) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (bz1 - 3.0) * VOXEL_SIZE, 0, 'military'),
+  );
+  ctx.registerContainer(
+    makeContainer('crate', 'Vault Ammo Crate #1', (bx1 - 1.6) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz + 5.0) * VOXEL_SIZE, 0, 'military'),
+  );
+  ctx.registerContainer(
+    makeContainer('crate', 'Vault Ration Crate #2', (bx1 - 1.6) * VOXEL_SIZE, bunkerFloorY * VOXEL_SIZE, (hatchVz + 6.4) * VOXEL_SIZE, 0, 'vault'),
+  );
+
   ctx.registerLoot(
     createWorldLootItem({
       kind: 'gun',
       x: hatchVx * VOXEL_SIZE,
       y: bunkerFloorY * VOXEL_SIZE,
-      z: (bz1 - 2) * VOXEL_SIZE,
+      z: (bz1 - 2.6) * VOXEL_SIZE,
       yaw: 0.2,
       label: FIREARM_DISPLAY_LABELS.wpn_akm_762,
       weaponCode: 'wpn_akm_762',
@@ -700,7 +763,7 @@ export function stampVaultBunker(
       kind: 'gun',
       x: (hatchVx + 2) * VOXEL_SIZE,
       y: bunkerFloorY * VOXEL_SIZE,
-      z: (bz1 - 2) * VOXEL_SIZE,
+      z: (bz1 - 2.6) * VOXEL_SIZE,
       yaw: -0.4,
       label: FIREARM_DISPLAY_LABELS.wpn_mp5_smg,
       weaponCode: 'wpn_mp5_smg',

@@ -131,16 +131,20 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-5 border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider">
-          {(
-            [
-              { id: 'backpack', label: 'Pack', icon: Backpack },
-              { id: 'skills', label: 'Skills', icon: Award },
-              { id: 'crafting', label: 'Craft', icon: Hammer },
-              { id: 'medical', label: 'Vitals', icon: HeartPulse },
-              { id: 'catalog', label: '2K DB', icon: BookOpen },
-            ] as const
-          ).map((t) => {
+        <div
+          className={`grid border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider ${
+            hud.playMode === 'creative' && !hud.mpConnected ? 'grid-cols-5' : 'grid-cols-4'
+          }`}
+        >
+          {[
+            { id: 'backpack' as const, label: 'Pack', icon: Backpack },
+            { id: 'skills' as const, label: 'Skills', icon: Award },
+            { id: 'crafting' as const, label: 'Craft', icon: Hammer },
+            { id: 'medical' as const, label: 'Vitals', icon: HeartPulse },
+            ...(hud.playMode === 'creative' && !hud.mpConnected
+              ? [{ id: 'catalog' as const, label: 'Item Search', icon: BookOpen }]
+              : []),
+          ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
             return (
@@ -393,11 +397,13 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                 ))}
               </div>
               {CRAFTING_RECIPES.filter((r) => craftFilter === 'all' || r.station === craftFilter).map((recipe) => {
+                const isCreative = hud.playMode === 'creative';
                 const stationOk =
+                  isCreative ||
                   recipe.station === 'hand' ||
-                  recipe.station === hud.nearCraftingBench ||
-                  hud.playMode === 'creative';
-                const craftable = stationOk && canAffordRecipe(hud.pouch, recipe);
+                  recipe.station === hud.nearCraftingBench;
+                const canAfford = isCreative || canAffordRecipe(hud.pouch, recipe);
+                const craftable = stationOk && canAfford;
                 return (
                   <div
                     key={recipe.id}
@@ -416,16 +422,20 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                       </div>
                       <p className="mt-0.5 font-mono text-[10px] text-[#98a4ad]">{recipe.description}</p>
                       <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[9px]">
-                        {Object.entries(recipe.cost).map(([k, v]) => {
-                          const have = hud.pouch[k as ResourceKey] ?? 0;
-                          const need = v ?? 0;
-                          const ok = have >= need;
-                          return (
-                            <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
-                              {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
-                            </span>
-                          );
-                        })}
+                        {isCreative ? (
+                          <span className="text-[#9ec98d]">Creative Mode — Free Craft</span>
+                        ) : (
+                          Object.entries(recipe.cost).map(([k, v]) => {
+                            const have = hud.pouch[k as ResourceKey] ?? 0;
+                            const need = v ?? 0;
+                            const ok = have >= need;
+                            return (
+                              <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
+                                {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
+                              </span>
+                            );
+                          })
+                        )}
                       </div>
                     </div>
                     <button
@@ -438,7 +448,7 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                           : 'border-[#333c44] bg-[#181e24] text-[#6d7882] cursor-not-allowed'
                       }`}
                     >
-                      {stationOk ? 'Craft' : 'Bench'}
+                      {isCreative ? 'Craft Free' : !stationOk ? 'Bench' : canAfford ? 'Craft' : 'Missing'}
                     </button>
                   </div>
                 );
@@ -495,8 +505,8 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
             </div>
           )}
 
-          {/* 2,000-ITEM CATALOG TAB */}
-          {tab === 'catalog' && (
+          {/* ITEM SEARCH CATALOG TAB (CREATIVE ONLY) */}
+          {tab === 'catalog' && hud.playMode === 'creative' && !hud.mpConnected && (
             <div className="space-y-3">
               <input
                 type="text"

@@ -21,7 +21,12 @@ import {
   makeGearInstance,
 } from './gearRegistry';
 import { ArmorTierId, BackpackTierId, HandheldLightId } from './progression';
-import type { ItemConditionMeta, ModularToolBuild } from './ironAshfallRegistry';
+import {
+  EXPANSION_BLOCK_REGISTRY,
+  EXPANSION_ITEM_REGISTRY,
+  type ItemConditionMeta,
+  type ModularToolBuild,
+} from './ironAshfallRegistry';
 
 export type InventoryItemCategory =
   | 'weapon'
@@ -820,3 +825,51 @@ export function blockLeavesFootprint(blockId: number): boolean {
     blockId === BLOCK_IDS.PACKED_RANCH_DIRT
   );
 }
+
+export function makeExpansionInventoryItem(expansionItemId: string, quantity = 1): InventorySlotItem | null {
+  const def = EXPANSION_ITEM_REGISTRY[expansionItemId];
+  if (def) {
+    const categoryMap: Record<string, InventoryItemCategory> = {
+      raw_material: 'material',
+      medical: 'medical',
+      food_water: 'food',
+      tool_utility: 'material',
+      armor_clothing: 'equipable',
+      melee_weapon: 'melee',
+      firearm: 'weapon',
+      ammo_variant: 'ammo',
+      attachment: 'material',
+    };
+    return {
+      id: makeSlotItemUid('ash'),
+      code: def.id,
+      name: def.name,
+      category: categoryMap[def.category] ?? 'material',
+      quantity: Math.max(1, Math.min(def.stackSize || 1, quantity)),
+      maxStack: Math.max(1, def.stackSize || 1),
+      iconColor: def.iconSpec?.primaryHex ?? '#8b7355',
+      iconGlyph: (def.shortTag || 'ASH').slice(0, 4).toUpperCase(),
+      summary: def.description,
+      weightKg: def.weightKg,
+      expansionItemId: def.id,
+    };
+  }
+  const blk = EXPANSION_BLOCK_REGISTRY[expansionItemId];
+  if (blk) {
+    return {
+      id: makeSlotItemUid('ashb'),
+      code: blk.id,
+      name: blk.name,
+      category: 'block',
+      quantity: Math.max(1, Math.min(64, quantity)),
+      maxStack: 64,
+      iconColor: '#6d7768',
+      iconGlyph: 'BLK',
+      summary: blk.description,
+      weightKg: 1.5,
+      expansionItemId: blk.id,
+    };
+  }
+  return null;
+}
+

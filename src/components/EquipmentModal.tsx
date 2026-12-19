@@ -4,7 +4,6 @@ import {
   Award,
   Backpack,
   BookOpen,
-  Flame,
   Hammer,
   HeartPulse,
   RotateCw,
@@ -48,10 +47,12 @@ interface EquipmentModalProps {
   onSelectOutfitHex: (hex: number) => void;
   onSaveCharacter: () => void;
   onSaveWorld: () => void;
+  onGrantCatalogItem?: (catalogItemId: number) => void;
+  onGrantExpansionItem?: (expansionId: string, quantity?: number) => void;
   onClose: () => void;
 }
 
-type ModalTab = 'equipment' | 'skills' | 'crafting' | 'medical' | 'catalog' | 'ashfall';
+type ModalTab = 'equipment' | 'skills' | 'crafting' | 'medical' | 'catalog';
 
 const SKILL_ORDER: SkillId[] = [
   'endurance',
@@ -91,14 +92,24 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
   onSelectOutfitHex,
   onSaveCharacter,
   onSaveWorld,
+  onGrantCatalogItem,
+  onGrantExpansionItem,
   onClose,
 }) => {
+  const showItemSearch = hud.playMode === 'creative' && !hud.mpConnected;
   const [tab, setTab] = useState<ModalTab>('equipment');
+  const [searchSource, setSearchSource] = useState<'base' | 'ashfall'>('base');
   const [craftFilter, setCraftFilter] = useState<'all' | WorkstationKind>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
   const [dragOverInvIdx, setDragOverInvIdx] = useState<number | null>(null);
   const [dragOverGearSlot, setDragOverGearSlot] = useState<EquipmentPaneSlot | null>(null);
+
+  useEffect(() => {
+    if (!showItemSearch && tab === 'catalog') {
+      setTab('equipment');
+    }
+  }, [showItemSearch, tab]);
 
   // 3D Player Preview refs
   const previewMountRef = useRef<HTMLDivElement | null>(null);
@@ -423,17 +434,18 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-6 border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider">
-          {(
-            [
-              { id: 'equipment', label: 'Equipment', icon: Backpack },
-              { id: 'skills', label: 'Skills', icon: Award },
-              { id: 'crafting', label: 'Craft', icon: Hammer },
-              { id: 'medical', label: 'Vitals', icon: HeartPulse },
-              { id: 'catalog', label: '2K DB', icon: BookOpen },
-              { id: 'ashfall', label: 'Ashfall', icon: Flame },
-            ] as const
-          ).map((t) => {
+        <div
+          className={`grid border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider ${
+            showItemSearch ? 'grid-cols-5' : 'grid-cols-4'
+          }`}
+        >
+          {[
+            { id: 'equipment' as const, label: 'Equipment', icon: Backpack },
+            { id: 'skills' as const, label: 'Skills', icon: Award },
+            { id: 'crafting' as const, label: 'Craft', icon: Hammer },
+            { id: 'medical' as const, label: 'Vitals', icon: HeartPulse },
+            ...(showItemSearch ? [{ id: 'catalog' as const, label: 'Item Search', icon: BookOpen }] : []),
+          ].map((t) => {
             const Icon = t.icon;
             const active = tab === t.id;
             return (
@@ -831,11 +843,13 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
               </div>
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                 {CRAFTING_RECIPES.filter((r) => craftFilter === 'all' || r.station === craftFilter).map((recipe) => {
+                  const isCreative = hud.playMode === 'creative';
                   const stationOk =
+                    isCreative ||
                     recipe.station === 'hand' ||
-                    recipe.station === hud.nearCraftingBench ||
-                    hud.playMode === 'creative';
-                  const craftable = stationOk && canAffordRecipe(hud.pouch, recipe);
+                    recipe.station === hud.nearCraftingBench;
+                  const canAfford = isCreative || canAffordRecipe(hud.pouch, recipe);
+                  const craftable = stationOk && canAfford;
                   return (
                     <div
                       key={recipe.id}
@@ -854,16 +868,20 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                         </div>
                         <p className="mt-0.5 font-mono text-[10px] text-[#98a4ad]">{recipe.description}</p>
                         <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[9px]">
-                          {Object.entries(recipe.cost).map(([k, v]) => {
-                            const have = hud.pouch[k as ResourceKey] ?? 0;
-                            const need = v ?? 0;
-                            const ok = have >= need;
-                            return (
-                              <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
-                                {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
-                              </span>
-                            );
-                          })}
+                          {isCreative ? (
+                            <span className="text-[#9ec98d]">Creative Mode — Free Craft</span>
+                          ) : (
+                            Object.entries(recipe.cost).map(([k, v]) => {
+                              const have = hud.pouch[k as ResourceKey] ?? 0;
+                              const need = v ?? 0;
+                              const ok = have >= need;
+                              return (
+                                <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
+                                  {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
+                                </span>
+                              );
+                            })
+                          )}
                         </div>
                       </div>
                       <button
@@ -876,7 +894,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                             : 'border-[#333c44] bg-[#181e24] text-[#6d7882] cursor-not-allowed'
                         }`}
                       >
-                        {stationOk ? 'Craft' : 'Bench'}
+                        {isCreative ? 'Craft Free' : !stationOk ? 'Bench' : canAfford ? 'Craft' : 'Missing'}
                       </button>
                     </div>
                   );
@@ -934,35 +952,74 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
             </div>
           )}
 
-          {/* 2,000-ITEM CATALOG TAB */}
-          {tab === 'catalog' && (
+          {/* CREATIVE-ONLY UNIFIED ITEM SEARCH DB (BASE 2K + IRON & ASHFALL) */}
+          {tab === 'catalog' && showItemSearch && (
             <div className="space-y-3">
-              <input
-                type="text"
-                value={catalogSearch}
-                onChange={(e) => setCatalogSearch(e.target.value)}
-                placeholder={`Search ${MASTER_CATALOG.length} frontier items, weapons, blocks & consumables...`}
-                className="w-full border border-[#3a444d] bg-[#0c1014] px-3 py-2 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
-              />
-              <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
-                {filteredCatalog.map((item) => (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between border border-[#262e36] bg-[#13181e] px-3 py-2 font-mono text-[11px]"
+              <div className="flex flex-wrap items-center justify-between gap-2 border border-[#3a444d] bg-[#12181e] px-3 py-2 font-mono text-[10px]">
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setSearchSource('base')}
+                    className={`border px-2.5 py-1 font-bold uppercase cursor-pointer ${
+                      searchSource === 'base'
+                        ? 'border-[#d4a259] bg-[#2a2316] text-[#f5d28c]'
+                        : 'border-[#2f3840] bg-[#0e1318] text-[#98a3ad] hover:text-white'
+                    }`}
                   >
-                    <div>
-                      <div className="font-bold text-[#ede8de]">{item.name}</div>
-                      <div className="text-[9px] text-[#85919b]">{item.code} · {item.category}</div>
-                    </div>
-                    <span className="text-[10px] text-[#d4a259]">{item.massKg} kg</span>
-                  </div>
-                ))}
+                    Base Items ({MASTER_CATALOG.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSearchSource('ashfall')}
+                    className={`border px-2.5 py-1 font-bold uppercase cursor-pointer ${
+                      searchSource === 'ashfall'
+                        ? 'border-[#d4a259] bg-[#2a2316] text-[#f5d28c]'
+                        : 'border-[#2f3840] bg-[#0e1318] text-[#98a3ad] hover:text-white'
+                    }`}
+                  >
+                    Iron &amp; Ashfall Expansion
+                  </button>
+                </div>
+                <span className="text-[9px] text-[#9ec98d]">Creative Singleplayer Only — Click + Give to add directly to Backpack</span>
               </div>
+
+              {searchSource === 'base' ? (
+                <>
+                  <input
+                    type="text"
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    placeholder={`Search ${MASTER_CATALOG.length} frontier items, weapons, blocks & consumables...`}
+                    className="w-full border border-[#3a444d] bg-[#0c1014] px-3 py-2 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                  />
+                  <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
+                    {filteredCatalog.map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 border border-[#262e36] bg-[#13181e] px-3 py-2 font-mono text-[11px]"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-[#ede8de]">{item.name}</div>
+                          <div className="text-[9px] text-[#85919b]">{item.code} · {item.category} · {item.massKg} kg</div>
+                        </div>
+                        {onGrantCatalogItem && (
+                          <button
+                            type="button"
+                            onClick={() => onGrantCatalogItem(item.id)}
+                            className="shrink-0 border border-[#d4a259] bg-[#2a2316] px-2 py-1 text-[9px] font-bold uppercase text-[#f5d28c] hover:bg-[#3d311c] cursor-pointer"
+                          >
+                            + Give
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <IronAshfallTab onGrantExpansionItem={onGrantExpansionItem} />
+              )}
             </div>
           )}
-
-          {/* IRON & ASHFALL EXPANSION TAB */}
-          {tab === 'ashfall' && <IronAshfallTab />}
         </div>
       </div>
     </div>

@@ -19,6 +19,15 @@ export const SUBCHUNK_VOL = SUBCHUNK_SIZE * SUBCHUNK_SIZE * SUBCHUNK_SIZE;
 export const WORLD_VY = 128;
 export const CHUNKS_Y = WORLD_VY / SUBCHUNK_SIZE; // 8 vertical subchunks
 
+export interface SolidColliderBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
 export function isWaterPermeableBlock(blockId: number): boolean {
   return (
     blockId === BLOCK_IDS.STALACTITE ||
@@ -278,6 +287,8 @@ export class HalfVoxelWorld {
   readonly campfireVoxels: Array<{ vx: number; vy: number; vz: number }> = [];
   private readonly campfireIndexMap = new Map<number, number>();
   readonly radiationSources: Array<{ vx: number; vy: number; vz: number; msvH: number }> = [];
+  /** Multi-part solid AABB colliders for world props (HL-482 plane) and furniture/crates */
+  private extraColliders: SolidColliderBox[] = [];
   private readonly radiationIndexMap = new Map<number, number>();
   readonly waterFlowQueue: Array<{ vx: number; vy: number; vz: number }> = [];
   readonly leafDecayQueue: Array<{ vx: number; vy: number; vz: number; timer: number }> = [];
@@ -1057,8 +1068,31 @@ export class HalfVoxelWorld {
         }
       }
     }
+    // Also check solid prop/furniture top surfaces (crates, tables, couches, beds, plane wings/fuselage)
+    if (this.extraColliders.length > 0) {
+      const pMinX = worldX - radius;
+      const pMaxX = worldX + radius;
+      const pMinZ = worldZ - radius;
+      const pMaxZ = worldZ + radius;
+      const minFootY = currentY - 3.0;
+      for (let i = 0; i < this.extraColliders.length; i++) {
+        const b = this.extraColliders[i];
+        if (pMaxX <= b.minX || pMinX >= b.maxX || pMaxZ <= b.minZ || pMinZ >= b.maxZ) continue;
+        if (b.maxY >= minFootY && b.maxY <= maxTopY + 0.02 && b.maxY > bestY) {
+          bestY = b.maxY;
+        }
+      }
+    }
     if (bestY >= 0) return bestY;
     return this.getLocalFloorHeight(worldX, currentY, worldZ, maxStepUpM);
+  }
+
+  setExtraColliders(boxes: SolidColliderBox[]): void {
+    this.extraColliders = boxes;
+  }
+
+  getExtraColliders(): readonly SolidColliderBox[] {
+    return this.extraColliders;
   }
 
   /**
@@ -1101,6 +1135,19 @@ export class HalfVoxelWorld {
             const slabTop = (vy + 0.5) * VOXEL_SIZE;
             if (botY < slabTop - 0.02) return true;
           }
+        }
+      }
+    }
+
+    if (this.extraColliders.length > 0) {
+      const pMinX = x - radius;
+      const pMaxX = x + radius;
+      const pMinZ = z - radius;
+      const pMaxZ = z + radius;
+      for (let i = 0; i < this.extraColliders.length; i++) {
+        const b = this.extraColliders[i];
+        if (pMaxX > b.minX && pMinX < b.maxX && pMaxZ > b.minZ && pMinZ < b.maxZ && topY > b.minY && botY < b.maxY - 0.02) {
+          return true;
         }
       }
     }

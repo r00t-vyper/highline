@@ -452,6 +452,12 @@ const SPECIES_BY_BIOME: Record<BiomeId, AnimalSpecies[]> = {
   red_badlands: ['bighorn_sheep', 'pronghorn', 'rabbit', 'coyote', 'bark_scorpion', 'darkling_beetle'],
   alpine_ridge: ['bighorn_sheep', 'squirrel', 'snowshoe_hare', 'timber_wolf'],
   frontier_town: ['cow', 'rabbit', 'coyote', 'deer'],
+  scorched_timber_burn: ['coyote', 'bark_scorpion', 'darkling_beetle', 'rabbit'],
+  alkali_salt_flats: ['pronghorn', 'coyote', 'bark_scorpion', 'darkling_beetle'],
+  peat_bog_mire: ['deer', 'rabbit', 'dragonfly', 'giant_spider'],
+  alpine_talus_ridge: ['bighorn_sheep', 'snowshoe_hare', 'timber_wolf', 'squirrel'],
+  ashfall_exclusion_zone: ['coyote', 'darkling_beetle', 'giant_spider', 'bark_scorpion'],
+  flooded_quarry_flats: ['deer', 'dragonfly', 'rabbit', 'coyote'],
 };
 
 let wildlifeNextId = 1;
@@ -1011,9 +1017,9 @@ export function stepWildlifeAndBirds(
       speed = isWolf ? (isFullMoon ? 5.2 : 4.5) : isCoyote ? 4.4 : 3.15;
     }
 
-    // 3D vertical block traversal: up to 1.05m step-up for medium/large animals & real gravity drop-down off ledges!
-    const maxStepUp = spec.bodyHeight < 0.45 ? 0.56 : 1.06;
-    const probeRad = Math.min(0.28, spec.bodyRadius * 0.72);
+    // 3D vertical block traversal: consistent slab/half-meter step-up & smooth non-jittering ground tracking
+    const maxStepUp = spec.bodyHeight < 0.45 ? 0.54 : 0.62;
+    const probeRad = Math.min(0.24, spec.bodyRadius * 0.58);
 
     if (speed > 0.05) {
       const dx = a.targetX - a.x;
@@ -1031,8 +1037,10 @@ export function stepWildlifeAndBirds(
             const candX = a.x + stepX;
             const candZ = a.z + stepZ;
             world.ensureColumn(Math.floor(candX / (16 * VOXEL_SIZE)), Math.floor(candZ / (16 * VOXEL_SIZE)));
-            const maxStepUp = 0.54;
-            let floorY = world.getSupportFloorY(candX, a.y + 0.08, candZ, probeRad, maxStepUp);
+            const centerFloorY = world.getSupportFloorY(candX, a.y + 0.06, candZ, 0.04, maxStepUp);
+            const wideFloorY = world.getSupportFloorY(candX, a.y + 0.06, candZ, probeRad, maxStepUp);
+            // Blend edge detection conservatively so wildlife doesn't pop up onto adjacent walls before reaching them
+            let floorY = wideFloorY - centerFloorY > 0.28 && wideFloorY > a.y + 0.28 ? centerFloorY : Math.max(centerFloorY, wideFloorY);
             const waterY = world.getWaterSurfaceY(candX, a.y + 0.4, candZ);
             const inWater = waterY > 0;
             if (inWater) {
@@ -1049,7 +1057,7 @@ export function stepWildlifeAndBirds(
             if (
               climb <= maxStepUp &&
               (drop <= 2.8 || inWater) &&
-              !world.collidesBox(candX, Math.max(a.y, floorY) + 0.04, candZ, Math.min(0.38, spec.bodyRadius * 0.85), spec.bodyHeight)
+              !world.collidesBox(candX, Math.max(a.y, floorY) + 0.04, candZ, Math.min(0.36, spec.bodyRadius * 0.8), spec.bodyHeight)
             ) {
               a.x = candX;
               a.z = candZ;
@@ -1057,17 +1065,24 @@ export function stepWildlifeAndBirds(
                 // Buoyant swimming across lakes and rivers
                 a.y += (floorY - a.y) * Math.min(1, dt * 7.5);
                 a.vy = 0;
-              } else if (floorY > a.y + 0.02) {
-                // Crisp climb over half-blocks, slopes, and full 0.5m blocks
-                a.y += (floorY - a.y) * Math.min(1, dt * 15);
+              } else if (floorY > a.y + 0.015) {
+                // Smooth bounded step-up speed onto slabs & half-meter blocks (zero oscillation!)
+                const stepRise = Math.min(floorY - a.y, Math.max(dt * 3.8, (floorY - a.y) * Math.min(1, dt * 11)));
+                a.y += stepRise;
                 a.vy = 0;
-              } else if (a.y > floorY + 0.06) {
+              } else if (a.y > floorY + 0.08) {
                 // Smooth gravity drop down ledges/hills
                 a.vy = Math.max(-14, (a.vy ?? 0) - 18.0 * dt);
                 a.y = Math.max(floorY, a.y + a.vy * dt);
-                if (a.y <= floorY + 0.02) a.vy = 0;
+                if (a.y <= floorY + 0.02) {
+                  a.y = floorY;
+                  a.vy = 0;
+                }
+              } else if (Math.abs(a.y - floorY) <= 0.03) {
+                // Hysteresis deadband prevents micro-jitter on block edges
+                a.vy = 0;
               } else {
-                a.y = floorY;
+                a.y += (floorY - a.y) * Math.min(1, dt * 14);
                 a.vy = 0;
               }
               let dyaw = tryYaw - a.yaw;
@@ -1099,13 +1114,16 @@ export function stepWildlifeAndBirds(
     } else {
       a.vx = 0;
       a.vz = 0;
-      const floorY = world.getSupportFloorY(a.x, a.y + 0.08, a.z, probeRad, maxStepUp);
-      if (a.y > floorY + 0.05) {
+      const floorY = world.getSupportFloorY(a.x, a.y + 0.06, a.z, 0.05, 0.35);
+      if (a.y > floorY + 0.07) {
         a.vy = Math.max(-14, (a.vy ?? 0) - 18.0 * dt);
         a.y = Math.max(floorY, a.y + a.vy * dt);
-        if (a.y <= floorY + 0.02) a.vy = 0;
-      } else {
-        a.y += (floorY - a.y) * Math.min(1, dt * 12);
+        if (a.y <= floorY + 0.02) {
+          a.y = floorY;
+          a.vy = 0;
+        }
+      } else if (Math.abs(floorY - a.y) > 0.03) {
+        a.y += (floorY - a.y) * Math.min(1, dt * 10);
         a.vy = 0;
       }
     }

@@ -44,6 +44,8 @@ export interface WorldLootItem {
   ammoInMag?: number;
   reserveAmmo?: number;
   ammoAmount?: number;
+  expansionItemId?: string;
+  expansionQty?: number;
   pickedUp: boolean;
 }
 

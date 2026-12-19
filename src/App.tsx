@@ -359,6 +359,8 @@ export default function App() {
           onSelectOutfitHex={(hex) => engineRef.current?.setPlayerOutfitHex(hex)}
           onSaveCharacter={handleSaveCharacter}
           onSaveWorld={handleSaveWorld}
+          onGrantCatalogItem={(id) => engineRef.current?.grantCatalogItem(id)}
+          onGrantExpansionItem={(id, qty) => engineRef.current?.grantExpansionItem(id, qty)}
           onClose={closeOverlayAndResume}
         />
       )}

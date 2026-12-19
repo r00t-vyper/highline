@@ -128,7 +128,7 @@ export interface CharacterInput {
 }
 
 const GRAVITY = 20.5; // crisp HL2-style gravity paired with DayZ ~0.92m jump arc
-const PLAYER_RADIUS = 0.28; // fits cleanly through 1.0m-1.5m half-voxel doorways!
+const PLAYER_RADIUS = 0.22; // 0.44m diameter (< 0.5m) -> 1×1 half-voxel horizontal clearance!
 
 export function createInitialCharacter(x: number, y: number, z: number, yaw = 0): CharacterState {
   const mkZone = (): LimbZoneState => ({ hp: 100, bleeding: 0, fractured: false });
@@ -142,7 +142,7 @@ export function createInitialCharacter(x: number, y: number, z: number, yaw = 0)
     yaw,
     pitch: -0.03,
     stance: 'stand',
-    eyeHeight: 1.62,
+    eyeHeight: 1.38,
     lean: 0,
     leanOffsetX: 0,
     leanOffsetZ: 0,
@@ -211,9 +211,9 @@ export function createInitialCharacter(x: number, y: number, z: number, yaw = 0)
 }
 
 export function getStanceHeight(stance: Stance): { eye: number; colliderH: number } {
-  if (stance === 'prone') return { eye: 0.44, colliderH: 0.6 };
-  if (stance === 'crouch') return { eye: 0.96, colliderH: 1.15 };
-  return { eye: 1.62, colliderH: 1.80 };
+  if (stance === 'prone') return { eye: 0.44, colliderH: 0.48 };
+  if (stance === 'crouch') return { eye: 0.92, colliderH: 1.02 };
+  return { eye: 1.38, colliderH: 1.44 }; // Fits cleanly through any 1×1×3 (0.5m × 0.5m × 1.5m) opening!
 }
 
 function collidesAt(world: HalfVoxelWorld, x: number, y: number, z: number, height: number): boolean {
@@ -409,21 +409,31 @@ export function stepCharacterPhysics(
     } else if (climbingDown) {
       climbVel = -3.0;
     }
-    // Smooth top-out assist: when reaching the top rung while pushing forward/up, lift cleanly onto deck
-    const nearLadderTop = climbingUp && !world.isClimbableAt(char.x, char.y + 0.85, char.z);
+    // Smooth top-out assist: when reaching the top rung while pushing forward/up, lift & guide cleanly onto deck
+    const nearLadderTop = climbingUp && !world.isClimbableAt(char.x, char.y + 0.68, char.z);
     if (nearLadderTop) {
-      climbVel = Math.max(climbVel, 3.6);
+      climbVel = Math.max(climbVel, 4.1);
+      const fwdX = -sinY;
+      const fwdZ = -cosY;
+      const pushDist = 0.55;
+      if (
+        input.moveForward > 0.1 &&
+        !collidesAt(world, char.x + fwdX * pushDist, char.y + 0.55, char.z + fwdZ * pushDist, dims.colliderH)
+      ) {
+        char.vx += fwdX * 6.5 * dt;
+        char.vz += fwdZ * 6.5 * dt;
+      }
     }
-    char.vy += (climbVel - char.vy) * (1 - Math.exp(-14 * dt));
-    // Keep crisp control while climbing, but allow stepping cleanly off at top or bottom
-    const horizScale = nearLadderTop ? 0.95 : 0.72;
+    char.vy += (climbVel - char.vy) * (1 - Math.exp(-16 * dt));
+    // Keep crisp control while climbing, and step cleanly onto the block above at top
+    const horizScale = nearLadderTop ? 0.98 : 0.72;
     char.vx *= horizScale;
     char.vz *= horizScale;
     if (Math.abs(char.vy) > 0.25) {
       char.ladderAnimPhase += Math.abs(char.vy) * dt * 2.4;
     }
     char.grounded = false;
-    char.coyoteTimer = 0.1;
+    char.coyoteTimer = 0.12;
     char.jumpBufferTimer = 0;
   } else if (char.isSwimming) {
     // Smooth buoyant swimming: Space ascends, Crouch dives, neutral gently floats near surface

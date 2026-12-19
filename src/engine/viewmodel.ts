@@ -12,6 +12,7 @@
 
 import * as THREE from 'three';
 import { HandheldLightId } from '../sim/progression';
+import { ATLAS_COLS, ATLAS_ROWS } from './voxelMesher';
 
 export type HotbarSlotMode =
   | 'empty_hand'
@@ -186,9 +187,12 @@ export class ViewmodelRig {
   private recoilZ = 0;
   private recoilPitch = 0;
   private swingAlpha = 0;
+  private swingHeavy = false;
   private muzzleFlashTimer = 0;
   private sawPhase = 0;
   private minePhase = 0;
+  private drawDelayTimer = 0;
+  private wasInHandsMode = false;
 
   constructor() {
     this.root.add(this.weaponPivot);
@@ -713,44 +717,46 @@ export class ViewmodelRig {
       bicycle: bikeBars,
     };
 
-    // Ergonomic per-weapon Arm Grip Poses aligned directly to stock/pistol grip & forend!
+    // Ergonomic per-weapon Arm Grip Poses:
+    // Right forearm angles from right shoulder (+X,+Z) onto grip; left forearm angles from LEFT shoulder (-X,+Z)
+    // (negative rotY swings the +Z sleeve toward -X left shoulder!) onto each weapon's actual handguard/forend.
     const riflePose: ArmGripPose = {
-      rightPos: [0.026, -0.068, 0.145],
-      rightRot: [0.14, -0.08, 0.04],
-      leftPos: [-0.042, -0.048, -0.145],
-      leftRot: [0.18, 0.34, -0.12],
+      rightPos: [0.036, -0.072, 0.145],
+      rightRot: [0.14, -0.22, 0.06],
+      leftPos: [-0.022, -0.056, -0.165],
+      leftRot: [0.14, -0.58, 0.14],
       leftVisible: true,
       adsY: -0.066,
     };
     const shotgunPose: ArmGripPose = {
-      rightPos: [0.028, -0.072, 0.155],
-      rightRot: [0.13, -0.07, 0.04],
-      leftPos: [-0.04, -0.042, -0.195],
-      leftRot: [0.16, 0.32, -0.1],
+      rightPos: [0.038, -0.074, 0.155],
+      rightRot: [0.13, -0.21, 0.06],
+      leftPos: [-0.02, -0.058, -0.22],
+      leftRot: [0.13, -0.54, 0.12],
       leftVisible: true,
       adsY: -0.056,
     };
     const pistolPose: ArmGripPose = {
-      rightPos: [0.018, -0.082, 0.095],
-      rightRot: [0.22, -0.06, 0.03],
-      leftPos: [-0.032, -0.094, 0.095],
-      leftRot: [0.22, 0.22, -0.06],
+      rightPos: [0.028, -0.082, 0.095],
+      rightRot: [0.22, -0.20, 0.06],
+      leftPos: [-0.028, -0.092, 0.08],
+      leftRot: [0.22, -0.46, 0.12],
       leftVisible: true,
       adsY: -0.048,
     };
     const oneHandToolPose: ArmGripPose = {
-      rightPos: [0.024, -0.12, -0.02],
-      rightRot: [0.3, -0.08, 0.04],
+      rightPos: [0.03, -0.12, -0.02],
+      rightRot: [0.3, -0.18, 0.06],
       leftPos: [-0.28, -0.22, 0.04],
-      leftRot: [0.1, 0.25, 0],
+      leftRot: [0.1, -0.25, 0],
       leftVisible: false,
       adsY: -0.07,
     };
     const twoHandToolPose: ArmGripPose = {
-      rightPos: [0.028, -0.125, -0.015],
-      rightRot: [0.28, -0.1, 0.05],
-      leftPos: [-0.036, -0.165, -0.01],
-      leftRot: [0.32, 0.28, -0.1],
+      rightPos: [0.036, -0.125, -0.015],
+      rightRot: [0.28, -0.2, 0.06],
+      leftPos: [-0.03, -0.16, -0.025],
+      leftRot: [0.28, -0.48, 0.12],
       leftVisible: true,
       adsY: -0.07,
     };
@@ -760,27 +766,27 @@ export class ViewmodelRig {
         rightPos: [0.10, -0.25, 0.04],
         rightRot: [0.22, -0.24, 0.12],
         leftPos: [-0.42, -0.25, 0.04],
-        leftRot: [0.22, 0.24, -0.12],
+        leftRot: [0.22, -0.24, -0.12],
         leftVisible: true,
         adsY: -0.18,
       },
-      rifle_3006: { ...riflePose, adsY: -0.068 },
-      carbine_300blk: { ...riflePose, adsY: -0.064 },
+      rifle_3006: { ...riflePose, leftPos: [-0.02, -0.056, -0.155], leftRot: [0.14, -0.58, 0.14], adsY: -0.068 },
+      carbine_300blk: { ...riflePose, leftPos: [-0.022, -0.052, -0.195], leftRot: [0.12, -0.60, 0.15], adsY: -0.064 },
       shotgun_12ga: shotgunPose,
-      lever_3030: { ...riflePose, adsY: -0.052 },
+      lever_3030: { ...riflePose, leftPos: [-0.02, -0.052, -0.175], leftRot: [0.14, -0.58, 0.14], adsY: -0.052 },
       revolver_357: pistolPose,
-      carbine_556: { ...riflePose, adsY: -0.066 },
+      carbine_556: { ...riflePose, leftPos: [-0.022, -0.052, -0.195], leftRot: [0.12, -0.60, 0.15], adsY: -0.066 },
       pistol_9mm: pistolPose,
-      mp5_smg: { ...riflePose, leftPos: [-0.07, -0.075, -0.14], adsY: -0.056 },
-      dbl_12ga: shotgunPose,
-      trail_22lr: { ...riflePose, adsY: -0.032 },
+      mp5_smg: { ...riflePose, leftPos: [-0.022, -0.06, -0.18], leftRot: [0.13, -0.58, 0.14], adsY: -0.056 },
+      dbl_12ga: { ...shotgunPose, leftPos: [-0.02, -0.054, -0.165] },
+      trail_22lr: { ...riflePose, leftPos: [-0.02, -0.05, -0.14], adsY: -0.032 },
       trench_1897: shotgunPose,
-      akm_762: { ...riflePose, leftPos: [-0.075, -0.072, -0.13], adsY: -0.055 },
+      akm_762: { ...riflePose, leftPos: [-0.022, -0.056, -0.185], leftRot: [0.13, -0.62, 0.15], adsY: -0.055 },
       hunting_bow: {
         rightPos: [0.02, -0.02, 0.04],
         rightRot: [0.08, -0.35, 0.12],
-        leftPos: [-0.14, -0.06, -0.11],
-        leftRot: [0.12, 0.18, -0.06],
+        leftPos: [-0.11, -0.06, -0.12],
+        leftRot: [0.12, -0.28, 0.08],
         leftVisible: true,
         adsY: -0.04,
       },
@@ -793,9 +799,9 @@ export class ViewmodelRig {
       shovel: twoHandToolPose,
       handsaw: {
         rightPos: [0.03, -0.11, 0.04],
-        rightRot: [0.18, -0.1, 0.04],
+        rightRot: [0.18, -0.14, 0.04],
         leftPos: [-0.26, -0.18, 0.02],
-        leftRot: [0.1, 0.25, 0],
+        leftRot: [0.1, -0.25, 0],
         leftVisible: false,
         adsY: -0.07,
       },
@@ -808,7 +814,7 @@ export class ViewmodelRig {
         rightPos: [0.06, -0.12, -0.09],
         rightRot: [0.22, -0.25, 0.1],
         leftPos: [-0.09, -0.12, -0.09],
-        leftRot: [0.22, 0.25, -0.1],
+        leftRot: [0.22, -0.25, -0.1],
         leftVisible: true,
         adsY: -0.07,
       },
@@ -816,15 +822,15 @@ export class ViewmodelRig {
         rightPos: [0.05, -0.12, -0.09],
         rightRot: [0.22, -0.22, 0.08],
         leftPos: [-0.08, -0.12, -0.09],
-        leftRot: [0.22, 0.22, -0.08],
+        leftRot: [0.22, -0.22, -0.08],
         leftVisible: true,
         adsY: -0.07,
       },
       bicycle: {
         rightPos: [0.18, -0.06, -0.08],
-        rightRot: [0.2, -0.15, 0.1],
+        rightRot: [0.2, -0.18, 0.1],
         leftPos: [-0.18, -0.06, -0.08],
-        leftRot: [0.2, 0.15, -0.1],
+        leftRot: [0.2, -0.18, -0.1],
         leftVisible: true,
         adsY: 0,
       },
@@ -874,11 +880,11 @@ export class ViewmodelRig {
     tileId: number,
     isGlass = false,
   ): void {
-    const cols = 8;
-    const rows = 14; // Synced to 112-tile .wytex atlas!
+    const cols = ATLAS_COLS;
+    const rows = ATLAS_ROWS; // Exact 8x16 power-of-2 atlas match with voxelMesher.ts!
     const col = tileId % cols;
     const row = Math.floor(tileId / cols);
-    const pad = 0.0012;
+    const pad = 0.0014;
     const u0 = col / cols + pad;
     const u1 = (col + 1) / cols - pad;
     const v0 = (rows - 1 - row) / rows + pad;
@@ -913,8 +919,9 @@ export class ViewmodelRig {
     }
   }
 
-  triggerSwing(): void {
+  triggerSwing(heavy = false): void {
     this.swingAlpha = 1.0;
+    this.swingHeavy = heavy;
   }
 
   update(params: ViewmodelUpdateParams): void {
@@ -962,15 +969,23 @@ export class ViewmodelRig {
       this.activeMode === 'akm_762' ||
       this.activeMode === 'hunting_bow';
 
-    this.swimAlpha += ((isSwimming ? 1 : 0) - this.swimAlpha) * (1 - Math.exp(-7 * dt));
-    this.ladderAlpha += ((onLadder && !isSwimming ? 1 : 0) - this.ladderAlpha) * (1 - Math.exp(-9 * dt));
+    // Put swim/climb hands completely away before drawing a weapon (zero double-hands overlap!)
+    const inHandsMode = isSwimming || onLadder;
+    if (this.wasInHandsMode && !inHandsMode) {
+      this.drawDelayTimer = 0.24;
+    }
+    this.wasInHandsMode = inHandsMode;
+    if (this.drawDelayTimer > 0) this.drawDelayTimer = Math.max(0, this.drawDelayTimer - dt);
+
+    this.swimAlpha += ((isSwimming ? 1 : 0) - this.swimAlpha) * (1 - Math.exp(-12 * dt));
+    this.ladderAlpha += ((onLadder && !isSwimming ? 1 : 0) - this.ladderAlpha) * (1 - Math.exp(-14 * dt));
     // Faster, authoritative transition into & out of sprint carry pose for EVERY firearm!
     const sprintRate = isSprinting ? 11.5 : 14.0;
     this.sprintAlpha +=
       ((isSprinting && !ads && !isSwimming && !onLadder && reloadAlpha <= 0 ? 1 : 0) - this.sprintAlpha) *
       (1 - Math.exp(-sprintRate * dt));
 
-    const targetAds = ads && isFirearm && !isSwimming && !onLadder && reloadAlpha <= 0 ? 1 : 0;
+    const targetAds = ads && isFirearm && !isSwimming && !onLadder && reloadAlpha <= 0 && this.drawDelayTimer <= 0 ? 1 : 0;
     this.adsAlpha += (targetAds - this.adsAlpha) * (1 - Math.exp(-14 * dt));
 
     const barrelReach = isFirearm && this.activeMode !== 'hunting_bow' ? 0.78 : 0.0;
@@ -982,7 +997,7 @@ export class ViewmodelRig {
 
     this.recoilZ *= Math.exp(-13 * dt);
     this.recoilPitch *= Math.exp(-11 * dt);
-    if (this.swingAlpha > 0) this.swingAlpha = Math.max(0, this.swingAlpha - dt * 3.8);
+    if (this.swingAlpha > 0) this.swingAlpha = Math.max(0, this.swingAlpha - dt * (this.swingHeavy ? 2.15 : 2.85));
 
     if (sawingActive) this.sawPhase += dt * 15.5;
     else this.sawPhase *= Math.exp(-10 * dt);
@@ -996,7 +1011,8 @@ export class ViewmodelRig {
     }
 
     const pose = this.armPoses[this.activeMode];
-    const hideHands = Math.max(this.swimAlpha, this.ladderAlpha);
+    const handsStow = this.drawDelayTimer > 0 ? Math.min(1, this.drawDelayTimer / 0.24) : 0;
+    const hideHands = Math.max(this.swimAlpha, this.ladderAlpha, handsStow);
 
     // Heavily damp camera gait bob during sprint (90% damping) so firearms NEVER bounce erratically!
     const adsDamp = 1 - this.adsAlpha * 0.86;
@@ -1051,7 +1067,48 @@ export class ViewmodelRig {
     pz += this.coverTuck * 0.16 + shovelScoopZ;
     py -= this.coverTuck * 0.06 - shovelScoopY;
 
-    const swingArc = Math.sin(this.swingAlpha * Math.PI);
+    // Weighted tactile melee swing curve: brief wind-up -> snapped diagonal cleave -> heavy follow-through
+    const swingT = this.swingAlpha > 0 ? 1 - this.swingAlpha : 0;
+    let swingWindX = 0;
+    let swingWindY = 0;
+    let swingStrikeZ = 0;
+    let swingRotX = 0;
+    let swingRotY = 0;
+    let swingRotZ = 0;
+    if (swingT > 0) {
+      const h = this.swingHeavy ? 1.28 : 1.0;
+      if (swingT < 0.22) {
+        // Wind-up draw back right & up
+        const w = swingT / 0.22;
+        const e = w * w;
+        swingWindX = e * 0.085 * h;
+        swingWindY = e * 0.075 * h;
+        swingStrikeZ = e * 0.08 * h;
+        swingRotX = e * 0.36 * h;
+        swingRotY = -e * 0.28 * h;
+        swingRotZ = -e * 0.24 * h;
+      } else if (swingT < 0.52) {
+        // Fast snapped diagonal cleave across strike zone
+        const s = (swingT - 0.22) / 0.30;
+        const e = 1 - Math.pow(1 - s, 3);
+        swingWindX = (0.085 - e * 0.265) * h;
+        swingWindY = (0.075 - e * 0.19) * h;
+        swingStrikeZ = (0.08 - e * 0.22) * h;
+        swingRotX = (0.36 - e * 1.48) * h;
+        swingRotY = (-0.28 + e * 0.94) * h;
+        swingRotZ = (-0.24 + e * 0.72) * h;
+      } else {
+        // Weighted follow-through recovery back to guard
+        const r = (swingT - 0.52) / 0.48;
+        const e = 1 - r * r;
+        swingWindX = -0.18 * e * h;
+        swingWindY = -0.115 * e * h;
+        swingStrikeZ = -0.14 * e * h;
+        swingRotX = -1.12 * e * h;
+        swingRotY = 0.66 * e * h;
+        swingRotZ = 0.48 * e * h;
+      }
+    }
     const spRotX = isFirearm ? (isOneHandedGun ? -0.44 : -0.38) : -0.12;
     const spRotY = isFirearm ? (isOneHandedGun ? 0.36 : 0.56) : 0.12;
     const spRotZ = isFirearm ? (isOneHandedGun ? 0.18 : 0.15) : 0.04;
@@ -1064,13 +1121,17 @@ export class ViewmodelRig {
       px = Math.sin(counterYaw) * barDist + bobOffsetX * 0.12;
       py = -0.23 + Math.abs(bobOffsetY) * 0.18;
       pz = -Math.cos(counterYaw) * barDist;
+    } else {
+      px += swingWindX;
+      py += swingWindY;
+      pz += swingStrikeZ;
     }
 
     const rotX = isBike
       ? -0.07 + Math.abs(bobOffsetY) * 0.15
       : this.recoilPitch +
-        this.coverTuck * 0.58 -
-        swingArc * 0.95 -
+        this.coverTuck * 0.58 +
+        swingRotX -
         mineStroke -
         hideHands * 0.55 +
         this.sprintAlpha * spRotX +
@@ -1079,7 +1140,7 @@ export class ViewmodelRig {
     const rotY = isBike
       ? -bikeHeadYawOffset - bikeSteerAngle * 0.28
       : -this.coverTuck * 0.42 +
-        swingArc * 0.28 +
+        swingRotY +
         this.sprintAlpha * spRotY +
         reloadArc * 0.35;
     const rotZ = isBike
@@ -1087,12 +1148,14 @@ export class ViewmodelRig {
       : -leanAmount * 0.12 +
         bobRoll * 0.85 * adsDamp * sprintBobDamp +
         this.coverTuck * 0.18 +
+        swingRotZ +
         this.sprintAlpha * spRotZ +
         reloadArc * 0.42;
 
     this.weaponPivot.position.set(px, py, pz);
     this.weaponPivot.rotation.set(rotX, rotY, rotZ);
-    this.weaponPivot.visible = hideHands < 0.82 && !scopedHideViewmodel;
+    // Strict mutual exclusion: never show weapon while swim/climb hands are visible or during draw delay!
+    this.weaponPivot.visible = hideHands < 0.16 && Math.max(this.swimAlpha, this.ladderAlpha) < 0.12 && !scopedHideViewmodel;
     if (scopedHideViewmodel) {
       this.muzzleFlash.visible = false;
     }
@@ -1141,8 +1204,9 @@ export class ViewmodelRig {
       this.offhandLightGroup.position.set(-0.25 + bobX * 0.6, -0.18 + bobY * 0.6 + breathY, -0.34);
     }
 
-    // Swimming Breaststroke OR Alternating Ladder Climbing Arms
-    this.swimHandsGroup.visible = hideHands > 0.08;
+    // Swimming Breaststroke OR Alternating Ladder Climbing Arms (strictly gone before weapon draws)
+    const activeClimbOrSwim = Math.max(this.swimAlpha, this.ladderAlpha);
+    this.swimHandsGroup.visible = activeClimbOrSwim > 0.08 && this.drawDelayTimer <= 0;
     if (this.swimHandsGroup.visible) {
       if (this.ladderAlpha > this.swimAlpha) {
         // Hand-over-hand ladder rung climbing!

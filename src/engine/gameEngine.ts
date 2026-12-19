@@ -100,6 +100,7 @@ import {
   makeBedrollInventoryItem,
   makeBlockInventoryItem,
   makeEquipableInventoryItem,
+  makeExpansionInventoryItem,
   makeGearInventoryItem,
   makeMaterialInventoryItem,
   makeMedicalInventoryItem,
@@ -120,7 +121,7 @@ import {
   spawnFrontierTownNpcs,
   stepTownNpcsCombat,
 } from '../sim/npcs';
-import { WorldContainer, WorldPropPlacement } from '../sim/prefabs';
+import { WorldContainer, WorldPropPlacement, buildPropAndContainerColliders } from '../sim/prefabs';
 import {
   ARMOR_TIERS,
   BACKPACK_TIERS,
@@ -236,6 +237,7 @@ import {
   createWorldLootItem,
   generateContainerLootGrid,
   generateCorpseLootGrid,
+  rollExpansionLootForContainer,
   rollInfectedCorpseLoot,
 } from '../sim/worldLoot';
 import { HighlineMpClient, loadMpProfile, saveMpProfile, type MpConnectionStatus } from './mpClient';
@@ -252,6 +254,7 @@ import type { StartDeploymentConfig } from '../components/TitleScreen';
 import { HighlineAudio } from './audio';
 import { BicycleSceneRenderer } from './bicycleRenderer';
 import { WorldDecalManager } from './decals';
+import { sampleExpansionBiomeAt } from '../sim/biomeHazards';
 import { DoorSceneRenderer } from './doorRenderer';
 import { FurnitureRenderer } from './furnitureRenderer';
 import { InfectedSceneRenderer } from './infectedRenderer';
@@ -406,7 +409,22 @@ interface SubchunkMeshBundle {
   centerZ: number;
 }
 
+interface BloodMistSlot {
+  sprite: THREE.Sprite;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  baseScale: number;
+}
+
 const MAX_PARTICLES = 280;
+const MAX_BLOOD_MIST = 24;
 const MAX_FALLING_LEAVES = 96;
 const SETTINGS_STORAGE_KEY = 'highline_settings_v2';
 
@@ -532,6 +550,9 @@ export class HighlineGameEngine {
   private readonly buildGhostMeshes: THREE.Mesh[] = [];
   private readonly buildGhostMatValid: THREE.MeshBasicMaterial;
   private readonly buildGhostMatBlocked: THREE.MeshBasicMaterial;
+  private readonly crackOverlayTextures: THREE.CanvasTexture[] = [];
+  private readonly crackOverlayMat: THREE.MeshBasicMaterial;
+  private readonly crackOverlayMesh: THREE.Mesh;
   private readonly worldLightPool: THREE.PointLight[] = [];
   private worldLightAccum = 0;
   private activeWorldLightCount = 0;
@@ -544,6 +565,10 @@ export class HighlineGameEngine {
   private readonly particles: ParticleSlot[] = [];
   private readonly particleMesh: THREE.InstancedMesh;
   private particleCursor = 0;
+
+  private readonly bloodMistSlots: BloodMistSlot[] = [];
+  private readonly bloodMistTex: THREE.CanvasTexture;
+  private bloodMistCursor = 0;
 
   private readonly fallingLeaves: FallingLeafSlot[] = [];
   private readonly fallingLeafMesh: THREE.InstancedMesh;
@@ -900,6 +925,54 @@ export class HighlineGameEngine {
     this.buildGhostGroup.visible = false;
     this.scene.add(this.buildGhostGroup);
 
+    // Pooled 4-stage pixel-art crack overlay (16x16 NearestFilter, offset along hit face normal, skipped in Creative)
+    const crackPatterns: Array<Array<[number, number, number, number]>> = [
+      // Stage 1: light hairline fractures
+      [[7, 7, 2, 1], [6, 8, 1, 2], [9, 6, 1, 2]],
+      // Stage 2: branching cracks
+      [[7, 6, 2, 2], [5, 8, 2, 1], [9, 5, 1, 3], [8, 9, 2, 1], [4, 10, 1, 2], [11, 4, 1, 2]],
+      // Stage 3: heavy fracture network
+      [[6, 6, 3, 2], [4, 7, 2, 2], [9, 4, 2, 3], [8, 9, 2, 3], [3, 10, 2, 2], [11, 3, 2, 2], [6, 11, 2, 2], [11, 10, 2, 2], [2, 3, 2, 1], [12, 7, 2, 1]],
+      // Stage 4: near-shatter web
+      [[5, 5, 5, 2], [3, 7, 3, 2], [9, 3, 2, 4], [7, 8, 3, 4], [2, 10, 3, 2], [11, 2, 3, 3], [5, 11, 3, 3], [10, 10, 4, 2], [1, 2, 3, 2], [12, 6, 3, 2], [2, 13, 2, 2], [13, 12, 2, 2], [6, 1, 2, 3]],
+    ];
+    for (let stage = 0; stage < 4; stage++) {
+      const c = document.createElement('canvas');
+      c.width = 16;
+      c.height = 16;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 16, 16);
+        for (const [rx, ry, rw, rh] of crackPatterns[stage]) {
+          ctx.fillStyle = 'rgba(18, 16, 14, 0.88)';
+          ctx.fillRect(rx, ry, rw, rh);
+          ctx.fillStyle = 'rgba(240, 232, 214, 0.22)';
+          if (rx + 1 < 16 && ry + 1 < 16) ctx.fillRect(rx + 1, ry + 1, Math.max(1, rw - 1), 1);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.magFilter = THREE.NearestFilter;
+      tex.minFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      this.crackOverlayTextures.push(tex);
+    }
+    this.crackOverlayMat = new THREE.MeshBasicMaterial({
+      map: this.crackOverlayTextures[0],
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.crackOverlayMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(VOXEL_SIZE + 0.004, VOXEL_SIZE + 0.004),
+      this.crackOverlayMat,
+    );
+    this.crackOverlayMesh.visible = false;
+    this.crackOverlayMesh.renderOrder = 3;
+    this.scene.add(this.crackOverlayMesh);
+
     // Instanced particle pool
     const pGeo = new THREE.BoxGeometry(1, 1, 1);
     const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
@@ -913,6 +986,50 @@ export class HighlineGameEngine {
       this.particleMesh.setColorAt(i, _c.setHex(0xffffff));
     }
     this.scene.add(this.particleMesh);
+
+    // Capped dark-red pixel-matched blood mist puff pool
+    const mistCanvas = document.createElement('canvas');
+    mistCanvas.width = 16;
+    mistCanvas.height = 16;
+    const mCtx = mistCanvas.getContext('2d');
+    if (mCtx) {
+      mCtx.clearRect(0, 0, 16, 16);
+      for (let y = 0; y < 16; y++) {
+        for (let x = 0; x < 16; x++) {
+          const d = Math.hypot((x - 7.5) / 7.2, (y - 7.5) / 7.2);
+          if (d < 1.0) {
+            const hash = (((x * 73 + y * 151) & 15) / 15) * 0.25;
+            const alpha = Math.max(0, (1 - d) * (1 - d) * 0.72 + hash * (1 - d));
+            mCtx.fillStyle = `rgba(116, 14, 16, ${alpha.toFixed(2)})`;
+            mCtx.fillRect(x, y, 1, 1);
+          }
+        }
+      }
+    }
+    this.bloodMistTex = new THREE.CanvasTexture(mistCanvas);
+    this.bloodMistTex.colorSpace = THREE.SRGBColorSpace;
+    this.bloodMistTex.magFilter = THREE.NearestFilter;
+    this.bloodMistTex.minFilter = THREE.NearestFilter;
+    this.bloodMistTex.generateMipmaps = false;
+    this.bloodMistTex.needsUpdate = true;
+    for (let i = 0; i < MAX_BLOOD_MIST; i++) {
+      const mMat = new THREE.SpriteMaterial({
+        map: this.bloodMistTex,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const sprite = new THREE.Sprite(mMat);
+      sprite.visible = false;
+      this.scene.add(sprite);
+      this.bloodMistSlots.push({
+        sprite,
+        active: false,
+        x: 0, y: -999, z: 0,
+        vx: 0, vy: 0, vz: 0,
+        life: 0, maxLife: 0.4, baseScale: 0.4,
+      });
+    }
 
     // Falling conifer needles & leaves
     const leafGeo = new THREE.BoxGeometry(0.11, 0.018, 0.07);
@@ -1538,6 +1655,7 @@ export class HighlineGameEngine {
     this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
     this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
     this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
+    this.syncExtraColliders();
     this.lastCampfireCount = -1;
     if (!deferMeshing) this.syncCampfireMeshes(true);
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, 1.0);
@@ -1945,6 +2063,7 @@ export class HighlineGameEngine {
       const opening = dr.open;
       this.audio.playDoorToggle(opening, id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN);
       this.doorScanAccum = 1.0;
+      this.doorRenderer.forceScan();
     } finally {
       this.mpSuppressNetEmit = false;
     }
@@ -2577,6 +2696,7 @@ export class HighlineGameEngine {
         slots: null,
       });
       this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
+      this.syncExtraColliders();
       item.quantity -= 1;
       if (item.quantity <= 0) this.inventory.slots[slotIdx] = null;
       this.audio.playGatherChime();
@@ -2831,6 +2951,111 @@ export class HighlineGameEngine {
     const cr = addSkillXp(this.skills, 'crafting', 22);
     if (cr.leveledUp) this.pushFeed(`${cr.skillLabel} Lv.${cr.newLevel}!`);
     this.audio.playQuestChime();
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  /**
+   * Creative-mode singleplayer Item Search grant for any Base 2K Catalog item.
+   * Strictly disabled in Survival mode and Multiplayer sessions.
+   */
+  grantCatalogItem(catalogItemId: number): void {
+    if (this.playMode !== 'creative' || this.mpClient?.getStatus() === 'connected') return;
+    const item = MASTER_CATALOG[catalogItemId];
+    if (!item) return;
+
+    if (item.voxelBlock && getBlockTrait(item.id)) {
+      const slot = makeBlockInventoryItem(item.id, 64);
+      const ok = addItemToGrid(this.inventory.slots, slot);
+      this.selectBuildBlock(item.id);
+      this.pushFeed(ok ? `Added ${item.name} (×64)` : `Selected ${item.name} (backpack full)`);
+      this.rebuildHotbarWheel();
+      this.emitHud();
+      return;
+    }
+
+    if (item.code in FIREARM_DISPLAY_LABELS) {
+      if (!this.ownedWeaponCodes.includes(item.code)) {
+        this.ownedWeaponCodes.push(item.code);
+      }
+      const ok = addItemToGrid(
+        this.inventory.slots,
+        makeWeaponInventoryItem(item.code, FIREARM_DISPLAY_LABELS[item.code] ?? item.name),
+      );
+      this.pushFeed(ok ? `Added ${FIREARM_DISPLAY_LABELS[item.code] ?? item.name}` : 'Backpack full — drop an item first.');
+      this.rebuildHotbarWheel();
+      this.emitHud();
+      return;
+    }
+
+    if (item.code in MELEE_WEAPONS) {
+      const ok = addItemToGrid(this.inventory.slots, makeMeleeInventoryItem(item.code as MeleeWeaponId));
+      this.pushFeed(ok ? `Added ${item.name}` : 'Backpack full — drop an item first.');
+      this.rebuildHotbarWheel();
+      this.emitHud();
+      return;
+    }
+
+    if (getGearItem(item.code)) {
+      const ok = addItemToGrid(this.inventory.slots, makeGearInventoryItem(item.code));
+      this.pushFeed(ok ? `Added ${item.name}` : 'Backpack full — drop an item first.');
+      this.rebuildHotbarWheel();
+      this.emitHud();
+      return;
+    }
+
+    const catMap: Record<string, InventorySlotItem['category']> = {
+      natural_blocks: 'block',
+      architectural_blocks: 'block',
+      weapons_ammo: 'ammo',
+      clothing_armor: 'equipable',
+      raw_materials: 'material',
+      tools_utilities: 'material',
+      food_water: 'food',
+      vehicle_parts: 'material',
+      medical_supplies: 'medical',
+      workstations_furniture: 'material',
+    };
+    const isStackable =
+      item.category === 'raw_materials' ||
+      item.category === 'weapons_ammo' ||
+      item.category === 'food_water' ||
+      item.category === 'medical_supplies';
+    const slotItem: InventorySlotItem = {
+      id: `cat_${item.id}_${Date.now().toString(36)}`,
+      code: item.code,
+      name: item.name,
+      category: catMap[item.category] ?? 'material',
+      quantity: isStackable ? 8 : 1,
+      maxStack: isStackable ? 64 : 1,
+      iconColor: '#8d7858',
+      iconGlyph:
+        item.category === 'medical_supplies'
+          ? 'MED'
+          : item.category === 'food_water'
+            ? 'FOD'
+            : item.category === 'weapons_ammo'
+              ? 'AMO'
+              : 'ITM',
+      summary: item.summary || `${item.category.replace(/_/g, ' ')} (${item.massKg} kg)`,
+      weightKg: item.massKg,
+    };
+    const ok = addItemToGrid(this.inventory.slots, slotItem);
+    this.pushFeed(ok ? `Added ${item.name}${slotItem.quantity > 1 ? ` (×${slotItem.quantity})` : ''}` : 'Backpack full — drop an item first.');
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  /**
+   * Creative-mode singleplayer Item Search grant for any Iron & Ashfall expansion item or block.
+   * Strictly disabled in Survival mode and Multiplayer sessions.
+   */
+  grantExpansionItem(expansionId: string, quantity = 1): void {
+    if (this.playMode !== 'creative' || this.mpClient?.getStatus() === 'connected') return;
+    const item = makeExpansionInventoryItem(expansionId, quantity);
+    if (!item) return;
+    const ok = addItemToGrid(this.inventory.slots, item);
+    this.pushFeed(ok ? `Added ${item.name}${item.quantity > 1 ? ` (×${item.quantity})` : ''}` : 'Backpack full — drop an item first.');
     this.rebuildHotbarWheel();
     this.emitHud();
   }
@@ -3614,15 +3839,18 @@ export class HighlineGameEngine {
 
     this.player.bio.stamina = Math.max(0, this.player.bio.stamina - staminaCost * 0.7);
     this.meleeCooldown = spec.swingSec;
-    this.viewmodel.triggerSwing();
+    this.viewmodel.triggerSwing(heavyCleave);
     this.audio.playMeleeCleave();
+    // Subtle tactile camera tilt/kick matching swing weight
+    this.trauma = Math.min(1, this.trauma + (heavyCleave ? 0.16 : 0.08));
 
     _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
     const fwd = _fwd;
     const eye = _eye;
 
-    const reach = spec.reachM + (heavyCleave ? 0.35 : 0);
+    // Match melee reach reliably to visual weapon length (+0.38m clearance for body radius)
+    const reach = spec.reachM + 0.38 + (heavyCleave ? 0.38 : 0);
     const maxHits = heavyCleave ? spec.maxTargets : 1;
     const damageScale = 1 + this.skills.zombies.level * 0.06;
     const dmg = (heavyCleave ? spec.heavyDamage : spec.lightDamage) * damageScale;
@@ -3638,17 +3866,15 @@ export class HighlineGameEngine {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > reach + 0.35) continue;
       const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
-      if (dot < (heavyCleave ? 0.42 : 0.7)) continue;
+      if (dot < (heavyCleave ? 0.38 : 0.65)) continue;
 
       const zone = dy > 0.12 ? 'head' : 'torso';
       const ke = dmg * 22;
       const res = applyInfectedBallisticHit(inf, zone, ke, 2, fwd.x, fwd.z, this.player.x, this.player.z, this.infected);
-      this.spawnParticles(inf.x, inf.y + 1.1, inf.z, 7, 0x8a2420, 3.0, 0.06);
-      const meleeFloorY = this.world.getSupportFloorY(inf.x, inf.y + 0.5, inf.z, 0.14, 2.4);
-      if (meleeFloorY !== null) {
-        this.decalManager.spawnBloodDecal(inf.x, meleeFloorY, inf.z, 0, 1, 0, 0.52);
-      }
+      this.spawnBloodSplatterBurst(inf.x, inf.y + (zone === 'head' ? 1.52 : 1.08), inf.z, fwd.x, fwd.y, fwd.z, heavyCleave ? 14 : 9);
       this.hitMarkerTimer = 0.2;
+      this.hitstopTimer = Math.max(this.hitstopTimer, heavyCleave ? 0.055 : 0.032);
+      this.trauma = Math.min(1, this.trauma + (heavyCleave ? 0.26 : 0.14));
       hitCount++;
       if (res.killed) {
         this.handleInfectedKilled(inf);
@@ -3666,10 +3892,12 @@ export class HighlineGameEngine {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > reach + 0.35) continue;
       const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
-      if (dot < (heavyCleave ? 0.42 : 0.7)) continue;
+      if (dot < (heavyCleave ? 0.38 : 0.65)) continue;
       const res = applyRaiderHit(r, dy > 0.15 ? 'head' : 'torso', dmg * 20, fwd.x, fwd.z);
-      this.spawnParticles(r.x, r.y + 1.1, r.z, 7, 0x8f2420, 3.2, 0.06);
+      this.spawnBloodSplatterBurst(r.x, r.y + 1.1, r.z, fwd.x, fwd.y, fwd.z, heavyCleave ? 12 : 8);
       this.hitMarkerTimer = 0.2;
+      this.hitstopTimer = Math.max(this.hitstopTimer, heavyCleave ? 0.05 : 0.028);
+      this.trauma = Math.min(1, this.trauma + (heavyCleave ? 0.22 : 0.12));
       hitCount++;
       if (res.killed) this.handleRaiderKilled(r);
     }
@@ -3683,10 +3911,12 @@ export class HighlineGameEngine {
       const dist = Math.hypot(dx, dy, dz);
       if (dist > reach + 0.4) continue;
       const dot = dist > 0.01 ? (dx * fwd.x + dy * fwd.y + dz * fwd.z) / dist : 1;
-      if (dot < (heavyCleave ? 0.45 : 0.72)) continue;
+      if (dot < (heavyCleave ? 0.42 : 0.68)) continue;
       const res = applyAnimalHit(a, dmg * 20, eye.x, eye.z);
-      this.spawnParticles(a.x, a.y + 0.6, a.z, 6, 0x912622, 2.8, 0.06);
+      this.spawnBloodSplatterBurst(a.x, a.y + 0.6, a.z, fwd.x, fwd.y, fwd.z, heavyCleave ? 10 : 7);
       this.hitMarkerTimer = 0.18;
+      this.hitstopTimer = Math.max(this.hitstopTimer, 0.028);
+      this.trauma = Math.min(1, this.trauma + 0.12);
       hitCount++;
       if (res.killed) {
         this.pushFeed(`Felled ${ANIMAL_SPECS[a.species].label} — press [F] to skin/loot.`);
@@ -3713,13 +3943,101 @@ export class HighlineGameEngine {
     }
   }
 
+  private updateBlockPreviewAndCracks(): void {
+    const active = this.hotbarWheel[this.activeHotbarIndex];
+    const isHoldingBlock = active?.kind === 'block' && active.blockId !== undefined;
+    if (!isHoldingBlock || this.mountedBikeId !== null || this.mode !== 'playing' || this.externalModalOpen || Boolean(this.openLootTarget)) {
+      this.buildWireframe.visible = false;
+      this.buildGhostGroup.visible = false;
+      return;
+    }
+
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(_eye.x, _eye.y, _eye.z, _fwd.x, _fwd.y, _fwd.z, 5.2, false, false);
+    if (!hit || (hit.nx === 0 && hit.ny === 0 && hit.nz === 0)) {
+      this.buildWireframe.visible = false;
+      this.buildGhostGroup.visible = false;
+      return;
+    }
+
+    const px = hit.vx + hit.nx;
+    const py = hit.vy + hit.ny;
+    const pz = hit.vz + hit.nz;
+    const blockId = active.blockId!;
+
+    // Highlight exact adjacent placement grid cell
+    this.buildWireframe.visible = true;
+    this.buildWireframe.position.set((px + 0.5) * VOXEL_SIZE, (py + 0.5) * VOXEL_SIZE, (pz + 0.5) * VOXEL_SIZE);
+
+    if (blockId === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED || blockId === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED) {
+      const cells = this.findTrapdoor2x2Placement(px, py, pz);
+      const valid = cells !== null;
+      const previewCells = cells ?? [
+        [px, py, pz],
+        [px + 1, py, pz],
+        [px, py, pz + 1],
+        [px + 1, py, pz + 1],
+      ];
+      this.buildGhostGroup.visible = true;
+      for (let i = 0; i < this.buildGhostMeshes.length; i++) {
+        const m = this.buildGhostMeshes[i];
+        if (i < previewCells.length) {
+          const [cx, cy, cz] = previewCells[i];
+          m.visible = true;
+          m.material = valid ? this.buildGhostMatValid : this.buildGhostMatBlocked;
+          m.position.set((cx + 0.5) * VOXEL_SIZE, (cy + 0.5) * VOXEL_SIZE, (cz + 0.5) * VOXEL_SIZE);
+        } else {
+          m.visible = false;
+        }
+      }
+      this.buildWireframe.visible = false;
+    } else {
+      this.buildGhostGroup.visible = false;
+    }
+  }
+
+  private findTrapdoor2x2Placement(px: number, py: number, pz: number): Array<[number, number, number]> | null {
+    // Try all 4 corner alignments containing (px, py, pz) to seat cleanly inside an exact 2x2 floor/ceiling hole
+    const offsets: Array<[number, number]> = [[0, 0], [-1, 0], [0, -1], [-1, -1]];
+    for (const [ox, oz] of offsets) {
+      const bx = px + ox;
+      const bz = pz + oz;
+      const cells: Array<[number, number, number]> = [
+        [bx, py, bz],
+        [bx + 1, py, bz],
+        [bx, py, bz + 1],
+        [bx + 1, py, bz + 1],
+      ];
+      let allAir = true;
+      for (const [cx, cy, cz] of cells) {
+        if (!this.world.inBounds(cx, cy, cz) || this.world.getBlock(cx, cy, cz) !== BLOCK_IDS.AIR) {
+          allAir = false;
+          break;
+        }
+      }
+      if (!allAir) continue;
+      // Require solid rim framing at least 2 opposite edges of the 2x2 opening so trapdoors only sit inside a 2x2 hole
+      let solidEdges = 0;
+      if (this.world.isSolid(bx - 1, py, bz) && this.world.isSolid(bx - 1, py, bz + 1)) solidEdges++;
+      if (this.world.isSolid(bx + 2, py, bz) && this.world.isSolid(bx + 2, py, bz + 1)) solidEdges++;
+      if (this.world.isSolid(bx, py, bz - 1) && this.world.isSolid(bx + 1, py, bz - 1)) solidEdges++;
+      if (this.world.isSolid(bx, py, bz + 2) && this.world.isSolid(bx + 1, py, bz + 2)) solidEdges++;
+      if (solidEdges >= 2) return cells;
+    }
+    return null;
+  }
+
   private stepProgressiveBlockMining(dt: number): void {
+    this.updateBlockPreviewAndCracks();
+
     const active = this.hotbarWheel[this.activeHotbarIndex];
     const isMiningSlot = active && (active.kind === 'melee' || active.kind === 'empty_hand' || active.kind === 'block');
     if (!this.mouseLeftDown || !isMiningSlot || this.isDrawingBow || this.mountedBikeId !== null) {
       this.miningTargetKey = null;
       this.miningElapsed = 0;
       this.miningBlockName = null;
+      this.crackOverlayMesh.visible = false;
       return;
     }
 
@@ -3730,22 +4048,47 @@ export class HighlineGameEngine {
       this.miningTargetKey = null;
       this.miningElapsed = 0;
       this.miningBlockName = null;
+      this.crackOverlayMesh.visible = false;
       return;
     }
 
     const toolId = this.getActiveMeleeId();
+    // Creative mode: instant break with ZERO crack overlay
+    if (this.playMode === 'creative') {
+      this.crackOverlayMesh.visible = false;
+      this.breakVoxelAndCollect(hit.vx, hit.vy, hit.vz, hit.blockId, toolId);
+      this.miningTargetKey = null;
+      this.miningElapsed = 0;
+      this.miningBlockName = null;
+      return;
+    }
+
     const key = `${hit.vx},${hit.vy},${hit.vz}`;
     if (this.miningTargetKey !== key) {
       this.miningTargetKey = key;
       this.miningElapsed = 0;
-      this.miningTotalSec =
-        this.playMode === 'creative'
-          ? 0.08
-          : getBlockBreakTimeSec(hit.blockId, toolId, this.skills.woodcutting.level);
+      this.miningTotalSec = getBlockBreakTimeSec(hit.blockId, toolId, this.skills.woodcutting.level);
       this.miningBlockName = getBlockCatalogItem(hit.blockId)?.name ?? 'Block';
     }
 
     this.miningElapsed += dt;
+
+    // Update 4-stage procedural crack overlay directly on the aimed face (offset slightly along normal)
+    const progress = Math.max(0, Math.min(0.999, this.miningElapsed / Math.max(0.05, this.miningTotalSec)));
+    const stageIdx = Math.min(3, Math.floor(progress * 4));
+    this.crackOverlayMat.map = this.crackOverlayTextures[stageIdx];
+    this.crackOverlayMat.needsUpdate = true;
+    const cx = (hit.vx + 0.5) * VOXEL_SIZE + hit.nx * (VOXEL_SIZE * 0.5 + 0.004);
+    const cy = (hit.vy + 0.5) * VOXEL_SIZE + hit.ny * (VOXEL_SIZE * 0.5 + 0.004);
+    const cz = (hit.vz + 0.5) * VOXEL_SIZE + hit.nz * (VOXEL_SIZE * 0.5 + 0.004);
+    this.crackOverlayMesh.position.set(cx, cy, cz);
+    if (hit.nx > 0) this.crackOverlayMesh.rotation.set(0, Math.PI * 0.5, 0);
+    else if (hit.nx < 0) this.crackOverlayMesh.rotation.set(0, -Math.PI * 0.5, 0);
+    else if (hit.ny > 0) this.crackOverlayMesh.rotation.set(-Math.PI * 0.5, 0, 0);
+    else if (hit.ny < 0) this.crackOverlayMesh.rotation.set(Math.PI * 0.5, 0, 0);
+    else if (hit.nz < 0) this.crackOverlayMesh.rotation.set(0, Math.PI, 0);
+    else this.crackOverlayMesh.rotation.set(0, 0, 0);
+    this.crackOverlayMesh.visible = true;
 
     // Handsaw push-pull audio OR pickaxe/axe mining chips
     if (toolId === 'handsaw') {
@@ -3769,6 +4112,7 @@ export class HighlineGameEngine {
       this.miningTargetKey = null;
       this.miningElapsed = 0;
       this.miningBlockName = null;
+      this.crackOverlayMesh.visible = false;
     }
   }
 
@@ -4010,12 +4354,36 @@ export class HighlineGameEngine {
     _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
     const hit = this.world.raycast(_eye.x, _eye.y, _eye.z, _fwd.x, _fwd.y, _fwd.z, 5.2, false, false);
-    if (!hit) return;
+    if (!hit || (hit.nx === 0 && hit.ny === 0 && hit.nz === 0)) return;
 
     const px = hit.vx + hit.nx;
     const py = hit.vy + hit.ny;
     const pz = hit.vz + hit.nz;
     if (!this.world.inBounds(px, py, pz)) return;
+
+    // Enforce 2×2 hole placement for Vault & Wood Trapdoors (never place as a 1×1 tile!)
+    if (blockId === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED || blockId === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED) {
+      const cells = this.findTrapdoor2x2Placement(px, py, pz);
+      if (!cells) {
+        this.pushFeed('Trapdoor requires a clear 2×2 framed opening.');
+        return;
+      }
+      for (const [cx, cy, cz] of cells) {
+        this.world.setBlock(cx, cy, cz, blockId, true);
+        this.recordVoxelDelta(cx, cy, cz, blockId);
+      }
+      if (this.playMode !== 'creative') {
+        removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
+      }
+      const tdMat = classifyBlockMaterial(blockId);
+      this.spawnMaterialBurst((px + 0.5) * VOXEL_SIZE, (py + 0.5) * VOXEL_SIZE, (pz + 0.5) * VOXEL_SIZE, tdMat, 'place');
+      this.audio.playMaterialImpact(tdMat, 'place');
+      this.pushFeed(`Installed 2×2 ${getBlockCatalogItem(blockId)?.name ?? 'Trapdoor'}.`);
+      this.rebuildHotbarWheel();
+      this.remeshAllDirtySubchunks();
+      this.emitHud();
+      return;
+    }
 
     // Multi-voxel full door assembly spawning (2×4 pine/iron door or 3×4 vault blast door perpendicular to player yaw!)
     const doorFamily = getDoorFamily(blockId);
@@ -4056,11 +4424,11 @@ export class HighlineGameEngine {
       return;
     }
 
-    // Don't trap player inside placed solid voxel
+    // Don't trap player inside placed solid voxel (1×1×3 half-voxel collision)
     const wx = (px + 0.5) * VOXEL_SIZE;
     const wy = py * VOXEL_SIZE;
     const wz = (pz + 0.5) * VOXEL_SIZE;
-    if (Math.hypot(wx - this.player.x, wz - this.player.z) < 0.42 && wy >= this.player.y - 0.1 && wy <= this.player.y + this.player.eyeHeight + 0.15) {
+    if (Math.hypot(wx - this.player.x, wz - this.player.z) < 0.34 && wy >= this.player.y - 0.05 && wy < this.player.y + 1.5) {
       return;
     }
 
@@ -4408,6 +4776,7 @@ export class HighlineGameEngine {
     }
     this.containers.splice(bestIdx, 1);
     this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
+    this.syncExtraColliders();
     this.audio.playGatherChime();
     this.pushFeed(`Packed up ${picked.label} into backpack (use from Inventory to deploy).`);
     this.emitHud();
@@ -4794,6 +5163,11 @@ export class HighlineGameEngine {
       const tier = mapContainerToLootTier(cnt);
       const seed = Math.abs(Math.round(cnt.x * 131 + cnt.z * 977 + this.genWorld.seed));
       cnt.slots = generateContainerLootGrid(tier, seed, 12);
+      const expBiome = sampleExpansionBiomeAt(cnt.x, cnt.z, this.genWorld.seed);
+      const expDrops = rollExpansionLootForContainer(expBiome, seed ^ 0x41a3, 3);
+      for (const drop of expDrops) {
+        addItemToGrid(cnt.slots, drop);
+      }
     }
     this.openLootRef = { grid: cnt.slots, container: cnt };
     this.openLootTarget = {
@@ -4862,7 +5236,13 @@ export class HighlineGameEngine {
       this.mpClient.send({ type: 'loot_pickup', lootId: String(l.id) });
     }
     this.audio.playGatherChime();
-    if (l.kind === 'gun' && l.weaponCode) {
+    if (l.expansionItemId) {
+      const expItem = makeExpansionInventoryItem(l.expansionItemId, l.expansionQty ?? 1);
+      if (expItem) {
+        const added = addItemToGrid(this.inventory.slots, expItem);
+        this.pushFeed(added ? `Picked up ${expItem.name}${expItem.quantity > 1 ? ` (×${expItem.quantity})` : ''}.` : 'Backpack full — make room to collect.');
+      }
+    } else if (l.kind === 'gun' && l.weaponCode) {
       if (!this.ownedWeaponCodes.includes(l.weaponCode)) {
         this.ownedWeaponCodes.push(l.weaponCode);
       }
@@ -4950,6 +5330,7 @@ export class HighlineGameEngine {
       this.mpClient.send({ type: 'door_toggle', vx, vy, vz, open: opening });
     }
     this.doorScanAccum = 1.0;
+    this.doorRenderer.forceScan();
     this.remeshAllDirtySubchunks();
   }
 
@@ -5208,6 +5589,7 @@ export class HighlineGameEngine {
       if (streamRes.newContainers.length > 0 || streamRes.newProps.length > 0) {
         this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
         this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
+        this.syncExtraColliders();
       }
       maintainInfiniteInfected(this.infected, this.world, this.player.x, this.player.z);
       maintainInfiniteWildlife(this.wildlife, this.birds, this.world, this.player.x, this.player.z);
@@ -5592,11 +5974,10 @@ export class HighlineGameEngine {
     );
     for (const ev of ballEvents) {
       if (ev.type === 'infected_flesh' || ev.type === 'infected_kill') {
-        this.spawnParticles(ev.x, ev.y, ev.z, 9, 0x8f221e, 3.8, 0.06);
-        const bloodFloorY = this.world.getSupportFloorY(ev.x, ev.y + 0.4, ev.z, 0.14, 2.5);
-        if (bloodFloorY !== null) {
-          this.decalManager.spawnBloodDecal(ev.x, bloodFloorY, ev.z, 0, 1, 0, 0.55);
-        }
+        const bdx = -ev.nx;
+        const bdy = Math.max(-0.25, Math.min(0.45, -ev.ny + 0.14));
+        const bdz = -ev.nz;
+        this.spawnBloodSplatterBurst(ev.x, ev.y, ev.z, bdx, bdy, bdz, ev.type === 'infected_kill' ? 16 : 11);
         this.hitMarkerTimer = 0.22;
         this.audio.playImpact('flesh');
         if (ev.type === 'infected_kill' && ev.infectedId !== undefined) {
@@ -5607,11 +5988,10 @@ export class HighlineGameEngine {
         this.spawnParticles(ev.x, ev.y, ev.z, 6, 0xf2c96d, 4.5, 0.045);
         this.audio.playArmorClang();
       } else if (ev.type === 'wildlife_hit' || ev.type === 'wildlife_kill') {
-        this.spawnParticles(ev.x, ev.y, ev.z, 8, 0x912420, 3.2, 0.06);
-        const aniFloorY = this.world.getSupportFloorY(ev.x, ev.y + 0.4, ev.z, 0.14, 2.2);
-        if (aniFloorY !== null) {
-          this.decalManager.spawnBloodDecal(ev.x, aniFloorY, ev.z, 0, 1, 0, 0.46);
-        }
+        const bdx = -ev.nx;
+        const bdy = Math.max(-0.25, Math.min(0.45, -ev.ny + 0.12));
+        const bdz = -ev.nz;
+        this.spawnBloodSplatterBurst(ev.x, ev.y, ev.z, bdx, bdy, bdz, ev.type === 'wildlife_kill' ? 13 : 9);
         this.hitMarkerTimer = 0.2;
         if (ev.type === 'wildlife_kill') {
           this.pushFeed('Game downed — aim at carcass & press [F] to harvest.');
@@ -5768,7 +6148,7 @@ export class HighlineGameEngine {
           this.pushAttackIndicator(bearingDeg, true);
         }
         if (sh.hitInfectedId !== undefined) {
-          this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
+          this.spawnBloodSplatterBurst(sh.toX, sh.toY, sh.toZ, sh.toX - sh.fromX, sh.toY - sh.fromY, sh.toZ - sh.fromZ, 8);
           this.audio.playImpact('flesh');
           if (sh.killedInfectedId !== undefined) {
             const deadInf = this.infected.find((x) => x.id === sh.killedInfectedId);
@@ -5803,7 +6183,7 @@ export class HighlineGameEngine {
       this.audio.playNpcGunshot(dist, bearingDeg, false, false, 'semi');
       this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2cb6c, 2.8, 0.05);
       if (sh.hitInfectedId !== undefined || sh.hitRaiderId !== undefined) {
-        this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
+        this.spawnBloodSplatterBurst(sh.toX, sh.toY, sh.toZ, sh.toX - sh.fromX, sh.toY - sh.fromY, sh.toZ - sh.fromZ, 8);
         if (sh.killedInfectedId !== undefined) {
           this.pushFeed(`${sh.npcName} shot down an infected at the town perimeter.`);
         } else if (sh.killedRaiderId !== undefined) {
@@ -5904,11 +6284,8 @@ export class HighlineGameEngine {
     this.wildlifeRenderer.sync(this.wildlife, this.birds);
     this.raiderRenderer.sync(this.raiders);
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, this.simTime);
-    this.doorScanAccum += dt;
-    if (this.doorScanAccum >= 1.0) {
-      this.doorScanAccum = 0;
-      this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
-    }
+    this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
+    this.doorScanAccum = 0;
     this.bicycleRenderer.sync(this.bicycles);
     this.syncCampfireMeshes();
     this.updateDistantLodRings(false);
@@ -6277,11 +6654,7 @@ export class HighlineGameEngine {
           const keJ = 0.5 * p.bulletMassKg * speed * speed;
           const zone: 'head' | 'torso' | 'limbs' = cy - r.y > 1.44 ? 'head' : cy - r.y > 0.78 ? 'torso' : 'limbs';
           const res = applyRaiderHit(r, zone, keJ, ndx, ndz);
-          this.spawnParticles(cx, cy, cz, 9, 0x8f221e, 3.6, 0.06);
-          const raiderFloorY = this.world.getSupportFloorY(cx, cy + 0.35, cz, 0.14, 2.4);
-          if (raiderFloorY !== null) {
-            this.decalManager.spawnBloodDecal(cx, raiderFloorY, cz, 0, 1, 0, 0.52);
-          }
+          this.spawnBloodSplatterBurst(cx, cy, cz, ndx, ndy, ndz, res.killed ? 15 : 10);
           this.hitMarkerTimer = 0.22;
           this.audio.playImpact('flesh');
           p.alive = false;
@@ -6752,6 +7125,97 @@ export class HighlineGameEngine {
     }
   }
 
+  private syncExtraColliders(): void {
+    this.world.setExtraColliders(buildPropAndContainerColliders(this.props, this.containers));
+  }
+
+  /**
+   * Directional blood splatter burst: high-velocity droplets with varied sizes & gravity,
+   * a brief dark-red mist puff, and ground + wall decals along the impact trajectory.
+   */
+  private spawnBloodSplatterBurst(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    count = 12,
+  ): void {
+    const len = Math.hypot(dirX, dirY, dirZ) || 1;
+    const ux = dirX / len;
+    const uy = dirY / len;
+    const uz = dirZ / len;
+    const palette = [0x9e1614, 0x7d100e, 0x5c0a0a, 0x3f0708];
+
+    // High-velocity forward splatter cone + slight back-spray droplets
+    const total = Math.max(4, Math.min(24, count));
+    for (let i = 0; i < total; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % MAX_PARTICLES;
+      const isBackSpray = i < 2;
+      const speed = isBackSpray ? 1.4 + Math.random() * 1.8 : 3.4 + Math.random() * 4.8;
+      const spread = isBackSpray ? 0.85 : 0.42;
+      const sign = isBackSpray ? -0.65 : 1.0;
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 0.08;
+      p.y = y + (Math.random() - 0.5) * 0.08;
+      p.z = z + (Math.random() - 0.5) * 0.08;
+      p.vx = (ux * sign + (Math.random() - 0.5) * spread * 2) * speed;
+      p.vy = (uy * sign + 0.18 + (Math.random() - 0.35) * spread * 1.6) * speed;
+      p.vz = (uz * sign + (Math.random() - 0.5) * spread * 2) * speed;
+      p.life = 0;
+      p.maxLife = 0.28 + Math.random() * 0.34;
+      // Varied droplet sizes from fine mist specks to heavy arterial droplets
+      p.size = i % 3 === 0 ? 0.075 + Math.random() * 0.025 : 0.032 + Math.random() * 0.032;
+      p.gravity = 10.5 + Math.random() * 3.5;
+      p.colorHex = palette[i % palette.length];
+    }
+
+    // Brief dark-red mist puff sprite(s) from capped pool
+    const puffCount = total >= 12 ? 2 : 1;
+    for (let m = 0; m < puffCount; m++) {
+      const slot = this.bloodMistSlots[this.bloodMistCursor];
+      this.bloodMistCursor = (this.bloodMistCursor + 1) % MAX_BLOOD_MIST;
+      slot.active = true;
+      slot.x = x + ux * (0.08 + m * 0.18);
+      slot.y = y + uy * (0.08 + m * 0.18);
+      slot.z = z + uz * (0.08 + m * 0.18);
+      slot.vx = ux * (0.9 + m * 0.5) + (Math.random() - 0.5) * 0.4;
+      slot.vy = 0.28 + Math.random() * 0.35;
+      slot.vz = uz * (0.9 + m * 0.5) + (Math.random() - 0.5) * 0.4;
+      slot.life = 0;
+      slot.maxLife = 0.28 + Math.random() * 0.16;
+      slot.baseScale = 0.34 + m * 0.14;
+      slot.sprite.position.set(slot.x, slot.y, slot.z);
+      slot.sprite.scale.setScalar(slot.baseScale);
+      (slot.sprite.material as THREE.SpriteMaterial).opacity = 0.62;
+      slot.sprite.visible = true;
+    }
+
+    // Wall blood splatter decal along shot vector behind target (up to 4.2m)
+    const wallHit = this.world.raycast(x, y, z, ux, uy, uz, 4.2, false);
+    if (wallHit && (wallHit.nx !== 0 || wallHit.ny !== 0 || wallHit.nz !== 0)) {
+      this.decalManager.spawnBloodDecal(
+        wallHit.hitX,
+        wallHit.hitY,
+        wallHit.hitZ,
+        wallHit.nx,
+        wallHit.ny,
+        wallHit.nz,
+        0.58 + Math.min(0.45, total * 0.025),
+      );
+    }
+
+    // Ground blood splatter shifted forward slightly along impact vector
+    const gx = x + ux * (0.35 + Math.random() * 0.55);
+    const gz = z + uz * (0.35 + Math.random() * 0.55);
+    const bloodFloorY = this.world.getSupportFloorY(gx, y + 0.45, gz, 0.14, 2.8);
+    if (bloodFloorY !== null) {
+      this.decalManager.spawnBloodDecal(gx, bloodFloorY, gz, 0, 1, 0, 0.48 + Math.random() * 0.26);
+    }
+  }
+
   private stepParticles(dt: number): void {
     let any = false;
     for (let i = 0; i < MAX_PARTICLES; i++) {
@@ -6777,6 +7241,26 @@ export class HighlineGameEngine {
     if (any) {
       this.particleMesh.instanceMatrix.needsUpdate = true;
       if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+
+    for (let i = 0; i < MAX_BLOOD_MIST; i++) {
+      const slot = this.bloodMistSlots[i];
+      if (!slot.active) continue;
+      slot.life += dt;
+      if (slot.life >= slot.maxLife) {
+        slot.active = false;
+        slot.sprite.visible = false;
+        continue;
+      }
+      const t = slot.life / slot.maxLife;
+      slot.x += slot.vx * dt;
+      slot.y += slot.vy * dt;
+      slot.z += slot.vz * dt;
+      slot.vx *= 1 - Math.min(1, dt * 4.5);
+      slot.vz *= 1 - Math.min(1, dt * 4.5);
+      slot.sprite.position.set(slot.x, slot.y, slot.z);
+      slot.sprite.scale.setScalar(slot.baseScale * (1 + t * 1.45));
+      (slot.sprite.material as THREE.SpriteMaterial).opacity = 0.62 * (1 - t) * (1 - t);
     }
   }
 
@@ -7115,6 +7599,21 @@ export class HighlineGameEngine {
     }
     for (const g of this.debrisBoxGeoCache.values()) g.dispose();
     this.debrisBoxGeoCache.clear();
+    this.crackOverlayMesh.geometry.dispose();
+    this.crackOverlayMat.dispose();
+    for (const t of this.crackOverlayTextures) t.dispose();
+    this.crackOverlayTextures.length = 0;
+    this.decalManager.dispose();
+    for (const slot of this.bloodMistSlots) {
+      (slot.sprite.material as THREE.SpriteMaterial).dispose();
+      this.scene.remove(slot.sprite);
+    }
+    this.bloodMistSlots.length = 0;
+    this.bloodMistTex.dispose();
+    this.buildWireframe.geometry.dispose();
+    (this.buildWireframe.material as THREE.Material).dispose();
+    this.buildGhostMatValid.dispose();
+    this.buildGhostMatBlocked.dispose();
     if (this.envRenderTarget) {
       this.envRenderTarget.dispose();
       this.envRenderTarget = null;

@@ -23,6 +23,17 @@ interface DoorLeafNode {
   targetOpen: boolean;
 }
 
+interface TrapdoorNode {
+  key: string;
+  vx: number;
+  vy: number;
+  vz: number;
+  pivot: THREE.Group;
+  style: 'wood' | 'vault';
+  currentAngle: number;
+  targetOpen: boolean;
+}
+
 function makeDoorTex(baseHex: number, trimHex: number, accentHex: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 16;
@@ -67,7 +78,9 @@ function makeDoorTex(baseHex: number, trimHex: number, accentHex: number): THREE
 export class DoorSceneRenderer {
   readonly group = new THREE.Group();
   private readonly leaves = new Map<string, DoorLeafNode>();
+  private readonly trapdoors = new Map<string, TrapdoorNode>();
   private readonly activeIds = new Set<string>();
+  private readonly activeTrapIds = new Set<string>();
   private scanTimer = 0;
   private lastPlayerCx = NaN;
   private lastPlayerCz = NaN;
@@ -75,6 +88,10 @@ export class DoorSceneRenderer {
   private readonly handleMat = new THREE.MeshStandardMaterial({ color: 0xcfa44e, roughness: 0.35, metalness: 0.72 });
   private readonly vaultWheelMat = new THREE.MeshStandardMaterial({ color: 0xb87638, roughness: 0.38, metalness: 0.78 });
   private readonly unitBox = new THREE.BoxGeometry(1, 1, 1);
+
+  forceScan(): void {
+    this.scanTimer = 0;
+  }
 
   constructor(scene: THREE.Scene) {
     this.mats = {
@@ -111,6 +128,35 @@ export class DoorSceneRenderer {
     return pivot;
   }
 
+  private createTrapdoorMesh(style: 'wood' | 'vault', spanX: number, spanZ: number): THREE.Group {
+    const pivot = new THREE.Group();
+    const thick = style === 'vault' ? 0.11 : 0.08;
+    const mat = style === 'vault' ? this.mats.vault : this.mats.pine;
+    const panel = new THREE.Mesh(this.unitBox, mat);
+    panel.scale.set(spanX, thick, spanZ);
+    panel.position.set(spanX * 0.5, -thick * 0.5, spanZ * 0.5);
+    panel.castShadow = true;
+    panel.receiveShadow = true;
+    pivot.add(panel);
+
+    if (style === 'vault') {
+      const wheel = new THREE.Mesh(this.unitBox, this.vaultWheelMat);
+      wheel.scale.set(0.24, 0.07, 0.24);
+      wheel.position.set(spanX * 0.5, 0.035, spanZ * 0.58);
+      pivot.add(wheel);
+      const bar = new THREE.Mesh(this.unitBox, this.handleMat);
+      bar.scale.set(spanX * 0.86, 0.04, 0.08);
+      bar.position.set(spanX * 0.5, 0.015, spanZ * 0.16);
+      pivot.add(bar);
+    } else {
+      const ring = new THREE.Mesh(this.unitBox, this.handleMat);
+      ring.scale.set(0.14, 0.05, 0.14);
+      ring.position.set(spanX * 0.5, 0.025, spanZ * 0.72);
+      pivot.add(ring);
+    }
+    return pivot;
+  }
+
   /**
    * Synchronizes hinged door leaves near loaded subchunks and smoothly animates open/close swing.
    */
@@ -129,8 +175,9 @@ export class DoorSceneRenderer {
     if (shouldScan) {
       this.lastPlayerCx = pCx;
       this.lastPlayerCz = pCz;
-      this.scanTimer = 1.0;
+      this.scanTimer = 0.45;
       this.activeIds.clear();
+      this.activeTrapIds.clear();
 
       const isWallJamb = (vx: number, vy: number, vz: number): boolean => {
         const id = world.getBlock(vx, vy, vz);
@@ -140,6 +187,11 @@ export class DoorSceneRenderer {
       };
       const isVaultDoorId = (id: number): boolean =>
         id === BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED || id === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN;
+      const isTrapdoorId = (id: number): boolean =>
+        id === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED ||
+        id === BLOCK_IDS.VAULT_TRAPDOOR_OPEN ||
+        id === BLOCK_IDS.WOOD_TRAPDOOR_CLOSED ||
+        id === BLOCK_IDS.WOOD_TRAPDOOR_OPEN;
 
       // Scan columns around the player for door blocks (group vertical spans in each (vx, vz) column)
       for (let cz = pCz - scanChunkRadius; cz <= pCz + scanChunkRadius; cz++) {
@@ -154,6 +206,37 @@ export class DoorSceneRenderer {
                   const id = sc.getBlock(lx, ly, lz);
                   if (id === BLOCK_IDS.AIR) continue;
                   const tr = getBlockTrait(id);
+                  if (tr?.isTrapdoor && isTrapdoorId(id)) {
+                    const vx = cx * SUBCHUNK_SIZE + lx;
+                    const vy = cy * SUBCHUNK_SIZE + ly;
+                    const vz = cz * SUBCHUNK_SIZE + lz;
+                    // Anchor each contiguous 2×2 trapdoor strictly at its min-(vx, vz) corner
+                    if (isTrapdoorId(world.getBlock(vx - 1, vy, vz)) || isTrapdoorId(world.getBlock(vx, vy, vz - 1))) {
+                      continue;
+                    }
+                    const style: 'wood' | 'vault' =
+                      id === BLOCK_IDS.VAULT_TRAPDOOR_CLOSED || id === BLOCK_IDS.VAULT_TRAPDOOR_OPEN ? 'vault' : 'wood';
+                    const hasE = isTrapdoorId(world.getBlock(vx + 1, vy, vz));
+                    const hasS = isTrapdoorId(world.getBlock(vx, vy, vz + 1));
+                    const spanX = (hasE ? 2 : 1) * VOXEL_SIZE;
+                    const spanZ = (hasS ? 2 : 1) * VOXEL_SIZE;
+                    const isOpen = Boolean(tr.trapdoorOpen);
+                    const tKey = `td:${vx},${vy},${vz}:${style}:${hasE ? 2 : 1}x${hasS ? 2 : 1}`;
+                    this.activeTrapIds.add(tKey);
+                    let tNode = this.trapdoors.get(tKey);
+                    if (!tNode) {
+                      const pivot = this.createTrapdoorMesh(style, spanX, spanZ);
+                      pivot.position.set(vx * VOXEL_SIZE, (vy + 1) * VOXEL_SIZE, vz * VOXEL_SIZE);
+                      const ang = isOpen ? -Math.PI * 0.49 : 0;
+                      pivot.rotation.x = ang;
+                      this.group.add(pivot);
+                      tNode = { key: tKey, vx, vy, vz, pivot, style, currentAngle: ang, targetOpen: isOpen };
+                      this.trapdoors.set(tKey, tNode);
+                    } else {
+                      tNode.targetOpen = isOpen;
+                    }
+                    continue;
+                  }
                   if (!tr?.isDoor) continue;
 
                   const vx = cx * SUBCHUNK_SIZE + lx;
@@ -293,9 +376,18 @@ export class DoorSceneRenderer {
           this.leaves.delete(key);
         }
       }
+      for (const [key, node] of this.trapdoors.entries()) {
+        if (!this.activeTrapIds.has(key)) {
+          this.group.remove(node.pivot);
+          this.trapdoors.delete(key);
+        }
+      }
     }
 
-    const blend = 1 - Math.exp(-26.0 * Math.min(0.1, Math.max(0, dt)));
+    // Fast, crisp frame-rate-independent door swing (~0.18s full open/close with smooth ease-out!)
+    const stepDt = Math.min(0.08, Math.max(0, dt));
+    const maxRad = stepDt * 9.5;
+    const blend = 1 - Math.exp(-28.0 * stepDt);
     for (const node of this.leaves.values()) {
       const tr = getBlockTrait(world.getBlock(node.vx, node.vy, node.vz));
       if (tr?.isDoor) {
@@ -303,12 +395,30 @@ export class DoorSceneRenderer {
       }
       const target = node.targetOpen ? node.openAngle : node.closedAngle;
       const diff = target - node.currentAngle;
-      if (Math.abs(diff) < 0.008) {
+      if (Math.abs(diff) <= 0.012) {
         node.currentAngle = target;
       } else {
-        node.currentAngle += diff * blend;
+        const move = diff * blend;
+        node.currentAngle += Math.abs(move) < maxRad ? Math.sign(diff) * Math.min(Math.abs(diff), maxRad) : move;
       }
       node.pivot.rotation.y = node.currentAngle;
+    }
+
+    // Smooth animated 2×2 Vault & Wood Trapdoor hatch lid rotation around north hinge!
+    for (const node of this.trapdoors.values()) {
+      const tr = getBlockTrait(world.getBlock(node.vx, node.vy, node.vz));
+      if (tr?.isTrapdoor) {
+        node.targetOpen = Boolean(tr.trapdoorOpen);
+      }
+      const target = node.targetOpen ? -Math.PI * 0.49 : 0;
+      const diff = target - node.currentAngle;
+      if (Math.abs(diff) <= 0.012) {
+        node.currentAngle = target;
+      } else {
+        const move = diff * blend;
+        node.currentAngle += Math.abs(move) < maxRad ? Math.sign(diff) * Math.min(Math.abs(diff), maxRad) : move;
+      }
+      node.pivot.rotation.x = node.currentAngle;
     }
   }
 
@@ -321,7 +431,9 @@ export class DoorSceneRenderer {
       m.dispose();
     }
     this.leaves.clear();
+    this.trapdoors.clear();
     this.activeIds.clear();
+    this.activeTrapIds.clear();
     this.group.parent?.remove(this.group);
   }
 }

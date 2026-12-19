@@ -61,7 +61,7 @@ function makeSoftShadowTex(): THREE.CanvasTexture {
   return tex;
 }
 
-function makeFurTexture(baseHex: number, accentHex: number, salt: number): THREE.CanvasTexture {
+function makeFurTexture(baseHex: number, accentHex: number, salt: number, accentWeight = 0.24): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 16;
   c.height = 16;
@@ -75,13 +75,18 @@ function makeFurTexture(baseHex: number, accentHex: number, salt: number): THREE
     const ab = accentHex & 255;
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
+        // Soft directional hair-tuft noise (2-texel vertical bias along fur lay) with zero harsh bands
         let h = (x * 374761 + y * 668265 + salt * 9173) | 0;
         h = Math.imul(h ^ (h >>> 13), 1274126177);
         const n = ((h ^ (h >>> 16)) >>> 0) / 4294967296;
-        const mix = y > 11 ? 0.55 : n > 0.78 ? 0.35 : 0;
-        const r = Math.min(255, Math.max(0, Math.round(br * (1 - mix) + ar * mix + (n - 0.5) * 24)));
-        const g = Math.min(255, Math.max(0, Math.round(bg * (1 - mix) + ag * mix + (n - 0.5) * 22)));
-        const b = Math.min(255, Math.max(0, Math.round(bb * (1 - mix) + ab * mix + (n - 0.5) * 20)));
+        let h2 = (x * 19349663 + (y >> 1) * 83492791 + salt * 3137) | 0;
+        h2 = Math.imul(h2 ^ (h2 >>> 13), 1274126177);
+        const strand = ((h2 ^ (h2 >>> 16)) >>> 0) / 4294967296;
+        const mix = strand > 0.72 ? accentWeight * (0.5 + 0.5 * n) : n > 0.84 ? accentWeight * 0.45 : 0;
+        const shade = (n - 0.5) * 18 + (strand - 0.5) * 10;
+        const r = Math.min(255, Math.max(0, Math.round(br * (1 - mix) + ar * mix + shade)));
+        const g = Math.min(255, Math.max(0, Math.round(bg * (1 - mix) + ag * mix + shade)));
+        const b = Math.min(255, Math.max(0, Math.round(bb * (1 - mix) + ab * mix + shade)));
         ctx.fillStyle = `rgb(${r},${g},${b})`;
         ctx.fillRect(x, y, 1, 1);
       }
@@ -96,6 +101,20 @@ function makeFurTexture(baseHex: number, accentHex: number, salt: number): THREE
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
+}
+
+function darkenHex(hex: number, factor: number): number {
+  const r = Math.max(0, Math.min(255, Math.round(((hex >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((hex >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((hex & 255) * factor)));
+  return (r << 16) | (g << 8) | b;
+}
+
+function lerpHex(hexA: number, hexB: number, t: number): number {
+  const r = Math.round(((hexA >> 16) & 255) * (1 - t) + ((hexB >> 16) & 255) * t);
+  const g = Math.round(((hexA >> 8) & 255) * (1 - t) + ((hexB >> 8) & 255) * t);
+  const b = Math.round((hexA & 255) * (1 - t) + (hexB & 255) * t);
+  return (r << 16) | (g << 8) | b;
 }
 
 export class WildlifeSceneRenderer {
@@ -122,10 +141,10 @@ export class WildlifeSceneRenderer {
     });
   }
 
-  private getFurTex(key: string, baseHex: number, accentHex: number, salt: number): THREE.CanvasTexture {
+  private getFurTex(key: string, baseHex: number, accentHex: number, salt: number, accentWeight = 0.24): THREE.CanvasTexture {
     let t = this.furTexCache.get(key);
     if (!t) {
-      t = makeFurTexture(baseHex, accentHex, salt);
+      t = makeFurTexture(baseHex, accentHex, salt, accentWeight);
       this.furTexCache.set(key, t);
     }
     return t;
@@ -133,12 +152,19 @@ export class WildlifeSceneRenderer {
 
   private buildAnimalNode(a: WildlifeEntity): AnimalNode {
     const spec = ANIMAL_SPECS[a.species];
-    const tex = this.getFurTex(a.species, spec.coatColor, spec.accentColor, a.species.length * 13);
-    const accentTex = this.getFurTex(`${a.species}_acc`, spec.accentColor, spec.coatColor, a.species.length * 31 + 7);
-    const coatMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0.02 });
-    const darkMat = new THREE.MeshStandardMaterial({ map: accentTex, roughness: 0.88, metalness: 0.02 });
+    // For high-contrast species (e.g. piebald cow), keep coat/leg textures naturally toned so UVs never speckle or stripe sharply
+    const coatHex = a.species === 'cow' ? 0xcfc7b8 : spec.coatColor;
+    const coatAccent = a.species === 'cow' ? 0xb8ae9c : lerpHex(spec.coatColor, spec.accentColor, 0.55);
+    const legHex = a.species === 'cow' ? 0x3b352f : lerpHex(spec.accentColor, spec.coatColor, 0.25);
+    const legAccent = darkenHex(legHex, 0.78);
+    const tex = this.getFurTex(`${a.species}_coat_v2`, coatHex, coatAccent, a.species.length * 13, 0.22);
+    const accentTex = this.getFurTex(`${a.species}_acc_v2`, legHex, legAccent, a.species.length * 31 + 7, 0.26);
+    const patchTex = this.getFurTex(`${a.species}_patch_v2`, spec.accentColor, darkenHex(spec.accentColor, 0.8), a.species.length * 47 + 3, 0.2);
+    const coatMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0.0 });
+    const darkMat = new THREE.MeshStandardMaterial({ map: accentTex, roughness: 0.92, metalness: 0.0 });
+    const patchMat = new THREE.MeshStandardMaterial({ map: patchTex, roughness: 0.93, metalness: 0.0 });
     const antlerMat = new THREE.MeshStandardMaterial({ color: 0xcabaa0, roughness: 0.78, metalness: 0.05 });
-    const ownedMaterials: THREE.Material[] = [coatMat, darkMat, antlerMat];
+    const ownedMaterials: THREE.Material[] = [coatMat, darkMat, patchMat, antlerMat];
 
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
@@ -547,14 +573,14 @@ export class WildlifeSceneRenderer {
     torso.position.set(0, legH + torsoH * 0.5, 0);
     bodyGroup.add(torso);
 
-    // Cow dark patches & belly accent for instant pasture cow silhouette
+    // Cow dark patches seated cleanly proud of torso surface (zero z-fighting or smeared edges)
     if (a.species === 'cow') {
-      const spot1 = makeBox(torsoW + 0.02, torsoH * 0.58, torsoL * 0.34, darkMat);
-      spot1.position.set(0, legH + torsoH * 0.56, torsoL * 0.14);
+      const spot1 = makeBox(torsoW + 0.036, torsoH * 0.56, torsoL * 0.32, patchMat);
+      spot1.position.set(0, legH + torsoH * 0.58, torsoL * 0.14);
       bodyGroup.add(spot1);
 
-      const spot2 = makeBox(torsoW + 0.02, torsoH * 0.42, torsoL * 0.26, darkMat);
-      spot2.position.set(0, legH + torsoH * 0.38, -torsoL * 0.24);
+      const spot2 = makeBox(torsoW + 0.036, torsoH * 0.44, torsoL * 0.24, patchMat);
+      spot2.position.set(0, legH + torsoH * 0.40, -torsoL * 0.24);
       bodyGroup.add(spot2);
     }
 
@@ -749,8 +775,9 @@ export class WildlifeSceneRenderer {
 
       if (!a.alive) {
         const eased = 1 - (1 - a.fallTimer) * (1 - a.fallTimer);
-        node.bodyGroup.rotation.z = eased * (Math.PI / 2 - 0.08);
-        node.bodyGroup.position.y = eased * 0.16;
+        const sideHalfW = Math.max(0.12, spec.bodyRadius * 0.62);
+        node.bodyGroup.rotation.z = eased * (Math.PI / 2 - 0.06);
+        node.bodyGroup.position.y = eased * (sideHalfW + 0.03);
         continue;
       }
 

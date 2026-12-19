@@ -89,6 +89,12 @@ const BIOME_OPTIONS: Array<{ value: BiomeId; label: string }> = [
   { value: 'red_badlands', label: BIOME_LABELS.red_badlands },
   { value: 'alpine_ridge', label: BIOME_LABELS.alpine_ridge },
   { value: 'frontier_town', label: BIOME_LABELS.frontier_town },
+  { value: 'scorched_timber_burn', label: BIOME_LABELS.scorched_timber_burn },
+  { value: 'alkali_salt_flats', label: BIOME_LABELS.alkali_salt_flats },
+  { value: 'peat_bog_mire', label: BIOME_LABELS.peat_bog_mire },
+  { value: 'alpine_talus_ridge', label: BIOME_LABELS.alpine_talus_ridge },
+  { value: 'ashfall_exclusion_zone', label: BIOME_LABELS.ashfall_exclusion_zone },
+  { value: 'flooded_quarry_flats', label: BIOME_LABELS.flooded_quarry_flats },
 ];
 
 /**

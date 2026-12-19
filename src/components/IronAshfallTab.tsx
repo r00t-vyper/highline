@@ -46,7 +46,11 @@ function getBlockPreviewDataUrl(blockId: string): string {
   return url;
 }
 
-export const IronAshfallTab: React.FC = () => {
+interface IronAshfallTabProps {
+  onGrantExpansionItem?: (expansionId: string, quantity?: number) => void;
+}
+
+export const IronAshfallTab: React.FC<IronAshfallTabProps> = ({ onGrantExpansionItem }) => {
   const [subTab, setSubTab] = useState<SubTab>('items');
   const [search, setSearch] = useState('');
   const [itemCategory, setItemCategory] = useState<'all' | ExpansionItemCategory>('all');
@@ -217,9 +221,20 @@ export const IronAshfallTab: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate font-bold text-[#ede8de]">{it.name}</span>
-                      <span className="shrink-0 text-[9px] text-[#d4a259]">
-                        {it.weightKg}kg · x{it.stackSize}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <span className="text-[9px] text-[#d4a259]">
+                          {it.weightKg}kg · x{it.stackSize}
+                        </span>
+                        {onGrantExpansionItem && (
+                          <button
+                            type="button"
+                            onClick={() => onGrantExpansionItem(it.id, it.stackSize > 1 ? Math.min(8, it.stackSize) : 1)}
+                            className="border border-[#d4a259] bg-[#2a2316] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#f5d28c] hover:bg-[#3d311c] cursor-pointer"
+                          >
+                            + Give
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="mt-0.5 text-[9px] text-[#8f9ba6]">{it.description}</div>
                     <div className="mt-1 flex flex-wrap gap-1.5 text-[9px] text-[#6d877b]">
@@ -271,9 +286,20 @@ export const IronAshfallTab: React.FC = () => {
                 className="h-9 w-9 shrink-0 border border-[#3a444d] bg-[#0c1014] [image-rendering:pixelated]"
               />
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-bold text-[#ede8de]">{blk.name}</span>
-                  <span className="text-[9px] text-[#d4a259]">T{blk.tier} · {blk.hardnessHp} HP</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <span className="text-[9px] text-[#d4a259]">T{blk.tier} · {blk.hardnessHp} HP</span>
+                    {onGrantExpansionItem && (
+                      <button
+                        type="button"
+                        onClick={() => onGrantExpansionItem(blk.id, 64)}
+                        className="border border-[#d4a259] bg-[#2a2316] px-1.5 py-0.5 text-[9px] font-bold uppercase text-[#f5d28c] hover:bg-[#3d311c] cursor-pointer"
+                      >
+                        +64
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <div className="text-[9px] text-[#8f9ba6]">{blk.description}</div>
                 <div className="mt-1 text-[9px] text-[#9ec5e6]">
