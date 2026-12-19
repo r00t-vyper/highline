@@ -2309,7 +2309,15 @@ export function generateWyomingWorld(
           stampVaultBunker(structCtx, lm.vx, lm.vz, lm.title, (lm.variant ?? 0) === 0 ? 'hidden_shed' : 'surface_hatch');
         }
 
-        // CRITICAL FIX: Re-mark EVERY subchunk overlapping the newly stamped landmark (+1 border chunk)
+        // CRITICAL FIX: Pin every column overlapping the stamped landmark so distant chunk eviction
+        // NEVER wipes buildings back to bare dirt while leaving furniture, NPCs & streetlamps behind!
+        for (let tcz = minCz; tcz <= maxCz; tcz++) {
+          for (let tcx = minCx; tcx <= maxCx; tcx++) {
+            world.pinColumn(tcx, tcz);
+          }
+        }
+
+        // Re-mark EVERY subchunk overlapping the newly stamped landmark (+1 border chunk)
         // dirty so already-meshed chunks rebuild immediately — eliminates half-loaded barns & missing cabin walls!
         for (let tcz = minCz - 1; tcz <= maxCz + 1; tcz++) {
           for (let tcx = minCx - 1; tcx <= maxCx + 1; tcx++) {
@@ -2995,6 +3003,12 @@ export function generateWyomingWorld(
 
   // Stamp the Smoking Plane Crash Site, Skeletons & Crackable Luggage right at the player's opening spawn!
   const crashInfo = stampPlaneCrashSite(structCtx, crashVx, crashVz);
+  // Pin crash clearing columns so distant streaming never wipes the spawn crater/camp on revisit
+  for (let dz = -4; dz <= 4; dz++) {
+    for (let dx = -4; dx <= 4; dx++) {
+      world.pinColumn(spawnCx + dx, spawnCz + dz);
+    }
+  }
 
   const spawnY = world.getGroundHeightAt(crashInfo.wakeX, crashInfo.wakeZ);
   world.markAllDirty();

@@ -4043,6 +4043,12 @@ export class HighlineGameEngine {
         this.props.push(...streamRes.newProps);
         this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
       }
+      if (streamRes.newContainers.length > 0 || streamRes.newProps.length > 0) {
+        // Mesh newly stamped landmark subchunks promptly so walls appear with furniture & NPCs
+        this.remeshDirtySubchunksBudgeted(10, 6.0);
+        this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
+        this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
+      }
       maintainInfiniteInfected(this.infected, this.world, this.player.x, this.player.z);
       maintainInfiniteWildlife(this.wildlife, this.birds, this.world, this.player.x, this.player.z);
     }

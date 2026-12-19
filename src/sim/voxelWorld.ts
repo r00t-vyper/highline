@@ -248,9 +248,10 @@ export class HalfVoxelWorld {
   // Sparse infinite subchunk store: "cx,cy,cz" -> VoxelSubchunk
   readonly chunkMap = new Map<string, VoxelSubchunk>();
   readonly dirtyKeys = new Set<string>();
-  // Tracks which 8m×8m columns (cx, cz) have been procedurally generated & which have player edits
+  // Tracks which 8m×8m columns (cx, cz) have been procedurally generated, player-edited, or pinned by stamped landmarks
   readonly generatedColumns = new Set<string>();
   readonly modifiedColumns = new Set<string>();
+  readonly pinnedColumns = new Set<string>();
 
   // Tracked special emitters & dynamic queues
   readonly blockFacings = new Map<string, 0 | 1 | 2 | 3>(); // 0=N(-Z), 1=S(+Z), 2=E(+X), 3=W(-X)
@@ -316,14 +317,22 @@ export class HalfVoxelWorld {
   }
 
   /**
-   * Unloads unmodified columns beyond `unloadRadiusChunks` from (centerCx, centerCz),
+   * Pins a column (cx, cz) so distant streaming eviction never wipes a stamped landmark
+   * (buildings, towns, ranches, watchtowers, crash site) and leaves orphaned furniture/NPCs behind.
+   */
+  pinColumn(cx: number, cz: number): void {
+    this.pinnedColumns.add(colKey(cx, cz));
+  }
+
+  /**
+   * Unloads unmodified, unpinned columns beyond `unloadRadiusChunks` from (centerCx, centerCz),
    * returning the subchunk keys removed so the renderer can free their GPU buffers.
    */
   evictDistantColumns(centerCx: number, centerCz: number, unloadRadiusChunks: number): string[] {
     const removedKeys: string[] = [];
     const maxDistSq = unloadRadiusChunks * unloadRadiusChunks;
     for (const ck of Array.from(this.generatedColumns)) {
-      if (this.modifiedColumns.has(ck)) continue;
+      if (this.modifiedColumns.has(ck) || this.pinnedColumns.has(ck)) continue;
       const comma = ck.indexOf(',');
       const cx = parseInt(ck.slice(0, comma), 10);
       const cz = parseInt(ck.slice(comma + 1), 10);

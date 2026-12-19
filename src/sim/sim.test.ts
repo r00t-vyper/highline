@@ -1186,6 +1186,66 @@ test('Material impact classifier, bullet near-miss detector & clockwise attack b
   assert.ok(Math.abs(Math.abs(computeRelativeBearingDeg(0, 10, 0, 0, 0)) - 180) < 0.01);
 });
 
+test('Stamped landmark columns (ranch & frontier town) are pinned and survive distant chunk eviction', () => {
+  const gen = generateWyomingWorld(430720, 'clear');
+  assert.ok(gen.world.pinnedColumns.size > 0, 'World generation must pin crash & landmark columns');
+
+  const structureIds = new Set<number>([
+    BLOCK_IDS.PINE_LUMBER_WALL,
+    BLOCK_IDS.BARN_WOOD_WALL,
+    BLOCK_IDS.CEDAR_SHINGLE_ROOF,
+    BLOCK_IDS.CORRUGATED_TIN_SHEET,
+    BLOCK_IDS.POURED_CONCRETE,
+    BLOCK_IDS.CINDERBLOCK_WALL,
+    BLOCK_IDS.COBBLESTONE_WALL,
+    BLOCK_IDS.PINE_DOOR_PANEL,
+    BLOCK_IDS.PINE_DOOR_OPEN,
+    BLOCK_IDS.WHITE_PICKET_FENCE,
+  ]);
+
+  const countStructureBlocks = (poi: { x: number; y: number; z: number }, radiusVx: number): number => {
+    const cvx = Math.floor(poi.x / VOXEL_SIZE);
+    const cvy = Math.floor(poi.y / VOXEL_SIZE);
+    const cvz = Math.floor(poi.z / VOXEL_SIZE);
+    const y0 = Math.max(0, cvy - 4);
+    const y1 = Math.min(WORLD_VY - 1, cvy + 32);
+    let count = 0;
+    for (let x = cvx - radiusVx; x <= cvx + radiusVx; x += 2) {
+      for (let z = cvz - radiusVx; z <= cvz + radiusVx; z += 2) {
+        for (let y = y0; y <= y1; y++) {
+          if (structureIds.has(gen.world.getBlock(x, y, z))) count++;
+        }
+      }
+    }
+    return count;
+  };
+
+  // Stream around ranch and frontier town
+  const ranchPoi = gen.pois.find((p) => p.kind === 'ranch');
+  assert.ok(ranchPoi, 'Expected starting ranch POI');
+  gen.streamAround(ranchPoi.x, ranchPoi.z, 6, 10, 64);
+  const ranchBefore = countStructureBlocks(ranchPoi, 40);
+  assert.ok(ranchBefore > 50, `Expected ranch structure blocks before eviction (got ${ranchBefore})`);
+
+  // Stream directly to the frontier town POI so it stamps, then verify persistence across eviction
+  const townPoi = gen.pois.find((p) => p.kind === 'town');
+  assert.ok(townPoi, 'Expected frontier town POI');
+  gen.streamAround(townPoi.x, townPoi.z, 6, 10, 80);
+  const townBefore = countStructureBlocks(townPoi, 42);
+  assert.ok(townBefore > 100, `Expected frontier town structure blocks before eviction (got ${townBefore})`);
+
+  // Move 420m away with tight unload radius to force aggressive eviction
+  gen.streamAround(gen.spawn.x + 420, gen.spawn.z + 420, 4, 6, 48);
+  // Return to ranch & town
+  gen.streamAround(ranchPoi.x, ranchPoi.z, 6, 10, 64);
+  const ranchAfter = countStructureBlocks(ranchPoi, 40);
+  assert.equal(ranchAfter, ranchBefore, 'Ranch building blocks must remain 100% intact after distant eviction and return');
+
+  gen.streamAround(townPoi.x, townPoi.z, 6, 10, 80);
+  const townAfter = countStructureBlocks(townPoi, 42);
+  assert.equal(townAfter, townBefore, 'Frontier town building blocks must remain 100% intact after distant eviction and return');
+});
+
 
 
 
