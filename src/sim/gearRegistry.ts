@@ -14,6 +14,7 @@ export type GearSlot =
   | 'face'
   | 'vest'
   | 'jacket'
+  | 'undersuit'
   | 'pants'
   | 'boots'
   | 'backpack'
@@ -25,6 +26,7 @@ export type EquipmentPaneSlot =
   | 'face'
   | 'vest'
   | 'jacket'
+  | 'undersuit'
   | 'pants'
   | 'boots'
   | 'backpack'
@@ -102,12 +104,19 @@ export interface GearItemDef {
   legacyArmorTier?: ArmorTierId;
   legacyBackpackTier?: BackpackTierId;
   backpackVisualTier?: 'daypack' | 'hemp_rucksack' | 'tactical_pack' | 'alpine_pack';
+  armorClass?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
+  waterproof?: boolean;
+  noisePenaltyDb?: number;
+  zoneCoverage?: readonly ('head' | 'thorax' | 'abdomen' | 'arms' | 'legs')[];
+  requiresFilter?: boolean;
 }
 
 export interface GearInstance {
   gearId: string;
   durability: number;
   maxDurability: number;
+  wetnessPct?: number;
+  filterChargePct?: number;
 }
 
 export interface EquippedGearLoadout {
@@ -115,6 +124,7 @@ export interface EquippedGearLoadout {
   face: GearInstance | null;
   vest: GearInstance | null;
   jacket: GearInstance | null;
+  undersuit?: GearInstance | null;
   pants: GearInstance | null;
   boots: GearInstance | null;
   backpack: GearInstance | null;
@@ -176,7 +186,7 @@ export const GEAR_REGISTRY: Record<string, GearItemDef> = {
     weight: 0.9,
     storageBonus: 0,
     modifiers: { coldResist: 0.14 },
-    summary: 'Warm Wyoming ranch wool plaid; mild scratch resistance & cold buffer.',
+    summary: 'Warm high-country ranch wool plaid; mild scratch resistance & cold buffer.',
     legacyArmorTier: 'flannel',
   },
   forest_flannel: {
@@ -283,6 +293,33 @@ export const GEAR_REGISTRY: Record<string, GearItemDef> = {
     storageBonus: 0,
     modifiers: { radResist: 0.94, coldResist: 0.18, speedMult: 0.96 },
     summary: 'Sealed yellow lead-lined shell blocking 94% of Continuity Vault radiation.',
+    legacyArmorTier: 'hazmat_suit',
+  },
+  hazmat_undersuit: {
+    id: 'hazmat_undersuit',
+    name: 'Lead-Lined Hazmat Undersuit',
+    shortTag: 'HZUN',
+    slot: 'undersuit',
+    layer: 0,
+    offset: 0.014,
+    affectedParts: ['torso', 'armL', 'armR', 'legL', 'legR'],
+    texture: {
+      pattern: 'hazmat_suit',
+      baseHex: '#c8a23e',
+      accentHex: '#2c3036',
+      detailHex: '#6cb0cf',
+      trimHex: '#8d6c1e',
+    },
+    tintColor: '#c8a23e',
+    armor: 0.1,
+    radProtection: 0.92,
+    cloBonus: 0.45,
+    durability: 145,
+    maxDurability: 145,
+    weight: 2.1,
+    storageBonus: 0,
+    modifiers: { radResist: 0.92, coldResist: 0.14, speedMult: 0.99 },
+    summary: 'Form-fitting sealed hazmat liner worn under jackets & armor plates (92% radiation protection).',
     legacyArmorTier: 'hazmat_suit',
   },
 
@@ -841,6 +878,7 @@ export function createInitialEquippedGear(): EquippedGearLoadout {
     face: null,
     vest: null,
     jacket: makeGearInstance('torn_flight_shirt'),
+    undersuit: null,
     pants: makeGearInstance('worn_jeans'),
     boots: makeGearInstance('trail_boots'),
     backpack: null,
@@ -858,6 +896,7 @@ export function cloneEquippedGear(eq: EquippedGearLoadout): EquippedGearLoadout 
     face: eq.face ? { ...eq.face } : null,
     vest: eq.vest ? { ...eq.vest } : null,
     jacket: eq.jacket ? { ...eq.jacket } : null,
+    undersuit: eq.undersuit ? { ...eq.undersuit } : null,
     pants: eq.pants ? { ...eq.pants } : null,
     boots: eq.boots ? { ...eq.boots } : null,
     backpack: eq.backpack ? { ...eq.backpack } : null,
@@ -877,6 +916,7 @@ export const EQUIPMENT_PANE_SLOT_META: Record<
   face: { label: 'Face', acceptSlot: 'face' },
   vest: { label: 'Vest', acceptSlot: 'vest' },
   jacket: { label: 'Jacket', acceptSlot: 'jacket' },
+  undersuit: { label: 'Undersuit', acceptSlot: 'undersuit' },
   pants: { label: 'Pants', acceptSlot: 'pants' },
   boots: { label: 'Boots', acceptSlot: 'boots' },
   backpack: { label: 'Pack', acceptSlot: 'backpack' },
@@ -924,6 +964,7 @@ export function computeGearStats(
     equipped.face,
     equipped.vest,
     equipped.jacket,
+    equipped.undersuit ?? null,
     equipped.pants,
     equipped.boots,
     equipped.backpack,
@@ -1047,6 +1088,7 @@ export interface NetGearSignature {
   face?: string;
   vest?: string;
   jacket?: string;
+  undersuit?: string;
   pants?: string;
   boots?: string;
   backpack?: string;
@@ -1059,6 +1101,7 @@ export function serializeNetGearSignature(equipped: EquippedGearLoadout): NetGea
   if (equipped.face) sig.face = equipped.face.gearId;
   if (equipped.vest) sig.vest = equipped.vest.gearId;
   if (equipped.jacket) sig.jacket = equipped.jacket.gearId;
+  if (equipped.undersuit) sig.undersuit = equipped.undersuit.gearId;
   if (equipped.pants) sig.pants = equipped.pants.gearId;
   if (equipped.boots) sig.boots = equipped.boots.gearId;
   if (equipped.backpack) sig.backpack = equipped.backpack.gearId;
@@ -1072,6 +1115,7 @@ export function hydrateEquippedGearFromNetSignature(sig?: NetGearSignature): Equ
     face: makeGearInstance(sig?.face ?? ''),
     vest: makeGearInstance(sig?.vest ?? ''),
     jacket: makeGearInstance(sig?.jacket ?? 'torn_flight_shirt'),
+    undersuit: makeGearInstance(sig?.undersuit ?? ''),
     pants: makeGearInstance(sig?.pants ?? 'worn_jeans'),
     boots: makeGearInstance(sig?.boots ?? 'trail_boots'),
     backpack: makeGearInstance(sig?.backpack ?? ''),

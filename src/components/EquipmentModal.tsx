@@ -4,6 +4,7 @@ import {
   Award,
   Backpack,
   BookOpen,
+  Flame,
   Hammer,
   HeartPulse,
   RotateCw,
@@ -12,8 +13,15 @@ import {
   Watch,
   X,
 } from 'lucide-react';
+import { IronAshfallTab } from './IronAshfallTab';
 import { MASTER_CATALOG } from '../sim/catalog';
-import { CRAFTING_RECIPES, canAffordRecipe } from '../sim/crafting';
+import {
+  CRAFTING_RECIPES,
+  RESOURCE_LABELS,
+  ResourceKey,
+  WorkstationKind,
+  canAffordRecipe,
+} from '../sim/crafting';
 import {
   EQUIPMENT_PANE_SLOT_META,
   EquipmentPaneSlot,
@@ -43,7 +51,7 @@ interface EquipmentModalProps {
   onClose: () => void;
 }
 
-type ModalTab = 'equipment' | 'skills' | 'crafting' | 'medical' | 'catalog';
+type ModalTab = 'equipment' | 'skills' | 'crafting' | 'medical' | 'catalog' | 'ashfall';
 
 const SKILL_ORDER: SkillId[] = [
   'endurance',
@@ -60,6 +68,7 @@ const PANE_SLOT_ORDER: EquipmentPaneSlot[] = [
   'face',
   'vest',
   'jacket',
+  'undersuit',
   'pants',
   'boots',
   'backpack',
@@ -85,6 +94,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<ModalTab>('equipment');
+  const [craftFilter, setCraftFilter] = useState<'all' | WorkstationKind>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
   const [dragOverInvIdx, setDragOverInvIdx] = useState<number | null>(null);
@@ -413,7 +423,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="grid grid-cols-5 border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider">
+        <div className="grid grid-cols-6 border-b border-[#2a3239] bg-[#0e1318] font-mono text-[10px] font-bold uppercase tracking-wider">
           {(
             [
               { id: 'equipment', label: 'Equipment', icon: Backpack },
@@ -421,6 +431,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
               { id: 'crafting', label: 'Craft', icon: Hammer },
               { id: 'medical', label: 'Vitals', icon: HeartPulse },
               { id: 'catalog', label: '2K DB', icon: BookOpen },
+              { id: 'ashfall', label: 'Ashfall', icon: Flame },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -747,6 +758,12 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                     <span>Lead: {hud.pouch.lead}</span>
                     <span>Brass: {hud.pouch.brass}</span>
                     <span>Feath: {hud.pouch.feathers}</span>
+                    <span>Sticks: {hud.pouch.sticks}</span>
+                    <span>Thatch: {hud.pouch.thatch}</span>
+                    <span>Flint: {hud.pouch.flint}</span>
+                    <span>Fat: {hud.pouch.fat}</span>
+                    <span>Bone: {hud.pouch.bone}</span>
+                    <span>DryWd: {hud.pouch.seasonedWood}</span>
                   </div>
                 </div>
               </div>
@@ -796,8 +813,24 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                     'Field Hands Only (Stand near a Carpentry, Gunsmith, Forge, or Cooking Bench for advanced recipes)'}
                 </strong>
               </div>
+              <div className="flex flex-wrap gap-1">
+                {(['all', 'hand', 'carpentry', 'smithing', 'reloading', 'cooking'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setCraftFilter(st)}
+                    className={`border px-2 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer ${
+                      craftFilter === st
+                        ? 'border-[#d4a259] bg-[#2a2216] text-[#f5dfb0]'
+                        : 'border-[#2f3840] bg-[#10151a] text-[#8d98a1] hover:text-white'
+                    }`}
+                  >
+                    {st === 'all' ? 'All' : st}
+                  </button>
+                ))}
+              </div>
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                {CRAFTING_RECIPES.map((recipe) => {
+                {CRAFTING_RECIPES.filter((r) => craftFilter === 'all' || r.station === craftFilter).map((recipe) => {
                   const stationOk =
                     recipe.station === 'hand' ||
                     recipe.station === hud.nearCraftingBench ||
@@ -809,7 +842,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                       className={`flex items-center justify-between gap-3 border p-3 ${
                         craftable
                           ? 'border-[#4a5c46] bg-[#141d15]'
-                          : 'border-[#272f36] bg-[#12171c] opacity-75'
+                          : 'border-[#272f36] bg-[#12171c] opacity-85'
                       }`}
                     >
                       <div>
@@ -820,11 +853,17 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                           </span>
                         </div>
                         <p className="mt-0.5 font-mono text-[10px] text-[#98a4ad]">{recipe.description}</p>
-                        <div className="mt-1 font-mono text-[9px] text-[#b4c0c9]">
-                          Cost:{' '}
-                          {Object.entries(recipe.cost)
-                            .map(([k, v]) => `${k} ×${v}`)
-                            .join(' · ')}
+                        <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[9px]">
+                          {Object.entries(recipe.cost).map(([k, v]) => {
+                            const have = hud.pouch[k as ResourceKey] ?? 0;
+                            const need = v ?? 0;
+                            const ok = have >= need;
+                            return (
+                              <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
+                                {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
                       <button
@@ -837,7 +876,7 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
                             : 'border-[#333c44] bg-[#181e24] text-[#6d7882] cursor-not-allowed'
                         }`}
                       >
-                        Craft
+                        {stationOk ? 'Craft' : 'Bench'}
                       </button>
                     </div>
                   );
@@ -921,6 +960,9 @@ export const EquipmentModal: React.FC<EquipmentModalProps> = ({
               </div>
             </div>
           )}
+
+          {/* IRON & ASHFALL EXPANSION TAB */}
+          {tab === 'ashfall' && <IronAshfallTab />}
         </div>
       </div>
     </div>

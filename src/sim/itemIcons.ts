@@ -16,6 +16,10 @@ export type ItemIconKey =
   | 'pickaxe'
   | 'shovel'
   | 'handsaw'
+  | 'stone_knife'
+  | 'stone_hatchet'
+  | 'stone_pickaxe'
+  | 'wooden_spear'
   | 'wpn_ranch_3006_bolt'
   | 'wpn_300blk_suppressed'
   | 'wpn_12ga_pump'
@@ -298,6 +302,40 @@ function drawSpritePixels(key: ItemIconKey): PixelGrid {
       for (let x = 12; x <= 26; x += 2) {
         g.px(x, 18, '#d4dde6'); // serrated teeth
       }
+      break;
+    }
+
+    case 'stone_knife': {
+      g.line(6, 25, 12, 19, '#7a5735', 3); // lashed stick handle
+      g.line(11, 20, 14, 17, '#a89c6a', 2); // fiber lashing
+      g.line(13, 18, 24, 7, '#6f7470', 3); // knapped flint blade
+      g.line(14, 19, 25, 9, '#b5bab2', 1); // sharp edge
+      break;
+    }
+
+    case 'stone_hatchet': {
+      g.line(7, 25, 21, 11, '#7a5634', 2);
+      g.rect(18, 7, 7, 6, '#767a75'); // river stone head
+      g.line(23, 8, 24, 13, '#aeb4ad', 1); // chipped cutting edge
+      g.line(17, 13, 21, 9, '#9f9462', 2); // plant fiber binding
+      break;
+    }
+
+    case 'stone_pickaxe': {
+      g.line(7, 25, 21, 11, '#7a5634', 2);
+      g.line(13, 7, 21, 9, '#767973', 3); // stone head left
+      g.line(21, 9, 25, 17, '#767973', 3); // stone head right
+      g.px(12, 7, '#c2c6be');
+      g.px(25, 18, '#c2c6be');
+      g.line(18, 12, 22, 8, '#a39765', 2); // fiber lashing
+      break;
+    }
+
+    case 'wooden_spear': {
+      g.line(5, 26, 24, 7, '#8f6439', 2); // long sharpened shaft
+      g.line(22, 9, 27, 4, '#c29c6a', 2); // fire-hardened tip
+      g.px(27, 4, '#e0c7a0');
+      g.line(20, 11, 22, 9, '#a39765', 1); // sinew wrap
       break;
     }
 
@@ -752,7 +790,11 @@ export function resolveItemIconKey(target: ItemIconTarget | string): ItemIconKey
     mId === 'machete' ||
     mId === 'pickaxe' ||
     mId === 'shovel' ||
-    mId === 'handsaw'
+    mId === 'handsaw' ||
+    mId === 'stone_knife' ||
+    mId === 'stone_hatchet' ||
+    mId === 'stone_pickaxe' ||
+    mId === 'wooden_spear'
   ) {
     return mId;
   }
@@ -850,6 +892,12 @@ export function resolveItemIconKey(target: ItemIconTarget | string): ItemIconKey
       hide: 'mat_hide',
       feathers: 'mat_feathers',
       mushrooms: 'food_psilocybin',
+      sticks: 'mat_wood',
+      thatch: 'mat_hemp',
+      flint: 'mat_stone',
+      fat: 'mat_hide',
+      bone: 'mat_stone',
+      seasonedWood: 'mat_lumber',
     };
     return rMap[target.resourceKey] ?? 'generic_crate';
   }

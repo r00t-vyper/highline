@@ -13,6 +13,7 @@ import { createInitialEquippedGear, EquippedGearLoadout } from './gearRegistry';
 import { InventoryState } from './inventory';
 import { EquipablesState, SkillsState } from './progression';
 import { BiomeId, WeatherPreset } from './worldGen';
+import type { ExpansionSaveState } from './ironAshfallRegistry';
 
 export const CHARACTER_SAVES_KEY = 'highline_character_saves_v2';
 export const WORLD_SAVES_KEY = 'highline_world_saves_v2';
@@ -31,6 +32,7 @@ export interface SavedCharacterProfile {
   ownedWeaponCodes: string[];
   ammoReserves: Record<string, number>;
   psilocybinPermanentBonus: number;
+  expansion?: ExpansionSaveState;
 }
 
 export interface WorldVoxelDelta {
@@ -58,6 +60,7 @@ export interface SavedWorldSlot {
   completedQuestIds: string[];
   activeQuestIds: string[];
   voxelDeltas: WorldVoxelDelta[];
+  expansion?: ExpansionSaveState;
 }
 
 function readJsonList<T>(key: string): T[] {
@@ -85,8 +88,13 @@ function writeJsonList<T>(key: string, items: T[]): boolean {
 export function loadCharacterProfiles(): SavedCharacterProfile[] {
   const list = readJsonList<SavedCharacterProfile>(CHARACTER_SAVES_KEY);
   for (const p of list) {
-    if (p.pouch && p.pouch.sticks === undefined) {
-      p.pouch.sticks = 6;
+    if (p.pouch) {
+      if (p.pouch.sticks === undefined) p.pouch.sticks = 6;
+      if (p.pouch.thatch === undefined) p.pouch.thatch = 4;
+      if (p.pouch.flint === undefined) p.pouch.flint = 2;
+      if (p.pouch.fat === undefined) p.pouch.fat = 0;
+      if (p.pouch.bone === undefined) p.pouch.bone = 0;
+      if (p.pouch.seasonedWood === undefined) p.pouch.seasonedWood = 2;
     }
     if (!p.equippedGear) {
       p.equippedGear = createInitialEquippedGear();

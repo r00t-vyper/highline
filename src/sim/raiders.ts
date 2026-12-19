@@ -12,7 +12,7 @@
 import { CharacterState, HitZoneId, applyPlayerTrauma } from './character';
 import { InfectedEntity, applyInfectedBallisticHit } from './infected';
 import { InventorySlotItem } from './inventory';
-import { HalfVoxelWorld, VOXEL_SIZE } from './voxelWorld';
+import { HalfVoxelWorld, VOXEL_SIZE, findSafeTerrainSpawnY } from './voxelWorld';
 import { generateCorpseLootGrid } from './worldLoot';
 
 export type RaiderAIState = 'patrol' | 'suspicious' | 'investigate' | 'combat';
@@ -85,16 +85,17 @@ export function spawnRaidersAtCamps(
       const rx = camp.x + Math.cos(ang) * (2.5 + i * 1.5);
       const rz = camp.z + Math.sin(ang) * (2.5 + i * 1.5);
       world.ensureColumn(Math.floor(rx / 8), Math.floor(rz / 8));
-      const ry = world.getGroundHeightAt(rx, rz);
+      const safeSpawn = findSafeTerrainSpawnY(world, rx, rz, 0.3, 1.72);
+      const ry = safeSpawn.y;
       const id = nextRaiderId++;
       const weapons = ['wpn_akm_762', 'wpn_3030_lever', 'wpn_mp5_smg', 'wpn_trench_1897'];
       const scaledHp = Math.round(115 * hpMult);
       list.push({
         id,
         name: RAIDER_NAMES[id % RAIDER_NAMES.length],
-        x: rx,
+        x: safeSpawn.x,
         y: ry,
-        z: rz,
+        z: safeSpawn.z,
         vx: 0,
         vy: 0,
         vz: 0,
@@ -727,7 +728,7 @@ export function stepRaidersAI(
         const nx = r.x + Math.sin(ang) * moveSpeed * dt;
         const nz = r.z + Math.cos(ang) * moveSpeed * dt;
         world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
-        let floorY = world.getSupportFloorY(nx, r.y + 0.06, nz, 0.28, 0.54);
+        let floorY = world.getSupportFloorY(nx, r.y + 0.06, nz, 0.28, 1.08);
         const waterY = world.getWaterSurfaceY(nx, r.y + 0.4, nz);
         const inWater = waterY > 0;
         if (inWater) {
@@ -736,12 +737,15 @@ export function stepRaidersAI(
         }
         const climb = floorY - r.y;
         const drop = r.y - floorY;
-        if (climb <= 0.54 && (drop <= 3.6 || inWater) && !world.collidesBox(nx, Math.max(r.y, floorY) + 0.03, nz, 0.28, 1.72)) {
+        if (climb <= 1.08 && (drop <= 3.6 || inWater) && !world.collidesBox(nx, Math.max(r.y, floorY) + 0.03, nz, 0.28, 1.72)) {
           r.x = nx;
           r.z = nz;
           if (inWater) {
             r.y += (floorY - r.y) * Math.min(1, dt * 7.5);
             r.vy = 0;
+          } else if (floorY - r.y > 0.54 && (r.vy ?? 0) <= 0.1) {
+            r.vy = 6.2;
+            r.y = Math.min(floorY, r.y + r.vy * dt);
           } else if (floorY > r.y + 0.02) {
             r.y += (floorY - r.y) * Math.min(1, dt * 13);
             r.vy = 0;

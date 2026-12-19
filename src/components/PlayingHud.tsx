@@ -551,9 +551,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           </svg>
         )}
 
-        {/* 7 Days to Die Timed Container / Vehicle Search Wait Bar */}
+        {/* Timed Container / Vehicle Search Wait Bar (positioned well above crosshair to stay clear of [F] prompt) */}
         {hud.searchLabel && (hud.searchProgress ?? 0) > 0.005 && (
-          <div className="absolute left-1/2 top-7 w-52 -translate-x-1/2 border border-[#d4a259]/90 bg-[#0e1217]/94 px-2.5 py-1.5 shadow-lg">
+          <div className="pointer-events-none absolute -top-24 left-1/2 w-56 -translate-x-1/2 border border-[#d4a259]/90 bg-[#0e1217]/95 px-2.5 py-1.5 shadow-lg">
             <div className="mb-1 flex justify-between font-mono text-[10px] font-bold uppercase tracking-wider text-[#f3dfb6]">
               <span className="truncate">SEARCHING {hud.searchLabel}</span>
               <span>{Math.round((hud.searchProgress ?? 0) * 100)}%</span>
@@ -570,9 +570,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           </div>
         )}
 
-        {/* Progressive Terraria Block Mining Bar */}
+        {/* Progressive Block Mining Bar */}
         {hud.miningProgress > 0.01 && !(hud.searchLabel && (hud.searchProgress ?? 0) > 0.005) && (
-          <div className="absolute left-1/2 top-7 w-40 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/92 px-2 py-1">
+          <div className="pointer-events-none absolute -top-14 left-1/2 w-40 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/92 px-2 py-1">
             <div className="mb-0.5 flex justify-between font-mono text-[9px] text-[#dce2e7]">
               <span className="truncate">{hud.miningBlockName ?? 'Breaking'}</span>
               <span>{Math.round(hud.miningProgress * 100)}%</span>
@@ -588,7 +588,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
 
         {/* Bow Draw or Charged Melee Cleave Bar */}
         {(hud.bowDrawPct > 0.02 || hud.chargeCleavePct > 0.05) && hud.miningProgress <= 0.01 && (
-          <div className="absolute left-1/2 top-7 w-32 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/88 px-2 py-1">
+          <div className="pointer-events-none absolute left-1/2 top-7 w-32 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/88 px-2 py-1">
             <div className="h-1.5 w-full overflow-hidden bg-[#242c33]">
               <div
                 className="h-full origin-left bg-[#87c27c]"

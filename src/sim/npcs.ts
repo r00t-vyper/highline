@@ -12,7 +12,7 @@
 import { BLOCK_IDS } from './catalog';
 import { InfectedEntity, applyInfectedBallisticHit } from './infected';
 import { RaiderEntity, applyRaiderHit } from './raiders';
-import { HalfVoxelWorld, VOXEL_SIZE } from './voxelWorld';
+import { HalfVoxelWorld, VOXEL_SIZE, findSafeTerrainSpawnY } from './voxelWorld';
 
 export type QuestStatus = 'available' | 'active' | 'completed';
 
@@ -328,7 +328,7 @@ export function spawnFrontierTownNpcs(
         }
       }
     }
-    const y = check.y;
+    const y = check.ok ? check.y : findSafeTerrainSpawnY(world, x, z, 0.32, 1.75, world.getGroundHeightAt(townCenterX, townCenterZ) + 1.5).y;
     return {
       id: s.id,
       name: s.name,

@@ -612,6 +612,7 @@ export class HighlineGameEngine {
   private openLootTarget: OpenLootTarget | null = null;
   private openLootRef: { grid: Array<InventorySlotItem | null>; container?: WorldContainer } | null = null;
   private activeNpcDialogue: NpcDialogueState | null = null;
+  private seatedOnCouch: { x: number; y: number; z: number; yaw: number } | null = null;
 
   // Hotbar, Weapons, Tools, Mining & Combat
   private hotbarWheel: HotbarWheelItem[] = [];
@@ -1386,6 +1387,7 @@ export class HighlineGameEngine {
         wood: 99, sticks: 99, lumber: 99, stone: 99, iron: 99, coal: 99, lead: 99, brass: 99,
         glassPanes: 99, berries: 20, rawVenison: 12, rawPoultry: 12, cookedMeat: 12,
         yarrowHerbs: 20, hemp: 20, mushrooms: 8, hide: 20, feathers: 30, cloth: 40,
+        thatch: 40, flint: 40, fat: 20, bone: 20, seasonedWood: 40,
       };
       this.ownedWeaponCodes = [
         'wpn_ranch_3006_bolt', 'wpn_300blk_suppressed', 'wpn_12ga_pump',
@@ -2227,6 +2229,146 @@ export class HighlineGameEngine {
     return cat?.firearm?.scopeType ?? 'iron';
   }
 
+  private playerHasBlade(): boolean {
+    const active = this.getActiveMeleeId();
+    if (active === 'stone_knife' || active === 'machete') return true;
+    for (const s of this.inventory.slots) {
+      if (!s || s.category !== 'melee' || !s.meleeId) continue;
+      if (s.meleeId === 'stone_knife' || s.meleeId === 'machete' || MELEE_WEAPONS[s.meleeId]?.toolRole === 'blade') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private resolvePropAndNpcCollisions(dt: number): void {
+    const pRad = 0.29;
+    const px = this.player.x;
+    const py = this.player.y;
+    const pz = this.player.z;
+
+    // 1. Solid Vehicle, Street Sign & Lamp Prop Collisions
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (Math.abs(p.y - py) > 2.4) continue;
+      let halfX = 0;
+      let halfZ = 0;
+      let topY = 0;
+      if (p.kind === 'broken_ambulance') {
+        halfX = 1.25;
+        halfZ = 2.65;
+        topY = 2.35;
+      } else if (p.kind === 'broken_pickup') {
+        halfX = 1.08;
+        halfZ = 2.35;
+        topY = 1.85;
+      } else if (p.kind === 'broken_sedan') {
+        halfX = 0.98;
+        halfZ = 2.15;
+        topY = 1.5;
+      } else if (p.kind === 'street_sign' || p.kind === 'street_lamp') {
+        halfX = 0.22;
+        halfZ = 0.22;
+        topY = 3.2;
+      } else if (p.kind === 'canvas_tent') {
+        halfX = 0.95;
+        halfZ = 1.2;
+        topY = 1.5;
+      } else {
+        continue;
+      }
+      if (py >= p.y + topY - 0.15) continue;
+      // Rotate delta into prop's local frame
+      const dx = this.player.x - p.x;
+      const dz = this.player.z - p.z;
+      const c = Math.cos(-p.yaw);
+      const s = Math.sin(-p.yaw);
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+      const ox = halfX + pRad - Math.abs(lx);
+      const oz = halfZ + pRad - Math.abs(lz);
+      if (ox > 0 && oz > 0) {
+        let nlx = lx;
+        let nlz = lz;
+        if (ox < oz) {
+          nlx += lx >= 0 ? ox : -ox;
+        } else {
+          nlz += lz >= 0 ? oz : -oz;
+        }
+        const cw = Math.cos(p.yaw);
+        const sw = Math.sin(p.yaw);
+        this.player.x = p.x + nlx * cw - nlz * sw;
+        this.player.z = p.z + nlx * sw + nlz * cw;
+      }
+    }
+
+    // 2. Solid Furniture Container Collisions (allow sitting on couch without blocking)
+    if (!this.seatedOnCouch) {
+      for (let i = 0; i < this.containers.length; i++) {
+        const cn = this.containers[i];
+        if (cn.kind === 'bedroll' || Math.abs(cn.y - py) > 1.8) continue;
+        let r = 0.48;
+        let h = 0.9;
+        if (cn.kind === 'couch') {
+          r = 0.72;
+          h = 0.85;
+        } else if (cn.kind === 'grocery_shelf' || cn.kind === 'gun_case' || cn.kind === 'vault_locker') {
+          r = 0.62;
+          h = 1.75;
+        } else if (cn.kind === 'bed') {
+          r = 0.82;
+          h = 0.65;
+        } else if (cn.kind === 'coffee_table') {
+          r = 0.56;
+          h = 0.52;
+        }
+        if (py >= cn.y + h - 0.1) continue;
+        const dx = this.player.x - cn.x;
+        const dz = this.player.z - cn.z;
+        const dist = Math.hypot(dx, dz);
+        const minDist = r + pRad;
+        if (dist > 0.001 && dist < minDist) {
+          const push = minDist - dist;
+          this.player.x += (dx / dist) * push;
+          this.player.z += (dz / dist) * push;
+        }
+      }
+    }
+
+    // 3. Player ↔ Alive AI Soft Collision Pushback (zombies, raiders, townsfolk)
+    const pushFromEntity = (ex: number, ey: number, ez: number, er: number) => {
+      if (Math.abs(ey - this.player.y) > 1.55) return;
+      const dx = this.player.x - ex;
+      const dz = this.player.z - ez;
+      const dist = Math.hypot(dx, dz);
+      const minD = er + pRad;
+      if (dist > 0.001 && dist < minD) {
+        const push = (minD - dist) * Math.min(1, dt * 16);
+        this.player.x += (dx / dist) * push;
+        this.player.z += (dz / dist) * push;
+      }
+    };
+    for (let i = 0; i < this.infected.length; i++) {
+      const inf = this.infected[i];
+      if (!inf.alive) continue;
+      pushFromEntity(inf.x, inf.y, inf.z, inf.archetype === 'ranch_heavy' ? 0.38 : 0.3);
+    }
+    for (let i = 0; i < this.raiders.length; i++) {
+      const r = this.raiders[i];
+      if (!r.alive) continue;
+      pushFromEntity(r.x, r.y, r.z, 0.32);
+    }
+    for (let i = 0; i < this.npcs.length; i++) {
+      const npc = this.npcs[i];
+      pushFromEntity(npc.x, npc.y, npc.z, 0.32);
+    }
+    // Keep nearby check reference clean if player moved far outside chunk
+    if (Math.hypot(this.player.x - px, this.player.z - pz) > 4.0) {
+      this.player.x = px;
+      this.player.z = pz;
+    }
+  }
+
   private grantInventoryItemToPlayer(item: InventorySlotItem): boolean {
     if (item.category === 'ammo' && item.ammoKey) {
       this.ammoReserves[item.ammoKey] = (this.ammoReserves[item.ammoKey] ?? 0) + item.quantity;
@@ -2644,7 +2786,7 @@ export class HighlineGameEngine {
       const gearDef = getGearItem(gId);
       const nextInst = makeGearInstance(gId);
       if (gearDef && nextInst) {
-        const slotKey = gearDef.slot as 'head' | 'face' | 'vest' | 'jacket' | 'pants' | 'boots';
+        const slotKey = gearDef.slot as 'head' | 'face' | 'vest' | 'jacket' | 'undersuit' | 'pants' | 'boots';
         const prev = this.equippedGear[slotKey];
         this.equippedGear[slotKey] = nextInst;
         if (prev) {
@@ -2652,6 +2794,18 @@ export class HighlineGameEngine {
         }
       }
       this.syncGearLoadoutEffects(`Crafted & Equipped ${ARMOR_TIERS[out.armorTier].name}`);
+    } else if (out.kind === 'gear') {
+      const gearDef = getGearItem(out.gearId);
+      const nextInst = makeGearInstance(out.gearId);
+      if (gearDef && nextInst) {
+        const slotKey = gearDef.slot as 'head' | 'face' | 'vest' | 'jacket' | 'undersuit' | 'pants' | 'boots';
+        const prev = this.equippedGear[slotKey];
+        this.equippedGear[slotKey] = nextInst;
+        if (prev) {
+          this.handleGearOverflowItems([makeGearInventoryItem(prev.gearId, prev.durability)]);
+        }
+        this.syncGearLoadoutEffects(`Crafted & Equipped ${gearDef.name}`);
+      }
     } else if (out.kind === 'backpack') {
       const gId = legacyBackpackTierToGearId(out.backpackTier);
       if (gId) {
@@ -3715,36 +3869,55 @@ export class HighlineGameEngine {
       if (wc.leveledUp) this.pushFeed(`${wc.skillLabel} Lv.${wc.newLevel}!`);
     } else if (blockId === BLOCK_IDS.TREE_SIDE_BRANCH) {
       this.pouch.sticks += 2;
-      this.pushFeed('Snapped tree branch (+2 Sticks for crafting).');
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('sticks', 'Green Sticks', 2, '#7d6342', 'STK'));
+      this.pushFeed('Snapped tree branch (+2 Green Sticks).');
     } else if (blockId === BLOCK_IDS.ROLL_FRONT_URANIUM_ORE || blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
       if (blockId === BLOCK_IDS.BITUMINOUS_COAL_SEAM) {
         this.pouch.coal += 3;
+        addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('coal', 'Coal', 3, '#3c4045', 'COL'));
         this.pushFeed('Mined +3 Coal.');
       } else {
         this.pouch.lead += 2;
+        addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('lead', 'Lead Ore', 2, '#5a626a', 'LED'));
         this.pushFeed('Extracted Uranium-Lead Ore (+2 Lead).');
       }
     } else if (blockId === BLOCK_IDS.CANNABIS_CROP) {
       this.pouch.hemp += 2;
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('hemp', 'Wild Hemp', 2, '#5c7c48', 'HMP'));
       this.checkQuestInventoryProgress();
       this.pushFeed('Harvested +2 Wild Hemp.');
     } else if (blockId === BLOCK_IDS.PSILOCYBIN_MUSHROOM) {
       this.pouch.mushrooms += 1;
       addItemToGrid(this.inventory.slots, makeMedicalInventoryItem('psilocybin_mushroom', 1));
-      this.pushFeed('Collected Psilocybin Meadow Cap.');
+      this.pushFeed('Collected Meadow Cap Mushroom.');
     } else if (blockId === BLOCK_IDS.YARROW) {
       this.pouch.yarrowHerbs += 2;
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('yarrowHerbs', 'Yarrow Herb', 2, '#759462', 'YRW'));
       this.checkQuestInventoryProgress();
       this.pushFeed('Gathered +2 Mountain Yarrow.');
     } else if (blockId === BLOCK_IDS.GROUND_ROCK_NODE) {
       this.pouch.stone += 2;
-      this.pushFeed('Picked up +2 Field Stone.');
+      this.pouch.flint = (this.pouch.flint ?? 0) + 1;
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('stone', 'River Stone', 2, '#7d807a', 'STN'));
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('flint', 'Sharp Flint', 1, '#585c57', 'FLN'));
+      this.pushFeed('Picked up +2 Stone & +1 Sharp Flint.');
     } else if (blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
       this.pouch.wood += 1;
       this.pouch.sticks += 2;
-      this.pushFeed('Gathered +2 Sticks & +1 Branch.');
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('sticks', 'Green Sticks', 2, '#7d6342', 'STK'));
+      this.pushFeed('Gathered +2 Green Sticks & +1 Branch.');
+    } else if (
+      blockId === BLOCK_IDS.BIG_SAGEBRUSH ||
+      blockId === BLOCK_IDS.SILVER_SAGEBRUSH ||
+      blockId === BLOCK_IDS.RUBBER_RABBITBRUSH ||
+      blockId === BLOCK_IDS.BUFFALO_GRASS ||
+      blockId === BLOCK_IDS.BLUEBUNCH_WHEATGRASS
+    ) {
+      this.pouch.thatch = (this.pouch.thatch ?? 0) + 2;
+      addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('thatch', 'Thatch / Fiber', 2, '#9a9054', 'FBR'));
+      this.pushFeed('Cut +2 Thatch / Plant Fiber.');
     } else if (!tr?.isTreeLeaf && !tr?.isFoliage) {
-      // 1-slot-per-block-type EFT stack!
+      // 1-slot-per-block-type stack!
       const leftover = addItemToGrid(this.inventory.slots, makeBlockInventoryItem(blockId, 1));
       if (leftover === 0) {
         const cat = getBlockCatalogItem(blockId);
@@ -4281,7 +4454,17 @@ export class HighlineGameEngine {
       bestAction = () => this.dismountBicycle();
     }
 
-    // 1. Searchable World Containers, Sleepable Beds & Pickupable Bedrolls
+    // If seated on a couch, allow quick [F] stand-up
+    if (this.seatedOnCouch) {
+      bestDist = 0.08;
+      bestPrompt = '[F] Stand Up';
+      bestAction = () => {
+        this.seatedOnCouch = null;
+        this.emitHud();
+      };
+    }
+
+    // 1. Searchable World Containers, Sleepable Beds, Couches & Pickupable Bedrolls
     for (const c of this.containers) {
       if (c.kind === 'bed' || c.kind === 'bedroll') {
         const aimY = c.kind === 'bedroll' ? c.y + 0.16 : c.y + 0.45;
@@ -4296,8 +4479,26 @@ export class HighlineGameEngine {
         }
         continue;
       }
+      if (c.kind === 'couch') {
+        const d = checkAimRay(c.x, c.y + 0.48, c.z, 3.6, 0.88);
+        if (d !== null && d < bestDist) {
+          bestDist = d;
+          bestPrompt = `[F] Sit on Couch`;
+          bestAction = () => {
+            this.seatedOnCouch = { x: c.x, y: c.y, z: c.z, yaw: c.yaw };
+            this.player.x = c.x;
+            this.player.y = c.y;
+            this.player.z = c.z;
+            this.player.yaw = c.yaw;
+            this.activeSearch = null;
+            this.pushFeed('Resting on couch — press [F], WASD, or Space to stand.');
+            this.emitHud();
+          };
+        }
+        continue;
+      }
       if (!c.searchable) continue;
-      const d = checkAimRay(c.x, c.y + 0.45, c.z, 3.4, 0.935);
+      const d = checkAimRay(c.x, c.y + 0.45, c.z, 3.6, 0.91);
       if (d !== null && d < bestDist) {
         bestDist = d;
         const alreadySearched = this.openedSearchKeys.has(c.id);
@@ -4338,11 +4539,11 @@ export class HighlineGameEngine {
       }
     }
 
-    // 1c. Lootable Abandoned Cars & Wrecked Ambulances (7 Days to Die timed search!)
+    // 1c. Lootable Abandoned Cars & Wrecked Ambulances (expanded detection cone for long vehicle meshes)
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
       if (p.kind !== 'broken_pickup' && p.kind !== 'broken_sedan' && p.kind !== 'broken_ambulance') continue;
-      const d = checkAimRay(p.x, p.y + 0.85, p.z, 3.8, 0.87);
+      const d = checkAimRay(p.x, p.y + 0.95, p.z, 4.9, 0.74);
       if (d !== null && d < bestDist) {
         bestDist = d;
         const vehKey = `veh_${p.kind}_${Math.round(p.x * 2)}_${Math.round(p.z * 2)}`;
@@ -4430,27 +4631,49 @@ export class HighlineGameEngine {
     }
     for (const a of this.wildlife) {
       if (a.alive) continue;
-      const d = checkAimRay(a.x, a.y + 0.35, a.z, 3.4, 0.93);
+      const d = checkAimRay(a.x, a.y + 0.35, a.z, 3.6, 0.91);
       if (d !== null && d < bestDist) {
         bestDist = d;
         const spec = ANIMAL_SPECS[a.species];
-        bestPrompt = `[F] Harvest ${spec.label}`;
+        const hasKnife = this.playerHasBlade();
+        bestPrompt = hasKnife
+          ? `[F] Skin & Dress ${spec.label}`
+          : `[F] Requires a knife — craft a Stone Knife from Stone + Stick + Thatch`;
         bestAction = () => {
-          const refA = a as WildlifeEntity & { lootGrid?: Array<InventorySlotItem | null> };
-          if (!refA.lootGrid) {
-            const lootKind: CorpseLootKind =
-              a.species === 'elk'
-                ? 'elk'
-                : a.species === 'cow'
-                  ? 'cow'
-                  : a.species === 'timber_wolf' || a.species === 'coyote'
-                    ? 'wolf'
-                    : a.species === 'giant_spider' || a.species === 'bark_scorpion'
-                      ? 'spider'
-                      : 'deer';
-            refA.lootGrid = generateCorpseLootGrid(lootKind, a.id);
+          if (!this.playerHasBlade()) {
+            this.pushBanner('Requires a knife — craft a Stone Knife from Flint + Stick + Thatch');
+            return;
           }
-          this.openCorpseLootModal(`ani_${a.id}`, spec.label, 'Field dress carcass', refA.lootGrid);
+          const skinKey = `skin_${a.id}`;
+          this.startTimedSearch(skinKey, `Skinning ${spec.label}`, a.x, a.z, 1.85, () => {
+            this.spawnParticles(a.x, a.y + 0.32, a.z, 16, 0x8a1c18, 2.2, 0.08);
+            this.player.bio.stamina = Math.max(0, this.player.bio.stamina - 8);
+            const refA = a as WildlifeEntity & { lootGrid?: Array<InventorySlotItem | null> };
+            if (!refA.lootGrid) {
+              const lootKind: CorpseLootKind =
+                a.species === 'elk'
+                  ? 'elk'
+                  : a.species === 'cow'
+                    ? 'cow'
+                    : a.species === 'timber_wolf' || a.species === 'coyote'
+                      ? 'wolf'
+                      : a.species === 'giant_spider' || a.species === 'bark_scorpion'
+                        ? 'spider'
+                        : 'deer';
+              refA.lootGrid = generateCorpseLootGrid(lootKind, a.id);
+              this.pouch.rawVenison += 2;
+              this.pouch.hide += 1;
+              this.pouch.fat = (this.pouch.fat ?? 0) + 1;
+              this.pouch.bone = (this.pouch.bone ?? 0) + 2;
+              addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('rawVenison', 'Raw Venison', 2, '#9e3e36', 'MET'));
+              addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('hide', 'Rawhide / Pelt', 1, '#7d5b3e', 'HDE'));
+              addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('fat', 'Animal Fat', 1, '#d1c294', 'FAT'));
+              addItemToGrid(this.inventory.slots, makeMaterialInventoryItem('bone', 'Bone', 2, '#d9d5c5', 'BNE'));
+              addSkillXp(this.skills, 'hunting', 26);
+              this.pushFeed(`Skinned ${spec.label} (+2 Venison, +1 Rawhide, +1 Fat, +2 Bone).`);
+            }
+            this.openCorpseLootModal(`ani_${a.id}`, spec.label, 'Field dress carcass', refA.lootGrid);
+          });
         };
       }
     }
@@ -5158,6 +5381,17 @@ export class HighlineGameEngine {
         }
       }
       this.jumpJustPressed = false;
+    } else if (this.seatedOnCouch) {
+      if (Math.abs(moveForward) > 0.1 || Math.abs(moveRight) > 0.1 || this.jumpJustPressed) {
+        this.seatedOnCouch = null;
+      } else {
+        this.player.x = this.seatedOnCouch.x;
+        this.player.y = this.seatedOnCouch.y;
+        this.player.z = this.seatedOnCouch.z;
+        this.player.bio.stamina = Math.min(100, this.player.bio.stamina + dt * 16);
+      }
+      phys = { stepped: false, swimStroke: false, foliageRustle: false };
+      this.jumpJustPressed = false;
     } else {
       phys = stepCharacterPhysics(
         this.player,
@@ -5177,6 +5411,7 @@ export class HighlineGameEngine {
         this.world,
         dt,
       );
+      this.resolvePropAndNpcCollisions(dt);
       this.jumpJustPressed = false;
     }
 
@@ -5731,8 +5966,9 @@ export class HighlineGameEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    // Camera world transform with trauma shake & smooth visual step-up
-    const eyeY = this.player.y + this.player.eyeHeight + this.player.visualStepOffset;
+    // Camera world transform with trauma shake, smooth visual step-up & seated couch eye height
+    const couchDrop = this.seatedOnCouch ? 0.56 : 0;
+    const eyeY = this.player.y + this.player.eyeHeight + this.player.visualStepOffset - couchDrop;
     const shakeMag = this.trauma * this.trauma * 0.065;
     const shakePitch = shakeMag * Math.sin(this.simTime * 47);
     const shakeYaw = shakeMag * Math.cos(this.simTime * 53);
@@ -6058,6 +6294,8 @@ export class HighlineGameEngine {
 
   private handleInfectedKilled(inf: InfectedEntity): void {
     this.kills += 1;
+    this.spawnParticles(inf.x, inf.y + 0.95, inf.z, 22, 0x8a1814, 3.6, 0.09);
+    this.spawnParticles(inf.x, inf.y + 0.4, inf.z, 12, 0x4f0e0c, 2.4, 0.11);
     const zSkill = addSkillXp(this.skills, 'zombies', 28);
     if (zSkill.leveledUp) this.pushFeed(`${zSkill.skillLabel} Lv.${zSkill.newLevel}!`);
     const drop = rollInfectedCorpseLoot(inf.archetype, inf.id);

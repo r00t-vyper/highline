@@ -97,6 +97,7 @@ export interface CharacterState {
   onLadder: boolean;
   ladderAnimPhase: number;
   isSprinting: boolean;
+  staminaExhausted?: boolean;
   postSprintAccuracyTimer: number; // counts down from 2.0s after sprinting stops
   psilocybinTimer: number;
   psilocybinPermanentBonus: number;
@@ -167,6 +168,7 @@ export function createInitialCharacter(x: number, y: number, z: number, yaw = 0)
     onLadder: false,
     ladderAnimPhase: 0,
     isSprinting: false,
+    staminaExhausted: false,
     postSprintAccuracyTimer: 0,
     psilocybinTimer: 0,
     psilocybinPermanentBonus: 0,
@@ -325,11 +327,17 @@ export function stepCharacterPhysics(
   const surfaceDrag = char.isSwimming ? 0.68 * endMod.swimSpeedMult : char.inWater ? 0.76 : isSnow ? 0.8 : 1.0;
 
   // DayZ grounded pacing (deliberate walk/jog/sprint) with HL2 crisp acceleration & stopping feel
+  if (char.bio.stamina <= 0.5) {
+    char.staminaExhausted = true;
+  } else if (char.staminaExhausted && char.bio.stamina >= 10.0) {
+    char.staminaExhausted = false;
+  }
   let baseSpeed = char.stance === 'prone' ? 1.18 : char.stance === 'crouch' ? 1.92 : 3.18;
   const canSprint =
     input.sprint &&
     char.stance === 'stand' &&
-    char.bio.stamina > 6 &&
+    !char.staminaExhausted &&
+    char.bio.stamina > (char.staminaExhausted ? 10 : 0.5) &&
     !char.isSwimming &&
     !char.onLadder &&
     Math.abs(input.moveForward) + Math.abs(input.moveRight) > 0.1;

@@ -1365,7 +1365,7 @@ export function computeDoorPlacementVoxels(
   if (!family) return null;
 
   const placedId = getDoorClosedItemId(family);
-  const width = family === 'vault' ? 3 : 2;
+  const width = family === 'vault' ? 3 : 1;
   const height = 4;
 
   // Player looks along (-sin(yaw), -cos(yaw)); door leaf runs perpendicular to look vector.
@@ -1373,7 +1373,7 @@ export function computeDoorPlacementVoxels(
   const lookZ = Math.abs(Math.cos(playerYaw));
   const spanAlongX = lookZ >= lookX; // Facing north/south => door spans X; facing east/west => spans Z
 
-  const lateralShifts = width === 3 ? [0, -1, -2] : [0, -1];
+  const lateralShifts = width === 3 ? [0, -1, -2] : [0];
   for (const shift of lateralShifts) {
     const voxels: Array<{ vx: number; vy: number; vz: number }> = [];
     let valid = true;
@@ -1403,4 +1403,53 @@ export function computeDoorPlacementVoxels(
   }
 
   return null;
+}
+
+/**
+ * Single-pass safety check for spawning NPCs, raiders, or infected:
+ * verifies the entity sits on open solid terrain/floor with full headroom clear (not inside walls or blocks).
+ * Searches nearby offsets if the requested coordinate is obstructed.
+ */
+export function findSafeTerrainSpawnY(
+  world: HalfVoxelWorld,
+  x: number,
+  z: number,
+  radius = 0.3,
+  height = 1.72,
+  preferMaxY = 48,
+): { ok: boolean; x: number; y: number; z: number } {
+  const probe = (px: number, pz: number): number | null => {
+    world.ensureColumn(Math.floor(px / 8), Math.floor(pz / 8));
+    const vx = Math.floor(px / VOXEL_SIZE);
+    const vz = Math.floor(pz / VOXEL_SIZE);
+    const topVy = Math.min(world.sizeY - 5, Math.floor(preferMaxY / VOXEL_SIZE));
+    for (let vy = topVy; vy >= 2; vy--) {
+      if (world.isSolid(vx, vy, vz)) {
+        const bid = world.getBlock(vx, vy, vz);
+        const tr = getBlockTrait(bid);
+        // Never spawn inside trees/roof canopies if possible
+        if (tr?.isTreeLeaf || tr?.isTreeLog) continue;
+        const candY = (vy + 1) * VOXEL_SIZE;
+        if (!world.collidesBox(px, candY + 0.04, pz, radius, height)) {
+          return candY;
+        }
+      }
+    }
+    return null;
+  };
+
+  const direct = probe(x, z);
+  if (direct !== null) return { ok: true, x, y: direct, z };
+
+  // Spiral search up to ~4m to escape any structure wall/roof
+  for (let r = 1; r <= 4; r++) {
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const ox = x + Math.cos(a) * r;
+      const oz = z + Math.sin(a) * r;
+      const py = probe(ox, oz);
+      if (py !== null) return { ok: true, x: ox, y: py, z: oz };
+    }
+  }
+  return { ok: false, x, y: world.getGroundHeightAt(x, z), z };
 }

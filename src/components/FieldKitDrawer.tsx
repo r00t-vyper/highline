@@ -11,7 +11,13 @@ import {
   Shield,
   Flashlight,
 } from 'lucide-react';
-import { CRAFTING_RECIPES, canAffordRecipe } from '../sim/crafting';
+import {
+  CRAFTING_RECIPES,
+  RESOURCE_LABELS,
+  ResourceKey,
+  WorkstationKind,
+  canAffordRecipe,
+} from '../sim/crafting';
 import { MASTER_CATALOG } from '../sim/catalog';
 import {
   ARMOR_TIERS,
@@ -59,6 +65,7 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
   onClose,
 }) => {
   const [tab, setTab] = useState<DrawerTab>('backpack');
+  const [craftFilter, setCraftFilter] = useState<'all' | WorkstationKind>('all');
   const [catalogSearch, setCatalogSearch] = useState('');
   const [selectedSlotIdx, setSelectedSlotIdx] = useState<number | null>(null);
 
@@ -199,7 +206,7 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                 </div>
               </div>
 
-              {/* EFT Grid */}
+              {/* Grid */}
               <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-6">
                 {hud.inventorySlots.slice(0, hud.inventoryCapacity).map((slot, idx) => {
                   const isSel = selectedSlotIdx === idx;
@@ -302,6 +309,10 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                   Material & Forage Pouch
                 </div>
                 <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px] text-[#bac4cc] sm:grid-cols-5">
+                  <span>Sticks: {hud.pouch.sticks ?? 0}</span>
+                  <span>Seasoned: {hud.pouch.seasonedWood ?? 0}</span>
+                  <span>Thatch: {hud.pouch.thatch ?? 0}</span>
+                  <span>Flint: {hud.pouch.flint ?? 0}</span>
                   <span>Wood: {hud.pouch.wood}</span>
                   <span>Lumber: {hud.pouch.lumber}</span>
                   <span>Stone: {hud.pouch.stone}</span>
@@ -313,6 +324,8 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                   <span>Berries: {hud.pouch.berries}</span>
                   <span>Venison: {hud.pouch.rawVenison}</span>
                   <span>Hide: {hud.pouch.hide}</span>
+                  <span>Fat: {hud.pouch.fat ?? 0}</span>
+                  <span>Bone: {hud.pouch.bone ?? 0}</span>
                   <span>Mushr: {hud.pouch.mushrooms}</span>
                   <span>Lead: {hud.pouch.lead}</span>
                   <span>Brass: {hud.pouch.brass}</span>
@@ -363,7 +376,23 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                   {hud.nearCraftingBench ?? 'Field Hands Only (Stand near a Carpentry, Gunsmith, Forge, or Cooking Bench for advanced recipes)'}
                 </strong>
               </div>
-              {CRAFTING_RECIPES.map((recipe) => {
+              <div className="flex flex-wrap gap-1">
+                {(['all', 'hand', 'carpentry', 'smithing', 'reloading', 'cooking'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setCraftFilter(st)}
+                    className={`border px-2 py-1 font-mono text-[9px] font-bold uppercase cursor-pointer ${
+                      craftFilter === st
+                        ? 'border-[#d4a259] bg-[#2a2216] text-[#f5dfb0]'
+                        : 'border-[#2f3840] bg-[#10151a] text-[#8d98a1] hover:text-white'
+                    }`}
+                  >
+                    {st === 'all' ? 'All' : st}
+                  </button>
+                ))}
+              </div>
+              {CRAFTING_RECIPES.filter((r) => craftFilter === 'all' || r.station === craftFilter).map((recipe) => {
                 const stationOk =
                   recipe.station === 'hand' ||
                   recipe.station === hud.nearCraftingBench ||
@@ -375,7 +404,7 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                     className={`flex items-center justify-between gap-3 border p-3 ${
                       craftable
                         ? 'border-[#4a5c46] bg-[#141d15]'
-                        : 'border-[#272f36] bg-[#12171c] opacity-75'
+                        : 'border-[#272f36] bg-[#12171c] opacity-85'
                     }`}
                   >
                     <div>
@@ -386,11 +415,17 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                         </span>
                       </div>
                       <p className="mt-0.5 font-mono text-[10px] text-[#98a4ad]">{recipe.description}</p>
-                      <div className="mt-1 font-mono text-[9px] text-[#b4c0c9]">
-                        Cost:{' '}
-                        {Object.entries(recipe.cost)
-                          .map(([k, v]) => `${k} ×${v}`)
-                          .join(' · ')}
+                      <div className="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 font-mono text-[9px]">
+                        {Object.entries(recipe.cost).map(([k, v]) => {
+                          const have = hud.pouch[k as ResourceKey] ?? 0;
+                          const need = v ?? 0;
+                          const ok = have >= need;
+                          return (
+                            <span key={k} className={ok ? 'text-[#9ec98d]' : 'text-[#d9847c]'}>
+                              {RESOURCE_LABELS[k as ResourceKey] ?? k} {have}/{need}
+                            </span>
+                          );
+                        })}
                       </div>
                     </div>
                     <button
@@ -403,7 +438,7 @@ export const FieldKitDrawer: React.FC<FieldKitDrawerProps> = ({
                           : 'border-[#333c44] bg-[#181e24] text-[#6d7882] cursor-not-allowed'
                       }`}
                     >
-                      Craft
+                      {stationOk ? 'Craft' : 'Bench'}
                     </button>
                   </div>
                 );

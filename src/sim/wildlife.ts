@@ -1044,7 +1044,7 @@ export function stepWildlifeAndBirds(
             const drop = a.y - floorY;
 
             // In pass 0 wander, prefer dry land unless fleeing or swimming
-            if (inWater && a.state === 'idle' && pass === 0) continue;
+            if (inWater && (a.state === 'wander' || a.state === 'graze') && pass === 0) continue;
 
             if (
               climb <= maxStepUp &&

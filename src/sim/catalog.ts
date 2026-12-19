@@ -100,7 +100,11 @@ export type MeleeWeaponId =
   | 'machete'
   | 'pickaxe'
   | 'shovel'
-  | 'handsaw';
+  | 'handsaw'
+  | 'stone_knife'
+  | 'stone_hatchet'
+  | 'stone_pickaxe'
+  | 'wooden_spear';
 
 export interface MeleeWeaponDef {
   id: MeleeWeaponId;
@@ -182,7 +186,7 @@ export const MELEE_WEAPONS: Record<MeleeWeaponId, MeleeWeaponDef> = {
     cleaveRadiusM: 1.55,
     maxTargets: 4,
     toolRole: 'axe',
-    summary: 'Heavy USFS wildland axe — devastating cleave and fastest timber felling.',
+    summary: 'Heavy wildland axe — devastating cleave and fastest timber felling.',
   },
   spiked_bat: {
     id: 'spiked_bat',
@@ -263,6 +267,70 @@ export const MELEE_WEAPONS: Record<MeleeWeaponId, MeleeWeaponDef> = {
     maxTargets: 1,
     toolRole: 'handsaw',
     summary: 'Rhythmic push-pull timber saw — slower than an axe on trees, but mills clean lumber planks directly.',
+  },
+  stone_knife: {
+    id: 'stone_knife',
+    name: 'Knapped Stone Knife',
+    shortName: 'S-KNIFE',
+    lightDamage: 22,
+    heavyDamage: 40,
+    reachM: 1.85,
+    swingSec: 0.36,
+    chargeSec: 0.48,
+    lightStamina: 7,
+    heavyStamina: 14,
+    cleaveRadiusM: 0.8,
+    maxTargets: 1,
+    toolRole: 'blade',
+    summary: 'Crude flint blade lashed to greenwood. Skins hides, cuts tall grass for thatch, and handles close defense.',
+  },
+  stone_hatchet: {
+    id: 'stone_hatchet',
+    name: 'Lashed Stone Hatchet',
+    shortName: 'S-HATCH',
+    lightDamage: 28,
+    heavyDamage: 54,
+    reachM: 1.98,
+    swingSec: 0.54,
+    chargeSec: 0.66,
+    lightStamina: 13,
+    heavyStamina: 24,
+    cleaveRadiusM: 1.0,
+    maxTargets: 2,
+    toolRole: 'axe',
+    summary: 'River-stone head bound with plant fiber. Slow but reliable timber chopper for early survival.',
+  },
+  stone_pickaxe: {
+    id: 'stone_pickaxe',
+    name: 'Lashed Stone Pickaxe',
+    shortName: 'S-PICK',
+    lightDamage: 26,
+    heavyDamage: 48,
+    reachM: 2.08,
+    swingSec: 0.66,
+    chargeSec: 0.78,
+    lightStamina: 15,
+    heavyStamina: 27,
+    cleaveRadiusM: 1.0,
+    maxTargets: 1,
+    toolRole: 'pickaxe',
+    summary: 'Chipped flint pick lashed to a straight branch. Breaks stone and shallow rock veins.',
+  },
+  wooden_spear: {
+    id: 'wooden_spear',
+    name: 'Sharpened Wooden Spear',
+    shortName: 'SPEAR',
+    lightDamage: 30,
+    heavyDamage: 62,
+    reachM: 2.75,
+    swingSec: 0.58,
+    chargeSec: 0.72,
+    lightStamina: 12,
+    heavyStamina: 22,
+    cleaveRadiusM: 0.75,
+    maxTargets: 1,
+    toolRole: 'blade',
+    summary: 'Fire-hardened pine thrusting spear with extended reach to keep threats at bay.',
   },
 };
 
@@ -2401,7 +2469,7 @@ export function validateMasterCatalog(catalog: readonly CatalogItem[] = MASTER_C
 }
 
 /**
- * Terraria-speed progressive block toughness curve:
+ * Progressive block toughness curve:
  * - Distinct toughness by material class (foliage/glass < dirt/sand/snow < wood/logs < stone/brick/concrete < steel/vault)
  * - Right tool breaks dramatically faster; Crowbar is the universal starter faster than bare Empty Hands;
  *   Handsaw is slower than an axe on trees but yields milled lumber planks directly!
@@ -2485,6 +2553,14 @@ export function getBlockBreakTimeSec(
     mult = isSoil ? 0.34 : 1.3;
   } else if (toolId === 'machete') {
     mult = isWood ? 0.82 : 1.15;
+  } else if (toolId === 'stone_knife') {
+    mult = isWood ? 1.05 : isSoil ? 1.1 : 1.55;
+  } else if (toolId === 'stone_hatchet') {
+    mult = isWood ? 0.68 : 1.25;
+  } else if (toolId === 'stone_pickaxe') {
+    mult = isStoneOrOre ? 0.62 : isHeavyMetal ? 0.85 : 1.2;
+  } else if (toolId === 'wooden_spear') {
+    mult = isSoil ? 1.05 : 1.35;
   } else {
     mult = 1.05;
   }

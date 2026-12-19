@@ -295,14 +295,19 @@ export class DoorSceneRenderer {
       }
     }
 
-    const blend = 1 - Math.exp(-10.5 * Math.min(0.08, Math.max(0, dt)));
+    const blend = 1 - Math.exp(-26.0 * Math.min(0.1, Math.max(0, dt)));
     for (const node of this.leaves.values()) {
       const tr = getBlockTrait(world.getBlock(node.vx, node.vy, node.vz));
       if (tr?.isDoor) {
         node.targetOpen = Boolean(tr.doorOpen);
       }
       const target = node.targetOpen ? node.openAngle : node.closedAngle;
-      node.currentAngle += (target - node.currentAngle) * blend;
+      const diff = target - node.currentAngle;
+      if (Math.abs(diff) < 0.008) {
+        node.currentAngle = target;
+      } else {
+        node.currentAngle += diff * blend;
+      }
       node.pivot.rotation.y = node.currentAngle;
     }
   }

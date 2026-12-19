@@ -471,16 +471,30 @@ export class InfectedSceneRenderer {
 
       if (!inf.alive) {
         const fallT = Math.min(1, inf.koTimer);
-        const eased = 1 - (1 - fallT) * (1 - fallT);
-        node.bodyGroup.rotation.x = -eased * (Math.PI / 2 - 0.08);
-        node.bodyGroup.position.set(0, eased * 0.2, 0);
-        node.leftElbow.rotation.x = -0.7 * eased;
-        node.rightElbow.rotation.x = -0.45 * eased;
-        node.leftKnee.rotation.x = 0.55 * eased;
-        node.rightKnee.rotation.x = 0.2 * eased;
+        // Overshoot bounce easing for heavy ragdoll drop onto terrain
+        const inv = 1 - fallT;
+        const eased = 1 - inv * inv * inv;
+        const bounce = fallT > 0.72 && fallT < 0.96 ? Math.sin((fallT - 0.72) * 26) * 0.08 * (1 - fallT) : 0;
+        const sideDir = inf.id % 2 === 0 ? 1 : -1;
+        const backRoll = (inf.id % 3 === 0 ? 1 : -1) * (Math.PI / 2 - 0.08);
+        const splay = 0.55 + (inf.id % 5) * 0.14;
+        node.bodyGroup.rotation.x = backRoll * eased + bounce;
+        node.bodyGroup.rotation.z = sideDir * 0.28 * eased;
+        node.bodyGroup.position.set(sideDir * 0.12 * eased, eased * 0.16 + Math.abs(bounce) * 0.15, 0);
+        node.pelvis.rotation.set(0.18 * eased, sideDir * 0.35 * eased, sideDir * 0.14 * eased);
+        node.torsoPivot.rotation.set(-0.22 * eased, -sideDir * 0.24 * eased, sideDir * 0.18 * eased);
+        node.neckPivot.rotation.set(0.32 * eased, sideDir * 0.48 * eased, -sideDir * 0.25 * eased);
+        node.leftShoulder.rotation.set(-0.6 * eased, 0, -splay * eased);
+        node.rightShoulder.rotation.set(-0.85 * eased, 0, splay * 0.85 * eased);
+        node.leftElbow.rotation.x = -0.85 * eased;
+        node.rightElbow.rotation.x = -0.52 * eased;
+        node.leftHip.rotation.set(0.18 * eased, 0, -0.22 * eased);
+        node.rightHip.rotation.set(-0.24 * eased, 0, 0.28 * eased);
+        node.leftKnee.rotation.x = (0.65 + (inf.id % 3) * 0.18) * eased;
+        node.rightKnee.rotation.x = (0.28 + (inf.id % 2) * 0.3) * eased;
         node.shadowDisc.visible = true;
-        node.shadowDisc.position.set(0, 0.025, -0.45 * eased);
-        node.shadowDisc.scale.set(1.1, 1.5, 1);
+        node.shadowDisc.position.set(0, 0.025, (backRoll > 0 ? 0.38 : -0.42) * eased);
+        node.shadowDisc.scale.set(1.25, 1.65, 1);
         continue;
       }
 

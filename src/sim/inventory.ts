@@ -1,8 +1,8 @@
 /**
- * Unturned / EFT Split-Grid Inventory & Block Stack System
+ * Split-Grid Inventory & Block Stack System
  *
  * - Dynamic slot capacity driven by equipped Backpack Tier (12 / 18 / 20 / 24 / 32 slots).
- * - 1-slot-per-block-type stackable EFT block inventory (broken/crafted blocks stack up to 64 in one slot).
+ * - 1-slot-per-block-type stackable block inventory (broken/crafted blocks stack up to 64 in one slot).
  * - Supports drag-and-drop swap, stack-merging, and quick-transfer between backpack and ANY container/corpse.
  * - Starts the player after the Plane Crash with ONLY a Crowbar (Empty Hand is always slot 0 on hotbar).
  * - Includes surface footprint eligibility check (`blockLeavesFootprint`).
@@ -21,6 +21,7 @@ import {
   makeGearInstance,
 } from './gearRegistry';
 import { ArmorTierId, BackpackTierId, HandheldLightId } from './progression';
+import type { ItemConditionMeta, ModularToolBuild } from './ironAshfallRegistry';
 
 export type InventoryItemCategory =
   | 'weapon'
@@ -83,7 +84,16 @@ export interface InventorySlotItem {
     | 'rawVenison'
     | 'hide'
     | 'feathers'
-    | 'mushrooms';
+    | 'mushrooms'
+    | 'sticks'
+    | 'thatch'
+    | 'flint'
+    | 'fat'
+    | 'bone'
+    | 'seasonedWood';
+  expansionItemId?: string;
+  conditionMeta?: ItemConditionMeta;
+  modularTool?: ModularToolBuild;
 }
 
 export interface InventoryState {
@@ -156,7 +166,7 @@ export function makeMeleeInventoryItem(meleeId: MeleeWeaponId): InventorySlotIte
       name: 'Miner Pickaxe',
       glyph: 'PCK',
       color: '#7c8594',
-      summary: 'Terraria-fast stone, ore, brick, cinderblock, and vault mining tool.',
+      summary: 'Fast stone, ore, brick, cinderblock, and vault mining tool.',
     },
     shovel: {
       name: 'Trench Shovel',
@@ -169,6 +179,30 @@ export function makeMeleeInventoryItem(meleeId: MeleeWeaponId): InventorySlotIte
       glyph: 'SAW',
       color: '#a89268',
       summary: 'Rhythmic push-pull saw that mills logs & planks into extra Milled Lumber.',
+    },
+    stone_knife: {
+      name: 'Knapped Stone Knife',
+      glyph: 'KNV',
+      color: '#8d8f86',
+      summary: 'Crude flint blade lashed to greenwood. Skins hides and cuts tall grass for thatch.',
+    },
+    stone_hatchet: {
+      name: 'Lashed Stone Hatchet',
+      glyph: 'SHT',
+      color: '#827664',
+      summary: 'River-stone head lashed with plant fiber. Reliable early timber chopper.',
+    },
+    stone_pickaxe: {
+      name: 'Lashed Stone Pickaxe',
+      glyph: 'SPK',
+      color: '#7c7b72',
+      summary: 'Chipped flint pick lashed to a straight branch for breaking stone.',
+    },
+    wooden_spear: {
+      name: 'Sharpened Wooden Spear',
+      glyph: 'SPR',
+      color: '#9c7448',
+      summary: 'Fire-hardened thrusting spear with extended reach against infected.',
     },
   };
   const d = defs[meleeId];

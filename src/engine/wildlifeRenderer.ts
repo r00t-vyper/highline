@@ -174,109 +174,85 @@ export class WildlifeSceneRenderer {
           roughness: 0.35,
         });
         ownedMaterials.push(eyeMat);
-        const ceph = new THREE.Mesh(this.unitBox, chitinMat);
-        ceph.scale.set(0.36, 0.22, 0.34);
+        const ceph = makeBox(0.36, 0.22, 0.34, chitinMat);
         ceph.position.set(0, 0.24, 0.14);
         bodyGroup.add(ceph);
-        meshes.push(ceph);
-        const abdo = new THREE.Mesh(this.unitBox, chitinMat);
-        abdo.scale.set(0.46, 0.3, 0.5);
+        const abdo = makeBox(0.46, 0.3, 0.5, chitinMat);
         abdo.position.set(0, 0.28, -0.26);
         bodyGroup.add(abdo);
-        meshes.push(abdo);
         neckPivot.position.set(0, 0.26, 0.3);
         bodyGroup.add(neckPivot);
         for (const ex of [-0.1, -0.03, 0.03, 0.1]) {
-          const eye = new THREE.Mesh(this.unitBox, eyeMat);
-          eye.scale.set(0.04, 0.04, 0.04);
+          const eye = makeBox(0.04, 0.04, 0.04, eyeMat);
           eye.position.set(ex, 0.02, 0.02);
           neckPivot.add(eye);
-          meshes.push(eye);
         }
         for (let i = 0; i < 4; i++) {
           const zOff = 0.18 - i * 0.14;
           for (const side of [-1, 1]) {
             const pivot = new THREE.Group();
             pivot.position.set(side * 0.18, 0.22, zOff);
-            const upper = new THREE.Mesh(this.unitBox, darkMat);
-            upper.scale.set(0.34, 0.055, 0.055);
+            const upper = makeBox(0.34, 0.055, 0.055, darkMat);
             upper.position.set(side * 0.15, 0.06, 0);
             upper.rotation.z = side * 0.42;
-            const lower = new THREE.Mesh(this.unitBox, chitinMat);
-            lower.scale.set(0.045, 0.34, 0.045);
+            const lower = makeBox(0.045, 0.34, 0.045, chitinMat);
             lower.position.set(side * 0.31, -0.08, 0);
             lower.rotation.z = -side * 0.24;
             pivot.add(upper, lower);
             bodyGroup.add(pivot);
             legs.push(pivot);
-            meshes.push(upper, lower);
           }
         }
       } else if (a.species === 'bark_scorpion') {
-        const body = new THREE.Mesh(this.unitBox, chitinMat);
-        body.scale.set(0.11, 0.05, 0.18);
+        const body = makeBox(0.11, 0.05, 0.18, chitinMat);
         body.position.set(0, 0.05, 0);
         bodyGroup.add(body);
-        meshes.push(body);
         // Curved stinger tail
-        const tail1 = new THREE.Mesh(this.unitBox, chitinMat);
-        tail1.scale.set(0.04, 0.04, 0.14);
+        const tail1 = makeBox(0.04, 0.04, 0.14, chitinMat);
         tail1.position.set(0, 0.1, -0.12);
         tail1.rotation.x = 0.7;
-        const stinger = new THREE.Mesh(this.unitBox, darkMat);
-        stinger.scale.set(0.03, 0.04, 0.08);
+        const stinger = makeBox(0.03, 0.04, 0.08, darkMat);
         stinger.position.set(0, 0.17, -0.11);
         stinger.rotation.x = -0.6;
         bodyGroup.add(tail1, stinger);
-        meshes.push(tail1, stinger);
         // Front pincers
         neckPivot.position.set(0, 0.05, 0.1);
         bodyGroup.add(neckPivot);
         for (const side of [-1, 1]) {
-          const pincer = new THREE.Mesh(this.unitBox, darkMat);
-          pincer.scale.set(0.04, 0.03, 0.1);
+          const pincer = makeBox(0.04, 0.03, 0.1, darkMat);
           pincer.position.set(side * 0.07, 0.01, 0.04);
           pincer.rotation.y = side * -0.35;
           neckPivot.add(pincer);
-          meshes.push(pincer);
         }
         for (let i = 0; i < 4; i++) {
           for (const side of [-1, 1]) {
             const pivot = new THREE.Group();
             pivot.position.set(side * 0.05, 0.04, 0.06 - i * 0.045);
-            const leg = new THREE.Mesh(this.unitBox, darkMat);
-            leg.scale.set(0.08, 0.02, 0.02);
+            const leg = makeBox(0.08, 0.02, 0.02, darkMat);
             leg.position.set(side * 0.04, -0.02, 0);
             leg.rotation.z = side * -0.35;
             pivot.add(leg);
             bodyGroup.add(pivot);
             legs.push(pivot);
-            meshes.push(leg);
           }
         }
       } else if (a.species === 'darkling_beetle') {
-        const shell = new THREE.Mesh(this.unitBox, chitinMat);
-        shell.scale.set(0.11, 0.07, 0.16);
+        const shell = makeBox(0.11, 0.07, 0.16, chitinMat);
         shell.position.set(0, 0.045, 0);
         bodyGroup.add(shell);
-        meshes.push(shell);
         neckPivot.position.set(0, 0.04, 0.08);
         bodyGroup.add(neckPivot);
-        const head = new THREE.Mesh(this.unitBox, darkMat);
-        head.scale.set(0.065, 0.045, 0.055);
+        const head = makeBox(0.065, 0.045, 0.055, darkMat);
         neckPivot.add(head);
-        meshes.push(head);
         for (let i = 0; i < 3; i++) {
           for (const side of [-1, 1]) {
             const pivot = new THREE.Group();
             pivot.position.set(side * 0.05, 0.03, 0.045 - i * 0.045);
-            const leg = new THREE.Mesh(this.unitBox, darkMat);
-            leg.scale.set(0.055, 0.018, 0.018);
+            const leg = makeBox(0.055, 0.018, 0.018, darkMat);
             leg.position.set(side * 0.028, -0.015, 0);
             pivot.add(leg);
             bodyGroup.add(pivot);
             legs.push(pivot);
-            meshes.push(leg);
           }
         }
       } else {
@@ -288,26 +264,21 @@ export class WildlifeSceneRenderer {
           side: THREE.DoubleSide,
         });
         ownedMaterials.push(wingMat);
-        const thorax = new THREE.Mesh(this.unitBox, chitinMat);
-        thorax.scale.set(0.04, 0.04, 0.07);
+        const thorax = makeBox(0.04, 0.04, 0.07, chitinMat);
         thorax.position.set(0, 0.55, 0.02);
-        const tail = new THREE.Mesh(this.unitBox, chitinMat);
-        tail.scale.set(0.024, 0.024, 0.18);
+        const tail = makeBox(0.024, 0.024, 0.18, chitinMat);
         tail.position.set(0, 0.55, -0.1);
         bodyGroup.add(thorax, tail);
-        meshes.push(thorax, tail);
         neckPivot.position.set(0, 0.55, 0.06);
         bodyGroup.add(neckPivot);
         for (const side of [-1, 1]) {
           const wp = new THREE.Group();
           wp.position.set(side * 0.02, 0.56, 0.02);
-          const wing = new THREE.Mesh(this.unitBox, wingMat);
-          wing.scale.set(0.22, 0.006, 0.055);
+          const wing = makeBox(0.22, 0.006, 0.055, wingMat);
           wing.position.set(side * 0.11, 0, 0);
           wp.add(wing);
           bodyGroup.add(wp);
           legs.push(wp);
-          meshes.push(wing);
         }
       }
 
@@ -689,51 +660,47 @@ export class WildlifeSceneRenderer {
 
     const root = new THREE.Group();
     const meshes: THREE.Mesh[] = [];
+    const geometries: THREE.BufferGeometry[] = [];
+    const makeBirdBox = (w: number, h: number, d: number, mat: THREE.Material): THREE.Mesh => {
+      const geo = applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d, 0.35);
+      geometries.push(geo);
+      const m = new THREE.Mesh(geo, mat);
+      meshes.push(m);
+      return m;
+    };
 
-    const body = new THREE.Mesh(this.unitBox, bodyMat);
-    body.scale.set(0.18, 0.14, 0.42);
+    const body = makeBirdBox(0.18, 0.14, 0.42, bodyMat);
     root.add(body);
-    meshes.push(body);
 
-    const head = new THREE.Mesh(this.unitBox, bodyMat);
-    head.scale.set(0.14, 0.13, 0.16);
+    const head = makeBirdBox(0.14, 0.13, 0.16, bodyMat);
     head.position.set(0, 0.04, 0.26);
     root.add(head);
-    meshes.push(head);
 
-    const beak = new THREE.Mesh(this.unitBox, beakMat);
-    beak.scale.set(0.05, 0.04, 0.1);
+    const beak = makeBirdBox(0.05, 0.04, 0.1, beakMat);
     beak.position.set(0, 0.02, 0.37);
     root.add(beak);
-    meshes.push(beak);
 
-    const tail = new THREE.Mesh(this.unitBox, bodyMat);
-    tail.scale.set(0.24, 0.03, 0.26);
+    const tail = makeBirdBox(0.24, 0.03, 0.26, bodyMat);
     tail.position.set(0, 0.02, -0.3);
     root.add(tail);
-    meshes.push(tail);
 
     const wingLen = spec.wingSpanM * 0.52;
     const leftWing = new THREE.Group();
     leftWing.position.set(-0.08, 0.04, 0.02);
-    const lwMesh = new THREE.Mesh(this.unitBox, bodyMat);
-    lwMesh.scale.set(wingLen, 0.035, 0.26);
+    const lwMesh = makeBirdBox(wingLen, 0.035, 0.26, bodyMat);
     lwMesh.position.set(-wingLen * 0.5, 0, 0);
     leftWing.add(lwMesh);
     root.add(leftWing);
-    meshes.push(lwMesh);
 
     const rightWing = new THREE.Group();
     rightWing.position.set(0.08, 0.04, 0.02);
-    const rwMesh = new THREE.Mesh(this.unitBox, bodyMat);
-    rwMesh.scale.set(wingLen, 0.035, 0.26);
+    const rwMesh = makeBirdBox(wingLen, 0.035, 0.26, bodyMat);
     rwMesh.position.set(wingLen * 0.5, 0, 0);
     rightWing.add(rwMesh);
     root.add(rightWing);
-    meshes.push(rwMesh);
 
     this.parentGroup.add(root);
-    return { root, leftWing, rightWing, meshes, geometries: [], ownedMaterials };
+    return { root, leftWing, rightWing, meshes, geometries, ownedMaterials };
   }
 
   private applyEmissiveFlash(raw: THREE.Material, flash: boolean): void {

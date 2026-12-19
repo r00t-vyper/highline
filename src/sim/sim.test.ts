@@ -6,6 +6,71 @@ import {
   stepBallistics,
 } from './ballistics';
 import {
+  auditIronAshfallRegistry,
+  computeDismantleYield,
+  EXPANSION_BIOME_REGISTRY,
+  EXPANSION_BLOCK_REGISTRY,
+  EXPANSION_ITEM_REGISTRY,
+  type ExpansionBiomeId,
+} from './ironAshfallRegistry';
+import {
+  disposeExpansionAssetCache,
+  getExpansionIconDataUrl,
+  synthesizeBlockTexels,
+} from '../engine/proceduralAssets';
+import {
+  dismantleExpansionItemToGrid,
+  rollExpansionLootForContainer,
+} from './worldLoot';
+import {
+  evaluateBiomeHazards,
+  EXPANSION_BIOME_ORDER,
+  sampleBiomeAmbientTempC,
+  sampleExpansionBiomeAt,
+  sampleExpansionElevationOffsetM,
+  selectExpansionOreStrata,
+} from './biomeHazards';
+import {
+  canUpgradeBlock,
+  computeAdjacentDoorBraceMult,
+  computeMutedLoudnessDb,
+  evaluateTrapTrigger,
+  excavateConcealedCache,
+  getNextUpgradeOptions,
+  stepBasePowerNetwork,
+  stepUtilityStations,
+} from './fortification';
+import {
+  auditExpansionCraftingWeb,
+  computeModularToolStats,
+  craftExpansionRecipe,
+  evaluateExpansionMedicalEffect,
+  sharpenBladeWithStone,
+  stepFoodSpoilage,
+} from './survivalLoops';
+import {
+  aggregateLayeredArmorStats,
+  repairArmorPiece,
+  resolveLayeredArmorHit,
+  stepArmorWetness,
+  type LayeredArmorLoadout,
+} from './layeredArmor';
+import {
+  canThrustThroughWindowSlat,
+  getSkinningBonuses,
+  resolveMeleeAttack,
+} from './meleeCombat';
+import {
+  attachFirearmMod,
+  auditFirearmsExpansion,
+  cleanWeaponWithKit,
+  clearWeaponJam,
+  createFirearmState,
+  fireExpansionWeapon,
+  getEffectiveFirearmStats,
+  loadAmmoVariant,
+} from './firearmsExpansion';
+import {
   BLOCK_IDS,
   EXPECTED_CATEGORY_COUNTS,
   MASTER_CATALOG,
@@ -388,7 +453,7 @@ test('Unlimited infinite Wyoming world streams negative & positive chunks, space
   assert.equal(ALL_INFECTED_ARCHETYPES.length, 11);
   assert.equal(INFECTED_ARCHETYPES.uranium_ghoul.label, 'Vault Security Ghoul');
   const spawned = spawnWyomingInfected(genA.world, genA.spawn.x, genA.spawn.z, genA.seed);
-  assert.ok(spawned.length >= 6 && spawned.length <= 12, `Expected 6..12 zombies with updated density, got ${spawned.length}`);
+  assert.ok(spawned.length >= 12 && spawned.length <= 24, `Expected 12..24 zombies with updated density, got ${spawned.length}`);
   assert.equal(INFECTED_ARCHETYPES.national_guard.torsoArmorClass, 4);
   for (let i = 0; i < spawned.length; i++) {
     const z = spawned[i];
@@ -752,18 +817,18 @@ test('Audit fixes: climbable ladders, watchtower 2x2 hatch, zero indoor dirt/sla
   assert.equal(engagedLadder, true, 'Character pressing against ladder must engage onLadder');
   assert.ok(climber.y > startClimbY + 1.5, `Character should climb upward on ladder (climbed ${(climber.y - startClimbY).toFixed(2)}m)`);
 
-  // 2. Whole-door placement (2x4 pine/iron, 3x4 vault) & whole-door BFS breaking from any single voxel
+  // 2. Whole-door placement (1x1x4 pine/iron, 3x4 vault) & whole-door BFS breaking from any single voxel
   const dw = new HalfVoxelWorld();
   const pinePlan = computeDoorPlacementVoxels(dw, 6, 4, 6, BLOCK_IDS.PINE_DOOR_PANEL, 0);
-  assert.ok(pinePlan, 'Pine door should compute a valid 2x4 placement');
-  assert.equal(pinePlan.voxels.length, 8, 'Pine door must spawn 2x4 = 8 voxels');
+  assert.ok(pinePlan, 'Pine door should compute a valid 1x1x4 placement');
+  assert.equal(pinePlan.voxels.length, 4, 'Pine door must spawn 1x1x4 = 4 voxels');
   for (const v of pinePlan.voxels) {
     dw.setBlock(v.vx, v.vy, v.vz, pinePlan.placedId, false);
   }
-  // Mix open/closed state on upper voxel and break from a corner voxel -> must collect all 8!
-  dw.setBlock(pinePlan.voxels[7].vx, pinePlan.voxels[7].vy, pinePlan.voxels[7].vz, BLOCK_IDS.PINE_DOOR_OPEN, false);
+  // Mix open/closed state on upper voxel and break from a corner voxel -> must collect all 4!
+  dw.setBlock(pinePlan.voxels[3].vx, pinePlan.voxels[3].vy, pinePlan.voxels[3].vz, BLOCK_IDS.PINE_DOOR_OPEN, false);
   const brokenPine = collectConnectedDoorVoxels(dw, pinePlan.voxels[0].vx, pinePlan.voxels[0].vy, pinePlan.voxels[0].vz);
-  assert.equal(brokenPine.length, 8, 'Breaking any single panel of a pine door must collect all 8 connected panels');
+  assert.equal(brokenPine.length, 4, 'Breaking any single panel of a pine door must collect all 4 connected panels');
   assert.equal(getDoorClosedItemId('pine'), BLOCK_IDS.PINE_DOOR_PANEL);
 
   const vaultPlan = computeDoorPlacementVoxels(dw, 14, 4, 6, BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED, Math.PI * 0.5);
@@ -1726,6 +1791,360 @@ test('NPC gunshot attenuation: volume is strictly scaled down vs player, attenua
   assert.ok(computePan(90) > 0.9, 'Right bearing must pan right');
   assert.ok(computePan(-90) < -0.9, 'Left bearing must pan left');
 });
+
+test('24. Unique crafting recipes, Tier 0 Stone Knife, hazmat undersuit, stamina 10% exhaustion gate & safe spawn check', async () => {
+  const { CRAFTING_RECIPES, createStartingPouch, canAffordRecipe } = await import('./crafting');
+  const { createInitialEquippedGear, makeGearInstance, computeGearStats } = await import('./gearRegistry');
+  const { findSafeTerrainSpawnY } = await import('./voxelWorld');
+
+  // 1. Zero duplicate recipe IDs
+  const seenIds = new Set<string>();
+  for (const r of CRAFTING_RECIPES) {
+    assert.equal(seenIds.has(r.id), false, `Duplicate crafting recipe ID detected: ${r.id}`);
+    seenIds.add(r.id);
+  }
+
+  // 2. Starting pouch can afford Tier 0 Stone Knife
+  const stoneKnife = CRAFTING_RECIPES.find((r) => r.id === 'hand_stone_knife');
+  assert.ok(stoneKnife, 'Stone Knife recipe must exist');
+  const pouch = createStartingPouch();
+  assert.equal(canAffordRecipe(pouch, stoneKnife), true, 'Starting pouch should afford Stone Knife');
+
+  // 3. Hazmat undersuit fits under vest armor & grants both rad protection and armor
+  const eq = createInitialEquippedGear();
+  eq.undersuit = makeGearInstance('hazmat_undersuit');
+  eq.vest = makeGearInstance('sheriff_kevlar');
+  const stats = computeGearStats(eq);
+  assert.ok(stats.totalRadProtection >= 0.92, `Expected >= 92% rad protection, got ${stats.totalRadProtection}`);
+  assert.ok(stats.totalArmor >= 0.4, `Expected combined armor >= 0.40, got ${stats.totalArmor}`);
+
+  // 4. Stamina exhaustion locks sprinting until >= 10% recovered
+  const sw = new HalfVoxelWorld();
+  for (let x = -10; x <= 10; x++) {
+    for (let z = -10; z <= 10; z++) {
+      sw.setBlock(x, 2, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  const runner = createInitialCharacter(0, 3 * VOXEL_SIZE, 0);
+  runner.bio.stamina = 0.2;
+  stepCharacterPhysics(
+    runner,
+    { moveForward: 1, moveRight: 0, sprint: true, jumpHeld: false, jumpJustPressed: false, leanTarget: 0, stanceTarget: 'stand' },
+    sw,
+    0.05,
+  );
+  assert.equal(runner.staminaExhausted, true, 'Depleted stamina must set staminaExhausted = true');
+  assert.equal(runner.isSprinting, false, 'Exhausted player must not sprint');
+
+  runner.bio.stamina = 5.0; // Below 10%
+  stepCharacterPhysics(
+    runner,
+    { moveForward: 1, moveRight: 0, sprint: true, jumpHeld: false, jumpJustPressed: false, leanTarget: 0, stanceTarget: 'stand' },
+    sw,
+    0.05,
+  );
+  assert.equal(runner.isSprinting, false, 'Holding sprint below 10% stamina must remain locked');
+
+  runner.bio.stamina = 12.0; // Above 10%
+  stepCharacterPhysics(
+    runner,
+    { moveForward: 1, moveRight: 0, sprint: true, jumpHeld: false, jumpJustPressed: false, leanTarget: 0, stanceTarget: 'stand' },
+    sw,
+    0.05,
+  );
+  assert.equal(runner.staminaExhausted, false, 'Reaching >= 10% stamina must clear staminaExhausted');
+  assert.equal(runner.isSprinting, true, 'Player should sprint again once stamina recovers past 10%');
+
+  // 5. findSafeTerrainSpawnY returns clear ground below overhead block/roof
+  for (let x = -4; x <= 4; x++) {
+    for (let z = -4; z <= 4; z++) {
+      sw.setBlock(x, 12, z, BLOCK_IDS.CEDAR_SHINGLE_ROOF, false);
+    }
+  }
+  const safeY = findSafeTerrainSpawnY(sw, 0, 0, 0.3, 1.72, 4.0);
+  assert.ok(safeY.y <= 4.0, `Expected safe spawn Y under roof <= 4.0, got ${safeY.y}`);
+});
+
+test('25. Iron & Ashfall Phase A: zero dead-end items, 32px/m procedural texels, 16x16 icons, dismantle & biome loot hooks', () => {
+  const audit = auditIronAshfallRegistry();
+  assert.equal(audit.biomeCount, 6, 'Expected 6 new/expanded biomes');
+  assert.ok(audit.blockCount >= 40, `Expected >=40 expansion blocks, got ${audit.blockCount}`);
+  assert.ok(audit.itemCount >= 110, `Expected >=110 expansion items, got ${audit.itemCount}`);
+  assert.equal(audit.ok, true, `Registry audit failed: ${audit.issues.join('; ')}`);
+
+  // Every block synthesizes deterministic 16x16 RGBA pixels (32 px/m on 0.5m voxel face)
+  for (const [blockId, def] of Object.entries(EXPANSION_BLOCK_REGISTRY)) {
+    const buf = synthesizeBlockTexels(def.textureSpec);
+    assert.equal(buf.width, 16, `Block ${blockId} texture width must be 16px (32 px/m)`);
+    assert.equal(buf.height, 16, `Block ${blockId} texture height must be 16px (32 px/m)`);
+    assert.equal(buf.rgba.length, 16 * 16 * 4, `Block ${blockId} RGBA byte length mismatch`);
+    let opaquePixels = 0;
+    for (let i = 3; i < buf.rgba.length; i += 4) {
+      if (buf.rgba[i] > 0) opaquePixels++;
+    }
+    assert.ok(opaquePixels > 0, `Block ${blockId} synthesized fully transparent texture`);
+  }
+
+  // Every item generates a crisp 16x16 SVG data-URL icon in Node.js headless mode
+  for (const itemId of Object.keys(EXPANSION_ITEM_REGISTRY)) {
+    const url = getExpansionIconDataUrl(itemId);
+    assert.ok(url.startsWith('data:image/svg+xml'), `Item ${itemId} icon missing data URI`);
+    assert.ok(url.includes('%3Crect'), `Item ${itemId} icon SVG has no pixel rects`);
+  }
+
+  // Dismantle calculator returns materials & scales cleanly into inventory grid
+  const baseYield = computeDismantleYield('item_welded_steel_breastplate', 1.0, 42);
+  assert.ok(baseYield.length > 0, 'Welded Steel Breastplate must dismantle into materials');
+  const grid = createEmptyGrid(12);
+  const inserted = dismantleExpansionItemToGrid('item_sledgehammer', grid, 1.15, 7);
+  assert.ok(inserted.length > 0, 'Sledgehammer must yield dismantle items');
+  assert.ok(grid.some((s) => s !== null && s.expansionItemId), 'Dismantled items must populate grid');
+
+  // Biome loot hooks produce valid InventorySlotItem entries across all 6 biomes
+  for (const biomeId of Object.keys(EXPANSION_BIOME_REGISTRY) as ExpansionBiomeId[]) {
+    const loot = rollExpansionLootForContainer(biomeId, 1337, 5);
+    assert.ok(loot.length > 0, `Expected non-empty loot roll for biome ${biomeId}`);
+    for (const item of loot) {
+      assert.ok(item.expansionItemId && EXPANSION_ITEM_REGISTRY[item.expansionItemId]);
+    }
+  }
+
+  disposeExpansionAssetCache();
+});
+
+test('26. Iron & Ashfall Phases B, C, D: biomes/hazards, fortification/traps/lit-only smoke, Tier 0-5 crafting, tools, spoilage & medical', () => {
+  // --- Phase B: Biomes, Strata, Temp, Radiation & Wetness ---
+  const seenBiomes = new Set<string>();
+  for (let gx = -1200; gx <= 1200; gx += 120) {
+    for (let gz = -1200; gz <= 1200; gz += 120) {
+      seenBiomes.add(sampleExpansionBiomeAt(gx, gz, 42));
+    }
+  }
+  assert.ok(seenBiomes.size >= 4, `Expected >=4 biomes across world grid, got ${seenBiomes.size}`);
+  for (const b of EXPANSION_BIOME_ORDER) {
+    const elev = sampleExpansionElevationOffsetM(100, -100, 42);
+    assert.ok(Number.isFinite(elev));
+    const oreId = selectExpansionOreStrata(b, 8, 12, 6, -4, 42);
+    assert.ok(EXPANSION_BLOCK_REGISTRY[oreId], `Invalid strata block ${oreId} in biome ${b}`);
+    const dayT = sampleBiomeAmbientTempC(b, 15, 'clear');
+    const nightT = sampleBiomeAmbientTempC(b, 3, 'clear');
+    assert.ok(dayT > nightT, `Biome ${b} afternoon (${dayT}) should be warmer than night (${nightT})`);
+  }
+  const unprotectedAsh = evaluateBiomeHazards(
+    'ashfall_exclusion_zone', 50, 50, 14, 'ashfall', 2, 0,
+    { hasHazmatUndersuit: false, undersuitRadProtection: 0, outerRadProtection: 0, hasRespirator: false, filterChargePct: 0, hasWaterproofBoots: false, hasRainPoncho: false, potassiumIodideBufferMsv: 0 },
+    42,
+  );
+  const protectedAsh = evaluateBiomeHazards(
+    'ashfall_exclusion_zone', 50, 50, 14, 'ashfall', 2, 0,
+    { hasHazmatUndersuit: true, undersuitRadProtection: 0.96, outerRadProtection: 0.25, hasRespirator: true, filterChargePct: 80, hasWaterproofBoots: true, hasRainPoncho: true, potassiumIodideBufferMsv: 60 },
+    42,
+  );
+  assert.ok(unprotectedAsh.geigerClickHz > 0, 'Ashfall must trigger Geiger ticks');
+  assert.equal(unprotectedAsh.hazmatProtected, false, 'Unprotected player in Ashfall must not count as shielded');
+  assert.equal(protectedAsh.hazmatProtected, true, 'Lead hazmat + active filter must protect in Ashfall');
+  assert.ok(protectedAsh.netRadDoseMsvPerSec < unprotectedAsh.netRadDoseMsvPerSec * 0.08, 'Shielded dose must drop dramatically');
+
+  // --- Phase C: Upgrades, Acoustic Loss, Traps, Door Braces & Lit-Only Smoke ---
+  const upOpts = getNextUpgradeOptions('blk_wood_lattice_frame');
+  assert.ok(upOpts.length >= 2, 'Wood Lattice Frame must upgrade into multiple wall/mesh tiers');
+  const upOk = canUpgradeBlock('blk_wood_lattice_frame', 'blk_rough_pine_plank', { item_seasoned_pine: 3, item_nails: 4 }, 'hammer');
+  assert.equal(upOk.ok, true);
+  assert.ok(computeMutedLoudnessDb(120, ['blk_composite_insulated_wall']) < computeMutedLoudnessDb(120, ['blk_rough_pine_plank']));
+  assert.equal(computeAdjacentDoorBraceMult(['blk_doorframe_brace']), 2.0);
+  const punjiHit = evaluateTrapTrigger('blk_punji_spikes', 4.5, 0.1);
+  assert.equal(punjiHit.crippledToCrawler, true);
+  assert.equal(punjiHit.applyBleed, true);
+  const tripHit = evaluateTrapTrigger('blk_tin_can_tripwire', 2.0, 0.5);
+  assert.equal(tripHit.alarmDb, 82);
+  assert.equal(tripHit.shouldDisarmTripwire, true);
+
+  const stoves = [
+    { x: 0, y: 1, z: 0, lit: false, fuelMin: 10, hasChimneyAbove: true },
+    { x: 8, y: 1, z: 0, lit: true, fuelMin: 10, hasChimneyAbove: true },
+  ];
+  const barrels = [{ x: 2, y: 1, z: 0, fillPct: 10, hasGutterFeed: true, boiled: true }];
+  const rack = [{ x: 8.5, y: 1, z: 0, inputItemId: 'item_green_stick', outputItemId: 'item_seasoned_pine', progressPct: 0 }];
+  const tick = stepUtilityStations(2.0, 0.8, 1.0, stoves, barrels, rack);
+  assert.equal(tick.smokeEmitters.length, 1, 'ONLY lit stove should emit chimney smoke');
+  assert.equal(tick.smokeEmitters[0].y, 4, 'Lit stove smoke must vent above brick chimney');
+  assert.ok(barrels[0].fillPct > 10 && barrels[0].boiled === false, 'Rain must fill barrel & mark unboiled');
+  assert.ok(rack[0].progressPct > 0, 'Drying rack must progress near lit stove');
+  assert.equal(stepBasePowerNetwork(10, 50, true, 2).lightsPowered, true);
+  assert.equal(excavateConcealedCache('shovel').intactCrate, true);
+
+  // --- Phase D: Tier 0-5 Crafting, Modular Tools, Sharpening, Spoilage & Medical ---
+  const craftAudit = auditExpansionCraftingWeb();
+  assert.equal(craftAudit.ok, true, `Crafting audit failed: ${craftAudit.issues.join('; ')}`);
+  assert.ok(craftAudit.recipeCount >= 60, `Expected >=60 Tier 0-5 recipes, got ${craftAudit.recipeCount}`);
+  const stock: Record<string, number> = { item_dirty_rags: 2, item_boiled_water: 1, item_charcoal: 2, item_sulfur: 1, item_saltpeter: 1 };
+  const sterile = craftExpansionRecipe('t1_sterile_bandage', stock, ['hearth_t1']);
+  assert.equal(sterile.ok, true);
+  assert.equal(stock.item_sterile_bandage, 1);
+  const bp = craftExpansionRecipe('t5_black_powder', stock, ['chemistry_t5']);
+  assert.equal(bp.ok, true);
+  assert.equal(stock.item_gunpowder, 12);
+
+  const prim = computeModularToolStats({ headItemId: 'item_river_stone', handleItemId: 'item_green_stick', bindingItemId: 'item_thatch_fiber' });
+  const iron = computeModularToolStats({ headItemId: 'item_iron_ingot', handleItemId: 'item_hardwood_billet', bindingItemId: 'item_duct_tape' });
+  assert.ok(iron.maxDurability > prim.maxDurability * 3, 'Iron modular tool must far outlast primitive stone');
+  assert.ok(sharpenBladeWithStone(0.3, 'item_limestone_whetstone') > 0.7);
+
+  const freshRaw = stepFoodSpoilage('item_raw_deer_cut', 0, 4, 24, false);
+  const saltedRaw = stepFoodSpoilage('item_raw_deer_cut', 0, 4, 24, true);
+  assert.ok(saltedRaw.ageHours < freshRaw.ageHours * 0.3, 'Salt preservation must slow spoilage drastically');
+  assert.equal(stepFoodSpoilage('item_raw_deer_cut', 40, 2, 20, false).freshness, 'spoiled');
+
+  const medOut = evaluateExpansionMedicalEffect('item_antiseptic_alcohol');
+  assert.ok(medOut && medOut.infectionDelta < -0.5 && medOut.returnedEmptyItemId === 'item_empty_glass_bottle');
+  const stimOut = evaluateExpansionMedicalEffect('item_combat_stim_injector');
+  assert.ok(stimOut && stimOut.staminaBoostSec > 0 && stimOut.crashPenaltySec > 0);
+});
+
+test('27. Iron & Ashfall Phases E & F: layered armor Class 1-6/wetness/repair, melee window-slat thrust, lunge stop & edge wear', () => {
+  // --- Phase E: Layered Armor ---
+  const loadout: LayeredArmorLoadout = {
+    undersuit: { itemId: 'item_hazmat_undersuit_std', conditionPct: 100, wetnessPct: 0 },
+    clothing: { itemId: 'item_rain_poncho', conditionPct: 100, wetnessPct: 0 },
+    outer_armor: { itemId: 'item_ceramic_plate_carrier', conditionPct: 100, wetnessPct: 0 },
+    helmet: { itemId: 'item_ballistic_highcut_helmet', conditionPct: 100, wetnessPct: 0 },
+    facewear: { itemId: 'item_dual_filter_respirator', conditionPct: 100, wetnessPct: 0, filterChargePct: 85 },
+    boots: { itemId: 'item_rubber_marsh_boots', conditionPct: 100, wetnessPct: 0 },
+    backpack: { itemId: 'item_military_frame_pack', conditionPct: 100, wetnessPct: 0 },
+  };
+  const agg = aggregateLayeredArmorStats(loadout);
+  assert.equal(agg.hasHazmatUndersuit, true);
+  assert.equal(agg.hasRainPoncho, true);
+  assert.equal(agg.hasWaterproofBoots, true);
+  assert.equal(agg.hasRespirator, true);
+  assert.equal(agg.maxArmorClassByZone.thorax, 4);
+  assert.equal(agg.bonusStorageSlots, 20);
+  assert.ok(agg.combinedRadProtection >= 0.9, 'Hazmat undersuit + respirator + plate must give strong rad shield');
+
+  // Class 4 plate STOPS pistol FMJ (penClass 2) with blunt trauma only & degrades plate
+  const stoppedHit = resolveLayeredArmorHit(loadout, 'thorax', 40, 2, true, true);
+  assert.equal(stoppedHit.penetrated, false, 'Class 4 ceramic plate must stop 9mm FMJ');
+  assert.equal(stoppedHit.stoppedByLayer, 'outer_armor');
+  assert.ok(stoppedHit.bluntTraumaDamage > 0 && stoppedHit.finalHpDamage < 20);
+  assert.ok(loadout.outer_armor!.conditionPct < 100);
+
+  // .308 Steel-Core AP (penClass 6) PENETRATES Class 4 plate
+  const penHit = resolveLayeredArmorHit(loadout, 'thorax', 72, 6, true, true);
+  assert.equal(penHit.penetrated, true, 'Steel-core AP (pen 6) must penetrate Class 4 plate');
+
+  // Rain Poncho shields outer_armor from rain wetness
+  stepArmorWetness(loadout, 10, 1.0, false, 10);
+  assert.equal(loadout.outer_armor!.wetnessPct, 0, 'Rain Poncho must keep outer vest dry');
+
+  // Repair restores plate condition
+  const rep = repairArmorPiece(loadout.outer_armor!, 'item_ceramic_shard');
+  assert.equal(rep.ok, true);
+  assert.ok(rep.newConditionPct > 60);
+
+  // --- Phase F: Melee Expansion ---
+  assert.equal(canThrustThroughWindowSlat('item_boar_spear', 'blk_window_barricade_slats'), true);
+  assert.equal(canThrustThroughWindowSlat('item_heavy_club', 'blk_window_barricade_slats'), false);
+
+  const blocked = resolveMeleeAttack({
+    itemId: 'item_heavy_club', heavyPowerSwing: false, edgeSharpness01: 1, durabilityPct: 100,
+    targetDistanceM: 1.5, throughWindowSlatBlockId: 'blk_window_barricade_slats',
+  });
+  assert.equal(blocked.blockedByWindow, true);
+
+  const spearPoke = resolveMeleeAttack({
+    itemId: 'item_boar_spear', heavyPowerSwing: false, edgeSharpness01: 1, durabilityPct: 100,
+    targetDistanceM: 2.5, throughWindowSlatBlockId: 'blk_window_barricade_slats', targetIsLunging: true,
+  });
+  assert.equal(spearPoke.connected, true);
+  assert.equal(spearPoke.lungeStopped, true);
+
+  const dullHit = resolveMeleeAttack({
+    itemId: 'item_hunting_knife', heavyPowerSwing: false, edgeSharpness01: 0.1, durabilityPct: 100, targetDistanceM: 1.4,
+  });
+  const sharpHit = resolveMeleeAttack({
+    itemId: 'item_hunting_knife', heavyPowerSwing: false, edgeSharpness01: 1.0, durabilityPct: 100, targetDistanceM: 1.4,
+  });
+  assert.ok(sharpHit.damage > dullHit.damage, 'Sharp blade must outperform dull blade');
+  assert.ok(dullHit.staminaCost > sharpHit.staminaCost, 'Dull blade must drain more stamina');
+
+  const heavySledge = resolveMeleeAttack({
+    itemId: 'item_sledgehammer', heavyPowerSwing: true, edgeSharpness01: 1, durabilityPct: 100, targetDistanceM: 1.8,
+  });
+  assert.ok(heavySledge.crippleChance > 0.7 && heavySledge.armorBreakPct > 0.6);
+
+  const butcher = getSkinningBonuses('item_butcher_knife', 1.0);
+  assert.equal(butcher.isBlade, true);
+  assert.ok(butcher.bonusMeatYield >= 2);
+});
+
+test('28. Iron & Ashfall Phases G & H: firearms/suppressor wear/jams/brass recovery & full cross-system audit', () => {
+  const gunAudit = auditFirearmsExpansion();
+  assert.equal(gunAudit.ok, true, `Firearm audit failed: ${gunAudit.issues.join('; ')}`);
+  assert.ok(gunAudit.firearmCount >= 8, `Expected >=8 expansion firearms, got ${gunAudit.firearmCount}`);
+
+  // DMR supports Machined Suppressor + Extended Mag (and properly rejects improvised oil-can)
+  const dmr = createFirearmState('item_dmr_marksman_rifle', true)!;
+  const dmrBaseDb = getEffectiveFirearmStats(dmr).effectiveLoudnessDb;
+  assert.equal(attachFirearmMod(dmr, 'item_att_oil_can_suppressor').ok, false);
+  assert.equal(attachFirearmMod(dmr, 'item_att_machined_suppressor').ok, true);
+  assert.equal(attachFirearmMod(dmr, 'item_att_extended_mag').ok, true);
+  assert.equal(getEffectiveFirearmStats(dmr).maxMagCapacity, 15, 'Extended mag must add +5 rounds');
+  assert.ok(getEffectiveFirearmStats(dmr).effectiveLoudnessDb < dmrBaseDb * 0.55, 'Machined suppressor must sharply drop dB');
+
+  // Oil-can suppressor on .22 LR Plinking Pistol cuts dB and wears out after 18 shots
+  const plink = createFirearmState('item_22lr_plinking_pistol', true)!;
+  assert.equal(attachFirearmMod(plink, 'item_att_oil_can_suppressor').ok, true);
+  let broke = false;
+  for (let i = 0; i < 18; i++) {
+    if (plink.magRounds === 0) loadAmmoVariant(plink, 'item_ammo_22lr_subsonic', 10);
+    const shot = fireExpansionWeapon(plink, 0.99);
+    assert.equal(shot.fired, true);
+    if (shot.suppressorBroke) broke = true;
+  }
+  assert.equal(broke, true, 'Oil-can suppressor must wear out after 18 shots');
+  assert.equal(plink.totalBrassEjected, 18, 'Every fired brass cartridge must be recoverable for reloading');
+
+  // .357 Wheel Revolver NEVER jams even at 0% condition and 100% wetness
+  const rev = createFirearmState('item_357_wheel_revolver', true)!;
+  rev.conditionPct = 0;
+  rev.wetnessPct = 100;
+  assert.equal(getEffectiveFirearmStats(rev).jamChance, 0, '.357 Wheel Revolver must never jam');
+  assert.equal(fireExpansionWeapon(rev, 0.0).jammedOnCycle, false);
+
+  // Pipe pistol jams at low roll, tap-rack clears, Gun Cleaning Kit restores condition & dries
+  const pipe = createFirearmState('item_pipe_pistol', true)!;
+  pipe.conditionPct = 20;
+  pipe.wetnessPct = 80;
+  const jamShot = fireExpansionWeapon(pipe, 0.01);
+  assert.equal(jamShot.jammedOnCycle, true);
+  assert.equal(clearWeaponJam(pipe).cleared, true);
+  assert.equal(pipe.jammed, false);
+  const cleaned = cleanWeaponWithKit(pipe);
+  assert.equal(cleaned.ok, true);
+  assert.equal(pipe.wetnessPct, 0);
+  assert.ok(pipe.conditionPct > 55);
+
+  // Final cross-system audit snapshot
+  assert.equal(auditIronAshfallRegistry().ok, true);
+  assert.equal(auditExpansionCraftingWeb().ok, true);
+
+  // End-to-end loop: Ashfall rad check -> Hazmat + Filter -> Composite wall muting -> Brass -> .308 AP vs Class 4 plate
+  const apShot = fireExpansionWeapon(
+    (() => {
+      const s = createFirearmState('item_bolt_308_rifle', true)!;
+      loadAmmoVariant(s, 'item_ammo_308_ap', 5);
+      return s;
+    })(),
+    0.99,
+  );
+  assert.equal(apShot.armorPenClass, 6);
+  const victim: LayeredArmorLoadout = {
+    outer_armor: { itemId: 'item_ceramic_plate_carrier', conditionPct: 100, wetnessPct: 0 },
+  };
+  assert.equal(resolveLayeredArmorHit(victim, 'thorax', 72, apShot.armorPenClass, true, true).penetrated, true);
+  assert.ok(computeMutedLoudnessDb(apShot.loudnessDb, ['blk_composite_insulated_wall']) < apShot.loudnessDb - 20);
+});
+
 
 
 

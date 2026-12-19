@@ -171,8 +171,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'fresh_sprinter',
     label: 'Fresh Sprinter',
     bodyMassKg: 74,
-    baseSpeedMs: 1.24,
-    chaseSpeedMs: 3.92,
+    baseSpeedMs: 1.08,
+    chaseSpeedMs: 3.35,
     maxHp: 90,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -192,8 +192,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'shambler',
     label: 'Shambler',
     bodyMassKg: 78,
-    baseSpeedMs: 0.78,
-    chaseSpeedMs: 1.68,
+    baseSpeedMs: 0.68,
+    chaseSpeedMs: 1.46,
     maxHp: 115,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -213,8 +213,8 @@ export const INFECTED_ARCHETYPES: Record<InfectedArchetypeId, InfectedArchetypeS
     id: 'brisk_jogger',
     label: 'Brisk Walker / Jogger',
     bodyMassKg: 76,
-    baseSpeedMs: 1.1,
-    chaseSpeedMs: 2.95,
+    baseSpeedMs: 0.96,
+    chaseSpeedMs: 2.55,
     maxHp: 100,
     headArmorClass: 0,
     torsoArmorClass: 0,
@@ -639,7 +639,7 @@ export function spawnWyomingInfected(
   hpMult = 1.0,
 ): InfectedEntity[] {
   const list: InfectedEntity[] = [];
-  const targetCount = 12; // Slightly denser frontier encounters while preserving a safe crash buffer
+  const targetCount = 18; // Increased frontier infected density with safe crash buffer
 
   // Deterministic pseudo-random generator
   let s = (seed ^ 0x9e3779b9) >>> 0;
@@ -726,8 +726,8 @@ export function spawnSuburbInfected(
   const suburbPool: InfectedArchetypeId[] = ['shambler', 'brisk_jogger', 'crawler', 'fresh_sprinter', 'county_sheriff'];
   for (let i = 0; i < suburbZones.length; i++) {
     const z = suburbZones[i];
-    for (let k = 0; k < 4; k++) {
-      const ang = (k / 4) * Math.PI * 2 + i * 0.6;
+    for (let k = 0; k < 6; k++) {
+      const ang = (k / 6) * Math.PI * 2 + i * 0.6;
       const sx = z.x + Math.cos(ang) * (z.radius * 0.55);
       const sz = z.z + Math.sin(ang) * (z.radius * 0.55);
       const arch = suburbPool[(i + k) % suburbPool.length];
@@ -749,7 +749,7 @@ export function maintainInfiniteInfected(
   world: HalfVoxelWorld,
   playerX: number,
   playerZ: number,
-  targetAlive = 14,
+  targetAlive = 20,
   hpMult = 1.0,
 ): void {
   // Despawn very distant surface zombies (preserve subterranean cave ghouls)
@@ -1639,9 +1639,10 @@ export function stepInfectedAI(
           }
         }
 
-        // Exact footprint slab-aware support floor: 0.54m (1-block) step-up + smooth gravity drop-down & buoyant swimming
-        const maxClimb = 0.54;
-        let localFloor = world.getSupportFloorY(stepX, inf.y + 0.06, stepZ, npcRadius * 0.72, maxClimb);
+        // Exact footprint slab-aware support floor: 0.54m step-up + 1.08m jump-up + buoyant swimming
+        const maxStep = 0.54;
+        const maxJump = inf.archetype === 'crawler' ? 0.54 : 1.08;
+        let localFloor = world.getSupportFloorY(stepX, inf.y + 0.06, stepZ, npcRadius * 0.72, maxJump);
         const waterY = world.getWaterSurfaceY(stepX, inf.y + 0.4, stepZ);
         const inWater = waterY > 0;
         if (inWater) {
@@ -1652,7 +1653,7 @@ export function stepInfectedAI(
         const drop = inf.y - localFloor;
         const climb = localFloor - inf.y;
 
-        if (climb <= maxClimb && (drop <= 3.6 || inWater)) {
+        if (climb <= maxJump && (drop <= 3.6 || inWater)) {
           if (!world.collidesBox(stepX, Math.max(inf.y, localFloor) + 0.03, stepZ, npcRadius, npcHeight)) {
             // Smooth velocity integration so direction changes glide instead of snapping!
             const vBlend = 1 - Math.exp(-9.5 * dt);
@@ -1660,7 +1661,7 @@ export function stepInfectedAI(
             inf.vz += (dirZ * targetSpeed - inf.vz) * vBlend;
             const tryX = inf.x + inf.vx * dt;
             const tryZ = inf.z + inf.vz * dt;
-            let tryFloor = world.getSupportFloorY(tryX, inf.y + 0.06, tryZ, npcRadius * 0.72, maxClimb);
+            let tryFloor = world.getSupportFloorY(tryX, inf.y + 0.06, tryZ, npcRadius * 0.72, maxJump);
             const tryWaterY = world.getWaterSurfaceY(tryX, inf.y + 0.4, tryZ);
             if (tryWaterY > 0) {
               const swimDepth = inf.archetype === 'crawler' ? 0.35 : 1.0;
@@ -1668,7 +1669,7 @@ export function stepInfectedAI(
               if (trySwimFloor > tryFloor) tryFloor = trySwimFloor;
             }
             let activeFloor = localFloor;
-            if (tryFloor - inf.y <= maxClimb && !world.collidesBox(tryX, Math.max(inf.y, tryFloor) + 0.03, tryZ, npcRadius, npcHeight)) {
+            if (tryFloor - inf.y <= maxJump && !world.collidesBox(tryX, Math.max(inf.y, tryFloor) + 0.03, tryZ, npcRadius, npcHeight)) {
               inf.x = tryX;
               inf.z = tryZ;
               activeFloor = tryFloor;
@@ -1682,6 +1683,10 @@ export function stepInfectedAI(
               // Smooth buoyant swimming float
               inf.y += (activeFloor - inf.y) * (1 - Math.exp(-7.5 * dt));
               inf.vy = 0;
+            } else if (activeFloor - inf.y > maxStep && (inf.vy ?? 0) <= 0.1) {
+              // AI Jump up 1.5–2 blocks (~0.92m) with character-equivalent impulse
+              inf.vy = 6.2;
+              inf.y = Math.min(activeFloor, inf.y + inf.vy * dt);
             } else if (activeFloor > inf.y + 0.02) {
               inf.y += (activeFloor - inf.y) * (1 - Math.exp(-13 * dt));
               inf.vy = 0;

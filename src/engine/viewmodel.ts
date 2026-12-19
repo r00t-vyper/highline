@@ -36,6 +36,10 @@ export type HotbarSlotMode =
   | 'pickaxe'
   | 'shovel'
   | 'handsaw'
+  | 'stone_knife'
+  | 'stone_hatchet'
+  | 'stone_pickaxe'
+  | 'wooden_spear'
   | 'axe'
   | 'build'
   | 'medkit'
@@ -521,10 +525,10 @@ export class ViewmodelRig {
 
     // --- Melee & Tools ---
     const crowbar = new THREE.Group();
-    const cbShaft = new THREE.Mesh(applyBoxUVs(new THREE.BoxGeometry(0.026, 0.54, 0.026), 0.026, 0.54, 0.026), crowbarRed);
+    const cbShaft = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.54, 0.026), crowbarRed);
     cbShaft.position.set(0, 0.02, -0.22);
     cbShaft.rotation.x = -0.25;
-    const cbHook = new THREE.Mesh(applyBoxUVs(new THREE.BoxGeometry(0.028, 0.04, 0.14), 0.028, 0.04, 0.14), bluedSteel);
+    const cbHook = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.04, 0.14), bluedSteel);
     cbHook.position.set(0, 0.28, -0.32);
     cbHook.rotation.x = 0.4;
     crowbar.add(cbShaft, cbHook);
@@ -595,6 +599,50 @@ export class ViewmodelRig {
     swTeeth.position.set(0, -0.068, -0.36);
     handsaw.add(swHandle, swBlade, swTeeth);
 
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x7c7e76, roughness: 0.9, metalness: 0.05 });
+    const lashingMat = new THREE.MeshStandardMaterial({ color: 0xa49664, roughness: 0.95, metalness: 0.02 });
+
+    const stoneKnife = new THREE.Group();
+    const skHandle = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.12, 0.03), hickoryWood);
+    skHandle.position.set(0, -0.08, -0.16);
+    const skLash = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.036), lashingMat);
+    skLash.position.set(0, -0.015, -0.16);
+    const skBlade = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.16, 0.046), stoneMat);
+    skBlade.position.set(0, 0.075, -0.175);
+    skBlade.rotation.x = -0.15;
+    stoneKnife.add(skHandle, skLash, skBlade);
+
+    const stoneHatchet = new THREE.Group();
+    const shH = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.44, 7), hickoryWood);
+    shH.position.set(0, -0.04, -0.18);
+    shH.rotation.x = -0.32;
+    const shStone = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.072, 0.12), stoneMat);
+    shStone.position.set(0, 0.16, -0.26);
+    const shLash = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.078, 0.048), lashingMat);
+    shLash.position.set(0, 0.16, -0.23);
+    stoneHatchet.add(shH, shStone, shLash);
+
+    const stonePickaxe = new THREE.Group();
+    const spH = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.018, 0.52, 7), hickoryWood);
+    spH.position.set(0, -0.04, -0.18);
+    spH.rotation.x = -0.3;
+    const spHead = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.046, 0.28), stoneMat);
+    spHead.position.set(0, 0.18, -0.26);
+    const spLash = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.056, 0.056), lashingMat);
+    spLash.position.set(0, 0.18, -0.26);
+    stonePickaxe.add(spH, spHead, spLash);
+
+    const woodenSpear = new THREE.Group();
+    const wsShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.015, 1.15, 7), hickoryWood);
+    wsShaft.rotation.x = Math.PI / 2 - 0.18;
+    wsShaft.position.set(0, -0.02, -0.36);
+    const wsTip = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.16, 5), stoneMat);
+    wsTip.rotation.x = -Math.PI / 2 - 0.18;
+    wsTip.position.set(0, 0.095, -0.96);
+    const wsLash = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.032, 0.045), lashingMat);
+    wsLash.position.set(0, 0.08, -0.88);
+    woodenSpear.add(wsShaft, wsTip, wsLash);
+
     // --- Builder Block (112-tile 8x14 atlas) ---
     const build = new THREE.Group();
     this.buildCubeMat = new THREE.MeshStandardMaterial({
@@ -655,6 +703,10 @@ export class ViewmodelRig {
       pickaxe,
       shovel,
       handsaw,
+      stone_knife: stoneKnife,
+      stone_hatchet: stoneHatchet,
+      stone_pickaxe: stonePickaxe,
+      wooden_spear: woodenSpear,
       axe,
       build,
       medkit,
@@ -747,6 +799,10 @@ export class ViewmodelRig {
         leftVisible: false,
         adsY: -0.07,
       },
+      stone_knife: oneHandToolPose,
+      stone_hatchet: oneHandToolPose,
+      stone_pickaxe: twoHandToolPose,
+      wooden_spear: twoHandToolPose,
       axe: twoHandToolPose,
       build: {
         rightPos: [0.06, -0.12, -0.09],
@@ -779,6 +835,18 @@ export class ViewmodelRig {
       this.weaponPivot.add(grp);
     }
     this.models[this.activeMode].visible = true;
+
+    // Fix texture stretching across ALL held arms, firearms, tools & props by applying physical world-space UVs
+    // to every unique BoxGeometry under this.root (skipping buildCube which uses 8x14 tile-atlas UVs).
+    const scaledGeos = new Set<THREE.BufferGeometry>();
+    this.root.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj === this.buildCube) return;
+      if (obj.geometry instanceof THREE.BoxGeometry && !scaledGeos.has(obj.geometry)) {
+        scaledGeos.add(obj.geometry);
+        const p = obj.geometry.parameters;
+        applyBoxUVs(obj.geometry, p.width, p.height, p.depth, 0.14);
+      }
+    });
 
     const flashMat = new THREE.MeshBasicMaterial({
       color: 0xffc470,

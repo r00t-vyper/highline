@@ -23,6 +23,12 @@ import {
   makeQuestInventoryItem,
   makeWeaponInventoryItem,
 } from './inventory';
+import {
+  computeDismantleYield,
+  EXPANSION_ITEM_REGISTRY,
+  ExpansionBiomeId,
+  rollExpansionBiomeLoot,
+} from './ironAshfallRegistry';
 
 export type WorldLootKind = 'gun' | 'ammo' | 'medkit' | 'bandage' | 'ration' | 'scrap';
 
@@ -601,3 +607,72 @@ export function rollInfectedCorpseLoot(archetype: InfectedArchetypeId, entityId:
     summary: parts.join(', '),
   };
 }
+
+/**
+ * Additive Iron & Ashfall (Phase A) biome-aware loot roll hook producing ready-to-insert
+ * `InventorySlotItem` entries linked back to `EXPANSION_ITEM_REGISTRY`.
+ */
+export function buildExpansionInventoryItem(itemId: string, quantity = 1): InventorySlotItem | null {
+  const def = EXPANSION_ITEM_REGISTRY[itemId];
+  if (!def) return null;
+  const catMap = {
+    raw_material: 'material',
+    medical: 'medical',
+    food_water: 'food',
+    tool_utility: 'equipable',
+    armor_clothing: 'equipable',
+    melee_weapon: 'melee',
+    firearm: 'weapon',
+    ammo_variant: 'ammo',
+    attachment: 'material',
+  } as const;
+  return {
+    id: `exp_${itemId}_${Math.floor(Math.random() * 1e9)}`,
+    code: itemId,
+    name: def.name,
+    category: catMap[def.category],
+    quantity: Math.max(1, Math.min(def.stackSize, Math.round(quantity))),
+    maxStack: def.stackSize,
+    iconColor: def.iconSpec.primaryHex,
+    iconGlyph: def.shortTag,
+    summary: def.description,
+    weightKg: def.weightKg,
+    expansionItemId: def.id,
+    conditionMeta: def.meleeStats
+      ? { durability: def.meleeStats.maxDurability, maxDurability: def.meleeStats.maxDurability, edgeSharpness: 1.0 }
+      : def.spoilageModel
+        ? { freshnessState: 'fresh', ageHours: 0, saltPreserved: false }
+        : def.firearmStats
+          ? { jammed: false, chamberedRound: false, attachments: [] }
+          : undefined,
+  };
+}
+
+export function rollExpansionLootForContainer(
+  biomeId: ExpansionBiomeId,
+  seed: number,
+  maxItems = 3,
+): InventorySlotItem[] {
+  const rolled = rollExpansionBiomeLoot(biomeId, seed, maxItems);
+  const out: InventorySlotItem[] = [];
+  for (const drop of rolled) {
+    const it = buildExpansionInventoryItem(drop.itemId, drop.count);
+    if (it) out.push(it);
+  }
+  return out;
+}
+
+export function dismantleExpansionItemToGrid(
+  itemId: string,
+  grid: Array<InventorySlotItem | null>,
+  toolQualityMult = 1.0,
+  seed = 1,
+): Array<{ itemId: string; count: number }> {
+  const yields = computeDismantleYield(itemId, toolQualityMult, seed);
+  for (const y of yields) {
+    const it = buildExpansionInventoryItem(y.itemId, y.count);
+    if (it) addItemToGrid(grid, it);
+  }
+  return yields;
+}
+

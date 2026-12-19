@@ -386,17 +386,28 @@ export function stampGrainSilo(ctx: StructureContext, cx: number, cz: number, ti
       }
     }
   }
-  // Interior metal ladder up to a clean interior observation catwalk ledge
-  for (let y = 0; y <= siloH - 3; y++) {
-    world.setBlock(cx, baseY + y, cz - 2, BLOCK_IDS.METAL_LADDER, false);
-    world.setBlockFacing(cx, baseY + y, cz - 2, 0);
+  // Interior metal ladder mounted flush on north silo wall facing south (+Z, facing=2) with clear headroom hatch
+  const ladderZ = cz - 3;
+  for (let y = 0; y <= siloH - 2; y++) {
+    world.setBlock(cx, baseY + y, ladderZ, BLOCK_IDS.METAL_LADDER, false);
+    world.setBlockFacing(cx, baseY + y, ladderZ, 2);
+    // Keep climb shaft directly in front of ladder clear up through catwalk height
+    world.setBlock(cx, baseY + y, ladderZ + 1, BLOCK_IDS.AIR, false);
   }
   for (let dx = -2; dx <= 2; dx++) {
-    for (let dz = -1; dz <= 2; dz++) {
-      if (Math.hypot(dx, dz) <= 2.7) {
+    for (let dz = -2; dz <= 2; dz++) {
+      if (Math.hypot(dx, dz) <= 2.75) {
+        // Leave clear 1x2 entry hatch above ladder so player exits cleanly onto the catwalk
+        if (dx === 0 && (dz === -2 || dz === -3)) continue;
         world.setBlock(cx + dx, baseY + siloH - 3, cz + dz, BLOCK_IDS.PINE_FLOOR_PLANK, false);
       }
     }
+  }
+  // Ensure top landing directly behind/next to ladder is solid and clear overhead
+  for (let y = siloH - 2; y <= siloH + 1; y++) {
+    world.setBlock(cx, baseY + y, cz - 1, BLOCK_IDS.AIR, false);
+    world.setBlock(cx - 1, baseY + y, cz - 2, BLOCK_IDS.AIR, false);
+    world.setBlock(cx + 1, baseY + y, cz - 2, BLOCK_IDS.AIR, false);
   }
   // Explosive red barrel outside silo door & guaranteed clear south doorway approach
   clearDoorApproach(world, cx, baseY, cz + r, 0, 1, 2, 5);
