@@ -117,7 +117,7 @@ export class WorldPropsRenderer {
       tire: makePropMat(0x1f2123, 0x141618, 0.92, 0.04),
       glass: new THREE.MeshStandardMaterial({ color: 0x324652, roughness: 0.22, metalness: 0.35 }),
       signYellow: makePropMat(0xc4a438, 0x6b3a26, 0.62, 0.35),
-      smoke: new THREE.MeshBasicMaterial({ color: 0x262524, transparent: true, opacity: 0.46 }),
+      smoke: new THREE.MeshBasicMaterial({ color: 0x3b3835, transparent: true, opacity: 0.22, depthWrite: false }),
       lampIron: makePropMat(0x282d30, 0x3f3329, 0.46, 0.72),
       lampGlow: new THREE.MeshStandardMaterial({
         color: 0xffd996,
@@ -544,7 +544,7 @@ export class WorldPropsRenderer {
           this.smokeOrigin.y + ph * 6.5,
           this.smokeOrigin.z + Math.cos(elapsed * 0.8 + ph * 5) * (0.25 + ph * 0.7),
         );
-        const s = 0.5 + ph * 1.9;
+        const s = 0.36 + ph * 1.15;
         sm.scale.set(s, s, s);
       }
     }

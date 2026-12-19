@@ -656,12 +656,12 @@ export class ViewmodelRig {
 
     this.armPoses = {
       empty_hand: {
-        rightPos: [0.06, -0.16, -0.02],
-        rightRot: [0.14, -0.2, 0.08],
-        leftPos: [-0.36, -0.16, -0.02],
-        leftRot: [0.14, 0.2, -0.08],
+        rightPos: [0.10, -0.25, 0.04],
+        rightRot: [0.22, -0.24, 0.12],
+        leftPos: [-0.42, -0.25, 0.04],
+        leftRot: [0.22, 0.24, -0.12],
         leftVisible: true,
-        adsY: -0.12,
+        adsY: -0.18,
       },
       rifle_3006: { ...riflePose, adsY: -0.068 },
       carbine_300blk: { ...riflePose, adsY: -0.064 },

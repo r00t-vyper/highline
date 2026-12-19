@@ -1171,6 +1171,34 @@ export class HighlineAudio {
   }
 
   /**
+   * Subtle to heavy out-of-breath panting/exhale noise scaled by stamina depletion or cold weather.
+   */
+  playBreathExhale(intensity01: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const lvl = Math.max(0.05, Math.min(1, intensity01));
+    const now = this.ctx.currentTime;
+    const dur = 0.28 + lvl * 0.26;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520 + lvl * 340, now);
+    bp.frequency.exponentialRampToValueAtTime(280 + lvl * 120, now + dur);
+    bp.Q.value = 1.65;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0008, now);
+    g.gain.linearRampToValueAtTime(0.022 + lvl * 0.068, now + dur * 0.24);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    n.connect(bp).connect(g);
+    this.routeSfx(g, 0.05);
+    n.start(now);
+    n.stop(now + dur + 0.03);
+  }
+
+  /**
    * Echoing water droplet splash inside limestone caves.
    */
   playCaveDrip(): void {

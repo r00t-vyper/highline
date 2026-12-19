@@ -2182,8 +2182,8 @@ export function generateWyomingWorld(
     const gy = sampleInfiniteTerrainHeightVy(vx, vz, effSeed);
     const biome = getBiomeAt(vx, vz, effSeed);
     if (gy <= WATER_LEVEL_VY - 1) return BLOCK_IDS.CREEK_GRAVEL;
-    if (gy >= WATER_LEVEL_VY + 15) return BLOCK_IDS.SNOW_DRIFT;
-    if (biome === 'alpine_ridge') return gy >= WATER_LEVEL_VY + 11 ? BLOCK_IDS.SNOW_DRIFT : BLOCK_IDS.ALPINE_SCREE;
+    if (gy >= WATER_LEVEL_VY + 24) return BLOCK_IDS.SNOW_DRIFT;
+    if (biome === 'alpine_ridge') return gy >= WATER_LEVEL_VY + 18 ? BLOCK_IDS.SNOW_DRIFT : BLOCK_IDS.ALPINE_SCREE;
     if (biome === 'red_badlands') return gy > WATER_LEVEL_VY + 6 ? BLOCK_IDS.RED_DESERT_SANDSTONE : BLOCK_IDS.RED_DESERT_SAND;
     if (biome === 'conifer_forest') return BLOCK_IDS.PINE_DUFF;
     if (biome === 'river_meadow') return BLOCK_IDS.MEADOW_SOD;
@@ -2651,10 +2651,10 @@ export function generateWyomingWorld(
               bId = BLOCK_IDS.CREEK_GRAVEL;
             } else if (gy === WATER_LEVEL_VY && biome === 'river_meadow') {
               bId = BLOCK_IDS.WET_BENTONITE_CLAY;
-            } else if (gy >= WATER_LEVEL_VY + 15) {
+            } else if (gy >= WATER_LEVEL_VY + 24) {
               bId = BLOCK_IDS.SNOW_DRIFT;
             } else if (biome === 'alpine_ridge') {
-              bId = gy >= WATER_LEVEL_VY + 11 ? BLOCK_IDS.SNOW_DRIFT : BLOCK_IDS.ALPINE_SCREE;
+              bId = gy >= WATER_LEVEL_VY + 18 ? BLOCK_IDS.SNOW_DRIFT : BLOCK_IDS.ALPINE_SCREE;
             } else if (biome === 'red_badlands') {
               bId = gy > WATER_LEVEL_VY + 6 ? BLOCK_IDS.RED_DESERT_SANDSTONE : BLOCK_IDS.RED_DESERT_SAND;
             } else if (biome === 'conifer_forest') {

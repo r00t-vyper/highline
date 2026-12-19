@@ -622,6 +622,7 @@ const FACES: readonly FaceDef[] = [
 ];
 
 function isOpaqueForCulling(world: HalfVoxelWorld, vx: number, vy: number, vz: number): boolean {
+  if (vy < 0) return true;
   const bId = world.getBlock(vx, vy, vz);
   if (bId === BLOCK_IDS.AIR) return false;
   if (bId === BLOCK_IDS.CAMPFIRE_HEARTH || bId === BLOCK_IDS.WHITE_PICKET_FENCE) return false;
@@ -795,8 +796,6 @@ function computeTerrainBlendForFace(
     if (world.isNaturalTerrainBlock(bUp)) return bUp;
     const bDn = world.getBlock(x, y - 1, z);
     if (world.isNaturalTerrainBlock(bDn)) return bDn;
-    const slab = world.getDynamicTerrainSlabBlock(x, y, z);
-    if (slab !== BLOCK_IDS.AIR && world.isNaturalTerrainBlock(slab)) return slab;
     return BLOCK_IDS.AIR;
   };
 
@@ -882,6 +881,8 @@ export function buildSubchunkGeometry(
 
         // 0. Dynamic 0.25m Half-Height Terrain Slabs bridging natural hill & slope transitions!
         if (blockId === BLOCK_IDS.AIR) {
+          const belowLocal = ly > 0 ? sc.getBlock(lx, ly - 1, lz) : world.getBlock(vx, vy - 1, vz);
+          if (belowLocal === BLOCK_IDS.AIR || !world.isNaturalTerrainBlock(belowLocal)) continue;
           const slabId = world.getDynamicTerrainSlabBlock(vx, vy, vz);
           if (slabId === BLOCK_IDS.AIR) continue;
           const slabTrait = getBlockTrait(slabId);
@@ -1635,9 +1636,8 @@ export function buildSubchunkGeometry(
             if (nbId === blockId || isOpaqueForCulling(world, nx, ny, nz)) continue;
           } else if (isLeaf) {
             if (isOpaqueForCulling(world, nx, ny, nz)) continue;
-            // Only cull strictly interior faces between identical adjacent leaves so crowns stay solid & crisp without checkerboard holes!
-            if (nbId === blockId && fIdx === 1) continue;
-            if (nbId === blockId && isOpaqueForCulling(world, nx, ny + 1, nz)) continue;
+            // Cull strictly interior faces between identical adjacent leaves so crowns stay crisp & fast!
+            if (nbId === blockId) continue;
           } else {
             if (isOpaqueForCulling(world, nx, ny, nz)) continue;
           }
@@ -1654,7 +1654,9 @@ export function buildSubchunkGeometry(
           const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
 
           const solidBlend =
-            target === solid && (fIdx === 0 || fIdx >= 2)
+            target === solid &&
+            world.isNaturalTerrainBlock(blockId) &&
+            (fIdx === 0 || (fIdx >= 2 && nbId === BLOCK_IDS.AIR && world.getBlock(vx, vy + 1, vz) === BLOCK_IDS.AIR))
               ? computeTerrainBlendForFace(world, vx, vy, vz, blockId, face)
               : null;
 
@@ -1712,7 +1714,7 @@ export function buildSubchunkGeometry(
             world.getBlock(vx - 1, vy, vz) === BLOCK_IDS.AIR ||
             world.getBlock(vx, vy, vz + 1) === BLOCK_IDS.AIR ||
             world.getBlock(vx, vy, vz - 1) === BLOCK_IDS.AIR;
-          if (exposedAir && ((vx * 7 + vy * 13 + vz * 19) & 1) === 0) {
+          if (exposedAir && ((vx * 7 + vy * 13 + vz * 19) & 3) === 0) {
             const wx = vx * VOXEL_SIZE;
             const wy = vy * VOXEL_SIZE;
             const wz = vz * VOXEL_SIZE;
@@ -2018,11 +2020,11 @@ export interface LodTierSpec {
 }
 
 export const LOD_TIER_SPECS: readonly LodTierSpec[] = [
-  { id: 0, label: '3/4', detailFraction: 0.75, strideVox: 2, ringSpanVox: 48, ySinkM: 0.02, castShadow: true, receiveShadow: true, shadowQuality: 0.75, treeStepVox: 8 },
-  { id: 1, label: '1/2', detailFraction: 0.5, strideVox: 3, ringSpanVox: 72, ySinkM: 0.04, castShadow: true, receiveShadow: true, shadowQuality: 0.5, treeStepVox: 12 },
-  { id: 2, label: '1/3', detailFraction: 1 / 3, strideVox: 4, ringSpanVox: 96, ySinkM: 0.06, castShadow: true, receiveShadow: true, shadowQuality: 1 / 3, treeStepVox: 16 },
-  { id: 3, label: '1/4', detailFraction: 0.25, strideVox: 6, ringSpanVox: 120, ySinkM: 0.09, castShadow: false, receiveShadow: true, shadowQuality: 0.25, treeStepVox: 22 },
-  { id: 4, label: '1/8', detailFraction: 0.125, strideVox: 12, ringSpanVox: 180, ySinkM: 0.14, castShadow: false, receiveShadow: false, shadowQuality: 0, treeStepVox: 36 },
+  { id: 0, label: '3/4', detailFraction: 0.75, strideVox: 4, ringSpanVox: 48, ySinkM: 0.02, castShadow: true, receiveShadow: true, shadowQuality: 0.75, treeStepVox: 10 },
+  { id: 1, label: '1/2', detailFraction: 0.5, strideVox: 6, ringSpanVox: 72, ySinkM: 0.04, castShadow: true, receiveShadow: true, shadowQuality: 0.5, treeStepVox: 14 },
+  { id: 2, label: '1/3', detailFraction: 1 / 3, strideVox: 8, ringSpanVox: 96, ySinkM: 0.06, castShadow: true, receiveShadow: true, shadowQuality: 1 / 3, treeStepVox: 18 },
+  { id: 3, label: '1/4', detailFraction: 0.25, strideVox: 12, ringSpanVox: 120, ySinkM: 0.09, castShadow: false, receiveShadow: true, shadowQuality: 0.25, treeStepVox: 24 },
+  { id: 4, label: '1/8', detailFraction: 0.125, strideVox: 20, ringSpanVox: 180, ySinkM: 0.14, castShadow: false, receiveShadow: false, shadowQuality: 0, treeStepVox: 38 },
 ];
 
 /**

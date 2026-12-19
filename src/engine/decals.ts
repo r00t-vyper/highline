@@ -287,9 +287,10 @@ export class WorldDecalManager {
   private readonly footprintGeo = new THREE.PlaneGeometry(0.24, 0.34);
   private readonly wallGeo = new THREE.PlaneGeometry(0.68, 0.68);
   private readonly bloodPool: ActiveBloodDecal[] = [];
-  private readonly footprintPool: THREE.Mesh[] = [];
+  private readonly footprintPool: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; baseOpacity: number }> = [];
   private readonly tireTrackPool: THREE.Mesh[] = [];
   private readonly tireTrackTex: THREE.CanvasTexture;
+  private readonly pawPrintTex: THREE.CanvasTexture;
   private readonly tireTrackGeo = new THREE.PlaneGeometry(0.28, 0.48);
   private bloodCursor = 0;
   private footCursor = 0;
@@ -300,12 +301,21 @@ export class WorldDecalManager {
     this.footprintTex = makePixelTexture(16, (ctx) => {
       ctx.clearRect(0, 0, 16, 16);
       // Crisp boot sole tread pattern (heel + forefoot lugs)
-      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillStyle = 'rgba(255,255,255,0.78)';
       ctx.fillRect(5, 2, 6, 6);
       ctx.fillRect(6, 9, 4, 4);
-      ctx.fillStyle = 'rgba(190,190,190,0.45)';
+      ctx.fillStyle = 'rgba(170,170,170,0.45)';
       ctx.fillRect(5, 4, 6, 1);
       ctx.fillRect(5, 6, 6, 1);
+      ctx.fillRect(6, 11, 4, 1);
+    });
+    this.pawPrintTex = makePixelTexture(16, (ctx) => {
+      ctx.clearRect(0, 0, 16, 16);
+      ctx.fillStyle = 'rgba(255,255,255,0.72)';
+      ctx.fillRect(6, 8, 4, 4);
+      ctx.fillRect(4, 5, 2, 2);
+      ctx.fillRect(7, 3, 2, 2);
+      ctx.fillRect(10, 5, 2, 2);
     });
     this.tireTrackTex = makePixelTexture(16, (ctx) => {
       ctx.clearRect(0, 0, 16, 16);
@@ -397,38 +407,93 @@ export class WorldDecalManager {
     mesh.visible = true;
   }
 
-  spawnFootprint(x: number, y: number, z: number, yaw: number, surface: 'snow' | 'mud' | 'soil'): void {
-    const MAX_FOOT = 72;
-    let mesh: THREE.Mesh;
-    const tint = surface === 'snow' ? 0x6f8496 : surface === 'mud' ? 0x261d14 : 0x3b2f22;
+  spawnFootprint(
+    x: number,
+    y: number,
+    z: number,
+    yaw: number,
+    surface: 'snow' | 'mud' | 'soil' | 'sand' | 'rock',
+    opts?: { wet?: boolean; isPaw?: boolean },
+  ): void {
+    // Hard rock leaves no footprint unless soaking wet!
+    const isWet = Boolean(opts?.wet);
+    if (surface === 'rock') return;
+    const MAX_FOOT = 128;
+    const tint =
+      surface === 'snow'
+        ? 0x6f8496
+        : surface === 'mud'
+          ? 0x1f1710
+          : surface === 'sand'
+            ? 0x8b6a4e
+            : isWet
+              ? 0x241a12
+              : 0x3b2f22;
+    const baseOpacity =
+      surface === 'snow'
+        ? 0.58
+        : surface === 'mud'
+          ? isWet ? 0.68 : 0.54
+          : surface === 'sand'
+            ? isWet ? 0.36 : 0.24
+            : isWet
+              ? 0.58
+              : 0.34;
+    const tex = opts?.isPaw ? this.pawPrintTex : this.footprintTex;
+    let slot: { mesh: THREE.Mesh; age: number; maxAge: number; baseOpacity: number };
     if (this.footprintPool.length < MAX_FOOT) {
       const mat = new THREE.MeshStandardMaterial({
-        map: this.footprintTex,
+        map: tex,
         color: tint,
         transparent: true,
-        opacity: surface === 'snow' ? 0.56 : 0.46,
-        alphaTest: 0.1,
-        roughness: surface === 'mud' ? 0.35 : 0.88,
+        opacity: baseOpacity,
+        alphaTest: 0.08,
+        roughness: surface === 'mud' || isWet ? 0.32 : 0.88,
         depthWrite: false,
         polygonOffset: true,
         polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
       });
-      mesh = new THREE.Mesh(this.footprintGeo, mat);
+      const mesh = new THREE.Mesh(this.footprintGeo, mat);
       this.bloodGroup.add(mesh);
-      this.footprintPool.push(mesh);
+      slot = { mesh, age: 0, maxAge: surface === 'sand' ? 18 : surface === 'snow' ? 32 : 26, baseOpacity };
+      this.footprintPool.push(slot);
     } else {
-      mesh = this.footprintPool[this.footCursor];
+      slot = this.footprintPool[this.footCursor];
       this.footCursor = (this.footCursor + 1) % MAX_FOOT;
-      const mat = mesh.material as THREE.MeshStandardMaterial;
+      slot.age = 0;
+      slot.maxAge = surface === 'sand' ? 18 : surface === 'snow' ? 32 : 26;
+      slot.baseOpacity = baseOpacity;
+      const mat = slot.mesh.material as THREE.MeshStandardMaterial;
+      mat.map = tex;
       mat.color.setHex(tint);
-      mat.opacity = surface === 'snow' ? 0.56 : 0.46;
+      mat.roughness = surface === 'mud' || isWet ? 0.32 : 0.88;
+      mat.opacity = baseOpacity;
     }
     const sideSign = this.footCursor % 2 === 0 ? 1 : -1;
-    const rightX = Math.cos(yaw) * 0.13 * sideSign;
-    const rightZ = -Math.sin(yaw) * 0.13 * sideSign;
-    mesh.position.set(x + rightX, y + 0.012, z + rightZ);
-    mesh.rotation.set(-Math.PI * 0.5, 0, yaw);
-    mesh.visible = true;
+    const rightX = Math.cos(yaw) * (opts?.isPaw ? 0.08 : 0.13) * sideSign;
+    const rightZ = -Math.sin(yaw) * (opts?.isPaw ? 0.08 : 0.13) * sideSign;
+    slot.mesh.position.set(x + rightX, y + 0.012, z + rightZ);
+    slot.mesh.rotation.set(-Math.PI * 0.5, 0, yaw);
+    slot.mesh.scale.setScalar(opts?.isPaw ? 0.72 : 1.0);
+    slot.mesh.visible = true;
+  }
+
+  update(dt: number): void {
+    for (let i = 0; i < this.footprintPool.length; i++) {
+      const slot = this.footprintPool[i];
+      if (!slot.mesh.visible) continue;
+      slot.age += dt;
+      if (slot.age >= slot.maxAge) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      const fadeStart = slot.maxAge * 0.55;
+      if (slot.age > fadeStart) {
+        const t = 1 - (slot.age - fadeStart) / (slot.maxAge - fadeStart);
+        (slot.mesh.material as THREE.MeshStandardMaterial).opacity = slot.baseOpacity * t;
+      }
+    }
   }
 
   spawnTireTrack(x: number, y: number, z: number, yaw: number, surface: 'snow' | 'mud' | 'soil'): void {
@@ -467,22 +532,32 @@ export class WorldDecalManager {
       b.mesh.visible = false;
     }
     for (const f of this.footprintPool) {
-      f.visible = false;
+      f.mesh.visible = false;
+      f.age = 0;
+    }
+    for (const t of this.tireTrackPool) {
+      t.visible = false;
     }
   }
 
   dispose(): void {
     this.bloodGeo.dispose();
     this.footprintGeo.dispose();
+    this.tireTrackGeo.dispose();
     this.wallGeo.dispose();
     this.footprintTex.dispose();
+    this.pawPrintTex.dispose();
+    this.tireTrackTex.dispose();
     for (const t of this.bloodTextures) t.dispose();
     for (const t of Object.values(this.wallTextures)) t.dispose();
     for (const b of this.bloodPool) {
       (b.mesh.material as THREE.Material).dispose();
     }
     for (const f of this.footprintPool) {
-      (f.material as THREE.Material).dispose();
+      (f.mesh.material as THREE.Material).dispose();
+    }
+    for (const t of this.tireTrackPool) {
+      (t.material as THREE.Material).dispose();
     }
     while (this.wallGroup.children.length > 0) {
       const c = this.wallGroup.children[0] as THREE.Mesh;

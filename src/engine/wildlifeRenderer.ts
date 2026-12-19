@@ -575,10 +575,10 @@ export class WildlifeSceneRenderer {
     }
 
     // Tail (Whitetail / Mule Deer get iconic white underside flag!)
-    const tailLen = a.species === 'coyote' || a.species === 'timber_wolf' ? 0.42 : a.species === 'cow' ? 0.38 : isDeer ? 0.18 : 0.14;
+    const tailLen = a.species === 'cow' ? 0.38 : isDeer ? 0.18 : 0.14;
     const tail = makeBox(isDeer ? 0.1 : 0.08, isDeer ? 0.14 : 0.08, tailLen, darkMat);
     tail.position.set(0, legH + torsoH * 0.65, -torsoL * 0.5 - tailLen * 0.25);
-    tail.rotation.x = a.species === 'coyote' || a.species === 'timber_wolf' ? -0.45 : a.species === 'cow' ? -1.1 : 0.35;
+    tail.rotation.x = a.species === 'cow' ? -1.1 : 0.35;
     bodyGroup.add(tail);
 
     // Neck & Head pivot
@@ -721,11 +721,7 @@ export class WildlifeSceneRenderer {
     return { root, leftWing, rightWing, meshes, geometries: [] };
   }
 
-  sync(animals: WildlifeEntity[], birds: SkyBirdEntity[], sunDir?: THREE.Vector3): void {
-    const sunElev = sunDir ? Math.max(0.14, sunDir.y) : 0.45;
-    const sunStretch = Math.min(2.6, 0.72 / sunElev);
-    const shadowAngleWorld = sunDir ? Math.atan2(-sunDir.x, -sunDir.z) : 0.6;
-
+  sync(animals: WildlifeEntity[], birds: SkyBirdEntity[], _sunDir?: THREE.Vector3): void {
     const activeAnimals = new Set<number>();
     for (const a of animals) {
       if (a.harvested) continue;

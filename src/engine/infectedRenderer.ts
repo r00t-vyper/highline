@@ -420,14 +420,8 @@ export class InfectedSceneRenderer {
     };
   }
 
-  sync(infectedList: InfectedEntity[], sunDir?: THREE.Vector3): void {
+  sync(infectedList: InfectedEntity[], _sunDir?: THREE.Vector3): void {
     const activeIds = new Set<number>();
-    const sx = sunDir ? sunDir.x : 0.6;
-    const sy = sunDir ? Math.max(0.22, sunDir.y) : 0.45;
-    const sz = sunDir ? sunDir.z : -0.6;
-    // Shadow cast direction on XZ plane opposite the sun
-    const shadowAng = Math.atan2(-sx, -sz);
-    const shadowStretch = Math.min(2.6, 0.95 / sy);
 
     for (const inf of infectedList) {
       activeIds.add(inf.id);

@@ -160,6 +160,7 @@ import {
   WorldMapSnapshot,
 } from '../sim/uiTypes';
 import {
+  CHUNKS_Y,
   HalfVoxelWorld,
   SUBCHUNK_SIZE,
   VOXEL_SIZE,
@@ -192,6 +193,8 @@ import {
   getBiomeAt,
   riverCenterVx,
   sampleInfiniteTerrainHeightVy,
+  sampleLandmarksForLod,
+  sampleLodTreeHint,
   stepClimate,
 } from '../sim/worldGen';
 import {
@@ -222,7 +225,10 @@ import { FirstPersonLegsRig, HotbarSlotMode, ViewmodelRig } from './viewmodel';
 import {
   ATLAS_COLS,
   ATLAS_ROWS,
+  LOD_TIER_SPECS,
   WytexGpuResources,
+  buildDetachedBodyGeometry,
+  buildLodFoliageAndStructures,
   buildLodTerrainRing,
   buildSubchunkGeometry,
   createWytexGpuResources,
@@ -494,6 +500,7 @@ export class HighlineGameEngine {
   private fireAudioAccum = 1.2;
   private distantScreamAccum = 18;
   private distantWolfAccum = 11;
+  private breathExhaleAccum = 1.6;
 
   private readonly precipPoints: THREE.Points;
   private readonly precipPositions: Float32Array;
@@ -876,11 +883,27 @@ export class HighlineGameEngine {
   }
 
   updateSettings(patch: Partial<GameSettings>): void {
+    const prevRenderDist = this.settings.renderDistanceChunks;
     this.settings = { ...this.settings, ...patch };
+    if (typeof patch.renderDistanceChunks === 'number') {
+      this.settings.renderDistanceChunks = Math.max(4, Math.min(10, Math.round(patch.renderDistanceChunks)));
+    }
     this.audio.setMasterVolume(this.settings.masterVolume);
     const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled;
     this.renderer.shadowMap.enabled = useShadows;
     this.sunLight.castShadow = useShadows;
+    if (this.genWorld && this.settings.renderDistanceChunks !== prevRenderDist) {
+      const r = this.settings.renderDistanceChunks ?? 6;
+      const cx = this.mode === 'title' ? this.genWorld.crashBeacon.x : this.player.x;
+      const cz = this.mode === 'title' ? this.genWorld.crashBeacon.z : this.player.z;
+      const res = this.genWorld.streamAround(cx, cz, r, r + 5, 16);
+      for (const evicted of res.evictedChunkKeys) {
+        this.removeSubchunkMeshes(evicted);
+      }
+      this.remeshAllDirtySubchunks();
+      this.lastLodVx = Number.NaN;
+      this.updateDistantLodRings(true, cx, cz);
+    }
     this.persistSettings();
     this.emitHud();
   }
@@ -1286,7 +1309,8 @@ export class HighlineGameEngine {
     if (this.genWorld) {
       const cx = this.genWorld.crashBeacon.x;
       const cz = this.genWorld.crashBeacon.z;
-      const res = this.genWorld.streamAround(cx, cz, 6, 13, 24);
+      const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
+      const res = this.genWorld.streamAround(cx, cz, loadR, loadR + 5, 24);
       for (const evicted of res.evictedChunkKeys) {
         this.removeSubchunkMeshes(evicted);
       }
@@ -3166,10 +3190,10 @@ export class HighlineGameEngine {
       let tintR = 1.0;
       let tintG = 1.0;
       let tintB = 1.0;
-      if (vy >= 66) {
+      if (vy >= WATER_LEVEL_VY + 24) {
         tileId = WYTEX_TILES.SNOW;
       } else if (biome === 'alpine_ridge') {
-        tileId = WYTEX_TILES.GRANITE;
+        tileId = vy >= WATER_LEVEL_VY + 18 ? WYTEX_TILES.SNOW : WYTEX_TILES.GRANITE;
       } else if (biome === 'red_badlands') {
         tileId = WYTEX_TILES.SHALE;
       } else if (biome === 'sage_plains') {
@@ -3188,28 +3212,64 @@ export class HighlineGameEngine {
       return { vy, tileId, tintR, tintG, tintB };
     };
 
-    const isColLoaded = (colX: number, colZ: number) =>
-      this.subchunkMeshes.has(`${colX},0,${colZ}`) ||
-      this.subchunkMeshes.has(`${colX},1,${colZ}`) ||
-      this.subchunkMeshes.has(`${colX},2,${colZ}`);
-    const lodSpecs: Array<[number, number, number, number]> = this.isSoftwareGl
-      ? [
-          [64, 192, 8, 0.04],
-          [192, 368, 16, 0.12],
-        ]
-      : [
-          [72, 176, 4, 0.03],
-          [176, 288, 8, 0.07],
-          [288, 416, 16, 0.14],
-        ];
-    for (const [innerR, outerR, stride, ySink] of lodSpecs) {
-      const ringGeo = buildLodTerrainRing(sample, cvx, cvz, innerR, outerR, stride, isColLoaded, ySink, WATER_LEVEL_VY);
+    const isColLoaded = (colX: number, colZ: number) => {
+      for (let cy = 0; cy < CHUNKS_Y; cy++) {
+        if (this.subchunkMeshes.has(`${colX},${cy},${colZ}`)) return true;
+      }
+      return false;
+    };
+
+    const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
+    const baseInnerVox = Math.max(48, (loadR - 1) * SUBCHUNK_SIZE);
+    const tierScale = this.isSoftwareGl ? 0.65 : 1.0;
+    const maxTierCount = this.isSoftwareGl ? 3 : LOD_TIER_SPECS.length;
+    const shadowsEnabled = !this.isSoftwareGl && this.settings.shadowsEnabled;
+
+    // Gather deterministic distant landmarks across all active LOD rings once
+    let maxOuterVox = baseInnerVox;
+    for (let i = 0; i < maxTierCount; i++) {
+      maxOuterVox += Math.round(LOD_TIER_SPECS[i].ringSpanVox * tierScale);
+    }
+    const landmarks = sampleLandmarksForLod(cvx, cvz, maxOuterVox + 40, seed);
+    const heightSampler = (vx: number, vz: number) => sampleInfiniteTerrainHeightVy(vx, vz, seed);
+    const treeSampler = (vx: number, vz: number) => sampleLodTreeHint(vx, vz, seed);
+
+    let innerR = baseInnerVox;
+    for (let i = 0; i < maxTierCount; i++) {
+      const spec = LOD_TIER_SPECS[i];
+      const outerR = innerR + Math.round(spec.ringSpanVox * tierScale);
+      const stride = this.isSoftwareGl ? Math.max(6, spec.strideVox * 2) : spec.strideVox;
+      const isHorizon = spec.detailFraction <= 0.125;
+      const mat = isHorizon ? this.wytexGpu.lodNoShadowMaterial : this.wytexGpu.lodMaterial;
+
+      const ringGeo = buildLodTerrainRing(sample, cvx, cvz, innerR, outerR, stride, isColLoaded, spec.ySinkM, WATER_LEVEL_VY);
       if (ringGeo) {
-        const mesh = new THREE.Mesh(ringGeo, this.wytexGpu.lodMaterial);
-        mesh.receiveShadow = false;
+        const mesh = new THREE.Mesh(ringGeo, mat);
+        mesh.receiveShadow = shadowsEnabled && spec.receiveShadow && !isHorizon;
         mesh.castShadow = false;
         this.lodGroup.add(mesh);
       }
+
+      const propsGeo = buildLodFoliageAndStructures(
+        heightSampler,
+        treeSampler,
+        landmarks,
+        cvx,
+        cvz,
+        innerR,
+        outerR,
+        this.isSoftwareGl ? Math.max(16, spec.treeStepVox * 2) : spec.treeStepVox,
+        spec.detailFraction,
+        isColLoaded,
+      );
+      if (propsGeo) {
+        const pMesh = new THREE.Mesh(propsGeo, mat);
+        pMesh.castShadow = shadowsEnabled && spec.castShadow && !isHorizon;
+        pMesh.receiveShadow = shadowsEnabled && spec.receiveShadow && !isHorizon;
+        this.lodGroup.add(pMesh);
+      }
+
+      innerR = outerR;
     }
   }
 
@@ -3806,7 +3866,18 @@ export class HighlineGameEngine {
     this.skyAndClouds.update(dt, this.climate, this.camera.position, this.sunLight, this.hemiLight, this.fog, this.scene.background as THREE.Color, moon);
     this.updateToneMappingExposure(dt);
     this.syncCampfireMeshes();
-    this.propsRenderer.update(dt, this.simTime, cx, highestCanopyY, cz, false, true);
+    this.propsRenderer.update(
+      dt,
+      this.simTime,
+      cx,
+      highestCanopyY,
+      cz,
+      false,
+      true,
+      (wx, wz) => this.world.getGroundHeightAt(wx, wz),
+      this.climate.windX,
+      this.climate.windZ,
+    );
   }
 
   private stepPlaying(dt: number): void {
@@ -3833,7 +3904,8 @@ export class HighlineGameEngine {
       // Frustum-biased column streaming (loads columns in front of camera first for silky exploration)
       const lookDirX = -Math.sin(this.player.yaw);
       const lookDirZ = -Math.cos(this.player.yaw);
-      const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, 6, 13, 2, lookDirX, lookDirZ);
+      const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
+      const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, loadR, loadR + 5, 2, lookDirX, lookDirZ);
       for (const evicted of streamRes.evictedChunkKeys) {
         this.removeSubchunkMeshes(evicted);
       }
@@ -4072,18 +4144,30 @@ export class HighlineGameEngine {
                 ? 'Granite'
                 : 'Dirt';
       this.audio.playFootstep(surfaceName);
-      if (blockLeavesFootprint(under) && !this.player.inWater) {
+      const isRainWet = this.climate.rainIntensity > 0.15 || this.climate.surfaceWetness > 0.35;
+      const isSnowUnder = under === BLOCK_IDS.SNOW_DRIFT || under === BLOCK_IDS.PACKED_SNOW;
+      const isMudUnder = under === BLOCK_IDS.WET_BENTONITE_CLAY || under === BLOCK_IDS.RIVER_SILT;
+      const isSandUnder = under === BLOCK_IDS.RED_DESERT_SAND || under === BLOCK_IDS.CREEK_GRAVEL;
+      const isRockUnder = Boolean(
+        under === BLOCK_IDS.WIND_RIVER_GRANITE ||
+        under === BLOCK_IDS.CAVE_STONE ||
+        under === BLOCK_IDS.WET_LIMESTONE ||
+        under === BLOCK_IDS.POURED_CONCRETE ||
+        under === BLOCK_IDS.COBBLESTONE_WALL ||
+        under === BLOCK_IDS.RED_DESERT_SANDSTONE,
+      );
+      if (blockLeavesFootprint(under) && !this.player.inWater && !isRockUnder) {
         this.decalManager.spawnFootprint(
           this.player.x,
           this.player.y,
           this.player.z,
           this.player.yaw,
-          under === BLOCK_IDS.SNOW_DRIFT || under === BLOCK_IDS.PACKED_SNOW
-            ? 'snow'
-            : under === BLOCK_IDS.WET_BENTONITE_CLAY || under === BLOCK_IDS.RIVER_SILT
-              ? 'mud'
-              : 'soil',
+          isSnowUnder ? 'snow' : isMudUnder ? 'mud' : isSandUnder ? 'sand' : 'soil',
+          { wet: isRainWet },
         );
+      }
+      if (isSnowUnder && !this.player.inWater) {
+        this.spawnParticles(this.player.x, this.player.y + 0.08, this.player.z, 4, 0xdfe8f2, 0.85, 0.045);
       }
     }
     if (phys.swimStroke) this.audio.playSwimStroke();
@@ -4462,8 +4546,39 @@ export class HighlineGameEngine {
     this.bicycleRenderer.sync(this.bicycles);
     this.syncCampfireMeshes();
     this.updateDistantLodRings(false);
+    this.decalManager.update(dt);
     const isCalmWeather = this.climate.rainIntensity < 0.25 && this.climate.snowIntensity < 0.25;
-    this.propsRenderer.update(dt, this.simTime, this.player.x, this.player.y, this.player.z, isNight, isCalmWeather);
+    this.propsRenderer.update(
+      dt,
+      this.simTime,
+      this.player.x,
+      this.player.y,
+      this.player.z,
+      isNight,
+      isCalmWeather,
+      (wx, wz) => this.world.getGroundHeightAt(wx, wz),
+      this.climate.windX,
+      this.climate.windZ,
+    );
+
+    // Subtle to loud out-of-breath panting when stamina drops below 25% + cold-weather breath puffs
+    const staminaFrac = this.player.bio.stamina / 100;
+    const isCold = this.climate.ambientTempC <= 4.0;
+    if (this.playMode !== 'creative' && (staminaFrac < 0.26 || isCold)) {
+      this.breathExhaleAccum -= dt;
+      if (this.breathExhaleAccum <= 0) {
+        const exert = staminaFrac < 0.26 ? Math.min(1, (0.26 - staminaFrac) / 0.26) : 0;
+        this.breathExhaleAccum = exert > 0.05 ? 1.05 - exert * 0.42 : 3.2;
+        if (exert > 0.05) {
+          this.audio.playBreathExhale(exert);
+        }
+        if (isCold && !this.player.inWater) {
+          const bx = this.player.x - Math.sin(this.player.yaw) * 0.42;
+          const bz = this.player.z - Math.cos(this.player.yaw) * 0.42;
+          this.spawnParticles(bx, this.player.y + this.player.eyeHeight - 0.14, bz, 2, 0xd8e2ea, 0.35, 0.065);
+        }
+      }
+    }
 
     // Particles, Falling Needles & Precipitation
     this.stepParticles(dt);
@@ -4888,8 +5003,11 @@ export class HighlineGameEngine {
     if (this.world.dirtyKeys.size === 0) return;
     const startMs = performance.now();
     const px = this.player ? this.player.x : 0;
+    const py = this.player ? this.player.y : 22;
     const pz = this.player ? this.player.z : 0;
-    const maxDistSq = this.isSoftwareGl ? 58 * 58 : 78 * 78;
+    const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
+    const loadMeters = (loadR + 1.5) * SUBCHUNK_SIZE * VOXEL_SIZE;
+    const maxDistSq = this.isSoftwareGl ? 54 * 54 : Math.max(78, loadMeters) ** 2;
     const candidates: Array<{ key: string; distSq: number }> = [];
     for (const k of this.world.dirtyKeys) {
       const sc = this.world.chunkMap.get(k);
@@ -4899,7 +5017,8 @@ export class HighlineGameEngine {
       }
       const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
       if (distSq <= maxDistSq) {
-        candidates.push({ key: k, distSq });
+        const deepBonus = py > 18 && sc.cy <= 1 ? 900 : 0;
+        candidates.push({ key: k, distSq: distSq + deepBonus });
       }
     }
     candidates.sort((a, b) => a.distSq - b.distSq);
@@ -4914,8 +5033,12 @@ export class HighlineGameEngine {
   private remeshAllDirtySubchunks(): void {
     if (this.world.dirtyKeys.size === 0) return;
     const px = this.player ? this.player.x : 0;
+    const py = this.player ? this.player.y : 22;
     const pz = this.player ? this.player.z : 0;
-    const maxDistSq = this.isSoftwareGl ? 58 * 58 : 78 * 78;
+    const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
+    const loadMeters = (loadR + 1.5) * SUBCHUNK_SIZE * VOXEL_SIZE;
+    const maxDistSq = this.isSoftwareGl ? 52 * 52 : Math.max(78, loadMeters) ** 2;
+    const deepNearSq = this.isSoftwareGl ? 18 * 18 : 26 * 26;
     const keys = Array.from(this.world.dirtyKeys);
     for (const k of keys) {
       const sc = this.world.chunkMap.get(k);
@@ -4924,9 +5047,10 @@ export class HighlineGameEngine {
         continue;
       }
       const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
-      if (distSq <= maxDistSq) {
-        this.remeshSingleSubchunk(k);
-      }
+      if (distSq > maxDistSq) continue;
+      // On surface startup, defer far-away deep underground cave layers (cy<=1) until player approaches/descends
+      if (py > 18 && sc.cy <= 1 && distSq > deepNearSq) continue;
+      this.remeshSingleSubchunk(k);
     }
   }
 
@@ -5001,11 +5125,26 @@ export class HighlineGameEngine {
   private spawnDebrisMeshes(bodies: DetachedCompoundBody[]): void {
     for (const b of bodies) {
       const grp = new THREE.Group();
-      for (const rel of b.cells) {
-        const tileId = getBlockTrait(rel.blockId)?.wytexTileId ?? 0;
-        const m = new THREE.Mesh(this.getTileBoxGeometry(tileId), this.wytexGpu.solidMaterial);
-        m.position.set(rel.rx, rel.ry, rel.rz);
+      const geo = buildDetachedBodyGeometry(
+        b.cells.map((rel) => ({
+          lx: Math.round(rel.rx / VOXEL_SIZE),
+          ly: Math.round(rel.ry / VOXEL_SIZE),
+          lz: Math.round(rel.rz / VOXEL_SIZE),
+          blockId: rel.blockId,
+        })),
+      );
+      if (geo) {
+        const m = new THREE.Mesh(geo, this.wytexGpu.debrisMaterial);
+        m.castShadow = !this.isSoftwareGl;
+        m.receiveShadow = true;
         grp.add(m);
+      } else {
+        for (const rel of b.cells) {
+          const tileId = getBlockTrait(rel.blockId)?.wytexTileId ?? 0;
+          const m = new THREE.Mesh(this.getTileBoxGeometry(tileId), this.wytexGpu.debrisMaterial);
+          m.position.set(rel.rx, rel.ry, rel.rz);
+          grp.add(m);
+        }
       }
       grp.position.set(b.cx, b.cy, b.cz);
       this.debrisGroup.add(grp);

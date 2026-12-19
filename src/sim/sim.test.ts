@@ -317,7 +317,7 @@ test('Zombie AI uses Directional FOV cones, full 3D collidesBox mesh awareness, 
 });
 
 test('Unlimited infinite Wyoming world streams negative & positive chunks, spaces zombies out, and spawns 4 sparse sky birds', () => {
-  assert.equal(WORLD_VY, 64);
+  assert.equal(WORLD_VY, 128);
 
   const genA = generateWyomingWorld(430720, 'clear');
   const genB = generateWyomingWorld(430720, 'clear');
