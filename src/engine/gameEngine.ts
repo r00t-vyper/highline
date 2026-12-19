@@ -551,6 +551,7 @@ export class HighlineGameEngine {
   private leafSpawnAccum = 0;
   private streamAccum = 0;
   private doorScanAccum = 1.0;
+  private shadowCullAccum = 1.0;
   private zombieRaspAccum = 5.5;
   private eltBeepAccum = 1.8;
   private fireAudioAccum = 1.2;
@@ -4069,7 +4070,7 @@ export class HighlineGameEngine {
     const cz = overrideZ ?? this.player.z;
     const cvx = Math.floor(cx / VOXEL_SIZE);
     const cvz = Math.floor(cz / VOXEL_SIZE);
-    if (!force && Number.isFinite(this.lastLodVx) && Math.hypot(cvx - this.lastLodVx, cvz - this.lastLodVz) < 20) {
+    if (!force && Number.isFinite(this.lastLodVx) && Math.hypot(cvx - this.lastLodVx, cvz - this.lastLodVz) < 48) {
       return;
     }
     this.lastLodVx = cvx;
@@ -4822,13 +4823,13 @@ export class HighlineGameEngine {
       this.syncWorldPointLights(false);
     }
 
-    // Throttled shadow-map updates: 2.5m movement threshold & 0.35s idle cadence prevent walking shadow thrashing
+    // Throttled shadow-map updates: 6.0m movement threshold & 0.35s idle cadence prevent walking shadow thrashing
     if (this.renderer.shadowMap.enabled) {
       this.shadowUpdateAccum += dt;
       const movedShadow =
         this.mode === 'playing' &&
         this.player &&
-        (Math.abs(this.player.x - this.lastShadowPx) > 2.5 || Math.abs(this.player.z - this.lastShadowPz) > 2.5);
+        (Math.abs(this.player.x - this.lastShadowPx) > 6.0 || Math.abs(this.player.z - this.lastShadowPz) > 6.0);
       const minInterval = 0.35;
       if (this.dirtyShadow || movedShadow || this.shadowUpdateAccum >= minInterval) {
         this.renderer.shadowMap.needsUpdate = true;
@@ -4931,10 +4932,10 @@ export class HighlineGameEngine {
       return;
     }
 
-    // Stream unlimited chunks gently around player + distance-cull shadow casters cleanly
-    this.streamAccum += dt;
-    if (this.streamAccum >= 0.25) {
-      this.streamAccum = 0;
+    // Distance-cull shadow casters cleanly at 1.0s cadence instead of walking every subchunk mesh 4x/sec
+    this.shadowCullAccum += dt;
+    if (this.shadowCullAccum >= 1.0) {
+      this.shadowCullAccum = 0;
       const shadowsOn = !this.isSoftwareGl && this.settings.shadowsEnabled;
       const maxShadowDistSq = 54 * 54;
       for (const b of this.subchunkMeshes.values()) {
@@ -4944,6 +4945,12 @@ export class HighlineGameEngine {
         if (b.solid) b.solid.castShadow = inRange;
         if (b.cutout) b.cutout.castShadow = inRange;
       }
+    }
+
+    // Stream unlimited chunks gently around player
+    this.streamAccum += dt;
+    if (this.streamAccum >= 0.25) {
+      this.streamAccum = 0;
       // Frustum-biased column streaming (loads columns in front of camera first for silky exploration)
       const lookDirX = -Math.sin(this.player.yaw);
       const lookDirZ = -Math.cos(this.player.yaw);
@@ -4958,7 +4965,7 @@ export class HighlineGameEngine {
         this.dirtyShadow = true;
       }
       if (streamRes.newWallDecals.length > 0) {
-        this.decalManager.loadWallDecals(this.genWorld.wallDecals);
+        this.decalManager.appendWallDecals(streamRes.newWallDecals);
       }
       if (streamRes.newLoot.length > 0) {
         this.worldLoot.push(...streamRes.newLoot);
