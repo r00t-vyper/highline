@@ -10,6 +10,9 @@ import {
   MessageSquare,
   CheckCircle2,
   X,
+  Copy,
+  Check,
+  Wifi,
 } from 'lucide-react';
 import { GameSettings, HudSnapshot, NpcDialogueState } from '../sim/uiTypes';
 import { FrontierQuest } from '../sim/npcs';
@@ -23,6 +26,7 @@ interface PauseModalProps {
   onSaveCharacter: () => void;
   onSaveWorld: () => void;
   onReturnToTitle: () => void;
+  onDisconnectMultiplayer?: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
@@ -34,7 +38,17 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onSaveCharacter,
   onSaveWorld,
   onReturnToTitle,
+  onDisconnectMultiplayer,
 }) => {
+  const [copiedAddr, setCopiedAddr] = React.useState(false);
+  const handleCopyJoin = () => {
+    if (!hud.mpJoinAddress) return;
+    navigator.clipboard?.writeText(hud.mpJoinAddress).then(() => {
+      setCopiedAddr(true);
+      window.setTimeout(() => setCopiedAddr(false), 1600);
+    }).catch(() => {});
+  };
+
   return (
     <div className="fixed inset-0 z-45 flex items-center justify-center bg-[#06080b]/82 p-4">
       <div className="w-full max-w-md border border-[#4a545d] bg-[#10151a] p-5 text-[#efeae0] shadow-2xl">
@@ -46,6 +60,28 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             {hud.characterName} · {hud.worldName} · Day {hud.dayCount}
           </p>
         </div>
+
+        {/* Live Multiplayer Info & Copyable Join Address */}
+        {hud.mpConnected && (
+          <div className="mb-3 flex items-center justify-between gap-2 border border-[#3e5943] bg-[#132116] px-3 py-2 font-mono text-[11px] text-[#cbeacc]">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Wifi className="h-3.5 w-3.5 shrink-0 text-[#7fd184]" />
+              <span className="truncate">
+                {hud.mpPlayerCount ?? 1}P · {hud.mpPingMs ?? 0}ms · {hud.mpJoinAddress || 'Connected'}
+              </span>
+            </div>
+            {hud.mpJoinAddress && (
+              <button
+                type="button"
+                onClick={handleCopyJoin}
+                className="flex shrink-0 items-center gap-1 border border-[#4e6f54] bg-[#1d3021] px-2 py-0.5 text-[10px] uppercase text-[#e4f7e6] hover:bg-[#27402c] cursor-pointer"
+              >
+                {copiedAddr ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                {copiedAddr ? 'Copied' : 'Copy'}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Action Buttons */}
         <div className="flex flex-col gap-2">
@@ -163,8 +199,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
           <div>
             <div className="mb-1 text-[10px] text-[#9aa6b0]">Graphics Preset</div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['performance', 'balanced', 'high'] as const).map((preset) => (
+            <div className="grid grid-cols-4 gap-1.5">
+              {(['low', 'medium', 'high', 'ultra'] as const).map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -175,7 +211,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                       : 'border-[#384149] bg-[#141a20] text-[#8d98a1] hover:border-[#626d77]'
                   }`}
                 >
-                  {preset === 'performance' ? 'Perf' : preset}
+                  {preset}
                 </button>
               ))}
             </div>
@@ -210,11 +246,11 @@ export const PauseModal: React.FC<PauseModalProps> = ({
 
         <button
           type="button"
-          onClick={onReturnToTitle}
+          onClick={hud.mpConnected && onDisconnectMultiplayer ? onDisconnectMultiplayer : onReturnToTitle}
           className="mt-4 flex w-full items-center justify-center gap-2 border border-[#5c3936] bg-[#221515] py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-[#e2aba5] hover:bg-[#311d1c] cursor-pointer"
         >
           <Home className="h-3.5 w-3.5" />
-          Return to Title Menu
+          {hud.mpConnected ? 'Disconnect & Return to Title' : 'Return to Title Menu'}
         </button>
       </div>
     </div>

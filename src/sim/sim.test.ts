@@ -57,6 +57,16 @@ import {
 import { VoxelPropagationSystem } from './propagation';
 import { notifyRaidersOfGunshot, spawnRaidersAtCamps, stepRaidersAI } from './raiders';
 import {
+  ContainerLockManager,
+  MP_MAX_MESSAGE_BYTES,
+  PLAYER_OUTFIT_COLORS,
+  computeSleepConsensus,
+  normalizeServerUrl,
+  sanitizeOutfitHex,
+  selectNearestPlayerTarget,
+  validateClientMessage,
+} from './netProtocol';
+import {
   MATERIAL_IMPACT_SPECS,
   classifyBlockMaterial,
   computeRelativeBearingDeg,
@@ -82,9 +92,15 @@ import {
 } from './voxelWorld';
 import { spawnWyomingWildlife, stepWildlifeAndBirds } from './wildlife';
 import {
+  DRY_CREEK_FACTOR_MIN,
+  DRY_HEIGHT_MIN_VY,
+  DRY_RIVER_FACTOR_MIN,
+  STRUCTURE_SHORE_BUFFER_VX,
   WATER_LEVEL_VY,
   createInitialClimate,
   generateWyomingWorld,
+  getStructureFootprintBounds,
+  isStructureFootprintDry,
   sampleCreekFactor,
   sampleInfiniteTerrainHeightVy,
   sampleLandmarksForLod,
@@ -1249,36 +1265,246 @@ test('Stamped landmark columns (ranch & frontier town) are pinned and survive di
   assert.equal(townAfter, townBefore, 'Frontier town building blocks must remain 100% intact after distant eviction and return');
 });
 
-test('Zero landmarks spawn in lakes, rivers, carved creeks, or underwater basins across multiple seeds', () => {
-  const seeds = [430720, 1337, 99999, 202501, 77777];
+test('Plane crash and every structure type have zero water inside footprint + shoreline buffer across multiple seeds', () => {
+  const seeds = [430720, 1337, 99999, 202501, 77777, 314159];
+  const seenKinds = new Set<string>();
+
   for (const seed of seeds) {
+    // 1. Verify Plane Crash site + actual voxel world water check inside footprint + shoreline buffer
+    const gen = generateWyomingWorld(seed, 'clear');
+    const crashPoi = gen.pois.find((p) => p.kind === 'crash');
+    assert.ok(crashPoi, `Seed ${seed} must register crash POI`);
+    const cvx = Math.round(crashPoi.x / VOXEL_SIZE);
+    const cvz = Math.round(crashPoi.z / VOXEL_SIZE);
+    assert.equal(
+      isStructureFootprintDry(cvx, cvz, 'crash', seed, STRUCTURE_SHORE_BUFFER_VX),
+      true,
+      `Plane crash on seed ${seed} at (${cvx},${cvz}) violated dry footprint + ${STRUCTURE_SHORE_BUFFER_VX}vx shoreline buffer`,
+    );
+    const cb = getStructureFootprintBounds('crash');
+    for (let z = cvz + cb.minZ - STRUCTURE_SHORE_BUFFER_VX; z <= cvz + cb.maxZ + STRUCTURE_SHORE_BUFFER_VX; z++) {
+      for (let x = cvx + cb.minX - STRUCTURE_SHORE_BUFFER_VX; x <= cvx + cb.maxX + STRUCTURE_SHORE_BUFFER_VX; x++) {
+        assert.notEqual(
+          gen.world.getBlock(x, WATER_LEVEL_VY, z),
+          BLOCK_IDS.SNOWMELT_WATER,
+          `Plane crash on seed ${seed} has surface water at (${x},${WATER_LEVEL_VY},${z}) inside footprint + shoreline buffer`,
+        );
+      }
+    }
+
+    // 2. Verify every landmark type in cell (0,0) and outer sectors across full true footprint + shoreline buffer
     const lms = sampleLandmarksForLod(0, 0, 1200, seed);
     const cell0Count = lms.filter((l) => l.key.startsWith('0,0:')).length;
     assert.equal(cell0Count, 11, `Seed ${seed} must place all 11 starting dry landmarks (got ${cell0Count})`);
     for (const lm of lms) {
-      for (let dx = -lm.radiusVx - 4; dx <= lm.radiusVx + 4; dx += 4) {
-        for (let dz = -lm.radiusVx - 4; dz <= lm.radiusVx + 4; dz += 4) {
-          const x = lm.vx + dx;
-          const z = lm.vz + dz;
+      seenKinds.add(lm.kind);
+      const b = getStructureFootprintBounds(lm.kind);
+      const minX = lm.vx + b.minX - STRUCTURE_SHORE_BUFFER_VX;
+      const maxX = lm.vx + b.maxX + STRUCTURE_SHORE_BUFFER_VX;
+      const minZ = lm.vz + b.minZ - STRUCTURE_SHORE_BUFFER_VX;
+      const maxZ = lm.vz + b.maxZ + STRUCTURE_SHORE_BUFFER_VX;
+      for (let z = minZ; z <= maxZ; z += 4) {
+        for (let x = minX; x <= maxX; x += 4) {
           const h = sampleInfiniteTerrainHeightVy(x, z, seed);
           assert.ok(
-            h > WATER_LEVEL_VY + 1,
-            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps lake/water at (${x},${z}) with h=${h} <= ${WATER_LEVEL_VY + 1}`,
+            h >= DRY_HEIGHT_MIN_VY,
+            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} violates dry height at (${x},${z}): h=${h} < ${DRY_HEIGHT_MIN_VY}`,
           );
           assert.ok(
-            sampleRiverFactor(x, z, seed) >= 0.125,
-            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps river channel at (${x},${z})`,
+            sampleRiverFactor(x, z, seed) >= DRY_RIVER_FACTOR_MIN,
+            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps river buffer at (${x},${z})`,
           );
-          if (h < WATER_LEVEL_VY + 10) {
+          if (h < WATER_LEVEL_VY + 10.5) {
             assert.ok(
-              sampleCreekFactor(x, z, seed) >= 0.056,
-              `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps carved creek at (${x},${z})`,
+              sampleCreekFactor(x, z, seed) >= DRY_CREEK_FACTOR_MIN,
+              `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps carved creek buffer at (${x},${z})`,
+            );
+          }
+        }
+      }
+      assert.equal(
+        isStructureFootprintDry(lm.vx, lm.vz, lm.kind, seed, STRUCTURE_SHORE_BUFFER_VX),
+        true,
+        `Landmark ${lm.key} (${lm.kind}) on seed ${seed} failed isStructureFootprintDry`,
+      );
+    }
+
+    // 3. Stream primary landmarks on the default seed and verify zero actual SNOWMELT_WATER blocks at WATER_LEVEL_VY
+    if (seed === 430720) {
+      for (const lm of lms.filter((l) => l.key.startsWith('0,0:'))) {
+        gen.streamAround(lm.vx * VOXEL_SIZE, lm.vz * VOXEL_SIZE, 6, 20, 96);
+        const b = getStructureFootprintBounds(lm.kind);
+        for (let z = lm.vz + b.minZ - STRUCTURE_SHORE_BUFFER_VX; z <= lm.vz + b.maxZ + STRUCTURE_SHORE_BUFFER_VX; z += 2) {
+          for (let x = lm.vx + b.minX - STRUCTURE_SHORE_BUFFER_VX; x <= lm.vx + b.maxX + STRUCTURE_SHORE_BUFFER_VX; x += 2) {
+            assert.notEqual(
+              gen.world.getBlock(x, WATER_LEVEL_VY, z),
+              BLOCK_IDS.SNOWMELT_WATER,
+              `Stamped landmark ${lm.key} (${lm.kind}) has surface water at (${x},${WATER_LEVEL_VY},${z})`,
             );
           }
         }
       }
     }
   }
+
+  for (const requiredKind of [
+    'ranch_farm',
+    'frontier_town',
+    'watchtower',
+    'uranium_mine',
+    'ranger_cabin',
+    'weed_farm',
+    'campsite',
+    'grain_silo',
+    'trailer_park',
+    'suburb',
+    'vault_bunker',
+    'ambulance',
+  ]) {
+    assert.ok(seenKinds.has(requiredKind), `Multi-seed dry check should cover structure type "${requiredKind}"`);
+  }
+});
+
+test('multiplayer protocol validation clamps NaN/bounds, strips control chars, and rejects oversized payloads', () => {
+  assert.equal(validateClientMessage('not-json'), null);
+  assert.equal(validateClientMessage('x'.repeat(MP_MAX_MESSAGE_BYTES + 1)), null);
+  assert.equal(validateClientMessage(JSON.stringify(['array'])), null);
+
+  const hello = validateClientMessage(
+    JSON.stringify({
+      type: 'hello',
+      protocolVersion: 1,
+      name: '  Ranger\x00\x07Joe  ',
+      outfitHex: 0xdeadbeef,
+      playMode: 'survival',
+    }),
+  );
+  assert.ok(hello && hello.type === 'hello');
+  assert.equal(hello.name, 'RangerJoe');
+  assert.equal(hello.outfitHex, PLAYER_OUTFIT_COLORS[0].hex);
+  assert.equal(sanitizeOutfitHex(PLAYER_OUTFIT_COLORS[2].hex), PLAYER_OUTFIT_COLORS[2].hex);
+
+  const input = validateClientMessage(
+    JSON.stringify({
+      type: 'input',
+      seq: 42.9,
+      x: 999999,
+      y: -999,
+      z: NaN,
+      vx: Infinity,
+      vy: 0,
+      vz: 0,
+      yaw: 1.2,
+      pitch: 4.5,
+      stance: 'crouch',
+      anim: 'aim',
+      heldItem: 'wpn_9mm_pistol',
+      hp: 150,
+      alive: true,
+    }),
+  );
+  assert.ok(input && input.type === 'input');
+  assert.equal(input.seq, 42);
+  assert.equal(input.x, 50000);
+  assert.equal(input.y, -20);
+  assert.equal(input.z, 0);
+  assert.equal(input.vx, 0);
+  assert.equal(input.hp, 100);
+  assert.ok(input.pitch <= Math.PI * 0.55);
+
+  const badChat = validateClientMessage(JSON.stringify({ type: 'chat', text: '\x00\n   ' }));
+  assert.equal(badChat, null);
+  const goodChat = validateClientMessage(JSON.stringify({ type: 'chat', text: 'Meet at barn\x07!' }));
+  assert.ok(goodChat && goodChat.type === 'chat');
+  assert.equal(goodChat.text, 'Meet at barn!');
+
+  assert.equal(normalizeServerUrl('localhost:3000'), 'ws://localhost:3000/ws');
+  assert.equal(normalizeServerUrl('http://192.168.1.4:3001'), 'ws://192.168.1.4:3001/ws');
+  assert.equal(normalizeServerUrl('https://play.example.com'), 'wss://play.example.com/ws');
+});
+
+test('multiplayer ContainerLockManager prevents concurrent access and releases all locks on disconnect', () => {
+  const mgr = new ContainerLockManager();
+  assert.equal(mgr.tryLock('crate_1', 'p1'), true);
+  assert.equal(mgr.tryLock('crate_1', 'p2'), false);
+  assert.equal(mgr.isLockedBy('crate_1', 'p1'), true);
+  assert.equal(mgr.tryLock('crate_1', 'p1'), true);
+  assert.equal(mgr.tryLock('crate_2', 'p1'), true);
+  assert.equal(mgr.release('crate_1', 'p2'), false);
+
+  const released = mgr.releaseAllForPlayer('p1');
+  assert.deepEqual(released.sort(), ['crate_1', 'crate_2']);
+  assert.equal(mgr.getHolder('crate_1'), null);
+  assert.equal(mgr.tryLock('crate_1', 'p2'), true);
+});
+
+test('multiplayer sleep consensus excludes dead players and updates cleanly on cancel/disconnect', () => {
+  assert.deepEqual(computeSleepConsensus([]), { sleeping: 0, total: 0, fastForwarding: false });
+  assert.deepEqual(
+    computeSleepConsensus([
+      { alive: true, sleeping: true },
+      { alive: true, sleeping: false },
+    ]),
+    { sleeping: 1, total: 2, fastForwarding: false },
+  );
+  assert.deepEqual(
+    computeSleepConsensus([
+      { alive: true, sleeping: true },
+      { alive: false, sleeping: false },
+    ]),
+    { sleeping: 1, total: 1, fastForwarding: true },
+  );
+  assert.deepEqual(
+    computeSleepConsensus([
+      { alive: true, sleeping: true },
+      { alive: true, sleeping: true },
+    ]),
+    { sleeping: 2, total: 2, fastForwarding: true },
+  );
+});
+
+test('multiplayer AI selects nearest alive survivor and retargets cleanly when primary player dies', () => {
+  const p1 = createInitialCharacter(0, 12, 0);
+  const p2 = createInitialCharacter(6, 12, 0);
+  p1.bio.alive = false;
+
+  const picked = selectNearestPlayerTarget(1, 0, [p1, p2], 30);
+  assert.ok(picked);
+  assert.equal(picked.target, p2);
+
+  const world = new HalfVoxelWorld();
+  world.ensureColumn(0, 0);
+  for (let x = -16; x <= 24; x++) {
+    for (let z = -16; z <= 16; z++) {
+      world.setBlock(x, 23, z, BLOCK_IDS.SANDY_SAGE_SOIL, false);
+    }
+  }
+  const climate = createInitialClimate('clear');
+  p1.x = 0;
+  p1.y = 12;
+  p1.z = 0;
+  p2.x = 4;
+  p2.y = 12;
+  p2.z = 0;
+  const infList = spawnWyomingInfected(world, 4, 0, 12345, 1).slice(0, 1);
+  assert.equal(infList.length, 1);
+  infList[0].x = 6.5;
+  infList[0].y = 12;
+  infList[0].z = 0;
+  infList[0].state = 'chase';
+  infList[0].alive = true;
+
+  stepInfectedAI(infList, p1, world, climate, [], [], 0.25, true, 1.0, [], [], [p2]);
+  assert.ok(infList[0].x <= 6.5 && Number.isFinite(infList[0].x));
+
+  const raiders = spawnRaidersAtCamps(world, [{ x: 9, z: 0, count: 1 }], 1.0);
+  assert.equal(raiders.length, 1);
+  raiders[0].x = 9;
+  raiders[0].y = 12;
+  raiders[0].z = 0;
+  raiders[0].alive = true;
+  const rRes = stepRaidersAI(raiders, p1, world, 0.25, true, 0, [], [], 1.0, 1.5, [p2]);
+  assert.ok(Number.isFinite(rRes.maxDetectionMeter));
 });
 
 

@@ -938,6 +938,7 @@ export function stepInfectedAI(
   damageMult = 1.0,
   raiders: InfectedFoeRaider[] = [],
   npcs: InfectedFoeNpc[] = [],
+  extraPlayers: CharacterState[] = [],
 ): {
   playerHit?: { zone: HitZoneId; damage: number; attackerLabel: string };
   raiderKilledId?: number;
@@ -955,7 +956,8 @@ export function stepInfectedAI(
     if (inf.alive && inf.state === 'windup') activeWindups++;
   }
 
-  const pEyeY = player.y + player.eyeHeight;
+  const allCandidatePlayers: CharacterState[] =
+    extraPlayers.length > 0 ? [player, ...extraPlayers] : [player];
 
   for (const inf of infectedList) {
     if (inf.hitFlashTimer > 0) inf.hitFlashTimer = Math.max(0, inf.hitFlashTimer - dt);
@@ -970,9 +972,25 @@ export function stepInfectedAI(
     if (inf.attackCooldown > 0) inf.attackCooldown = Math.max(0, inf.attackCooldown - dt);
     if (inf.breachCooldown > 0) inf.breachCooldown = Math.max(0, inf.breachCooldown - dt);
 
-    const dxP = player.x - inf.x;
-    const dzP = player.z - inf.z;
+    // Pick nearest alive player target when multiple players exist (retargets cleanly on death/disconnect)
+    let activePlayer = player;
+    if (allCandidatePlayers.length > 1) {
+      let bestPScore = Infinity;
+      for (const cp of allCandidatePlayers) {
+        if (!cp.bio.alive) continue;
+        const dp = Math.hypot(cp.x - inf.x, cp.z - inf.z);
+        const eff = dp / Math.max(0.4, cp.stealthVisibility || 1);
+        if (eff < bestPScore) {
+          bestPScore = eff;
+          activePlayer = cp;
+        }
+      }
+    }
+
+    const dxP = activePlayer.x - inf.x;
+    const dzP = activePlayer.z - inf.z;
     const distP = Math.hypot(dxP, dzP);
+    const pEyeY = activePlayer.y + activePlayer.eyeHeight;
 
     // Find nearest living hostile non-player humanoid target (Raider or Frontier NPC)
     let nearestFoeRaider: InfectedFoeRaider | null = null;
@@ -1033,7 +1051,7 @@ export function stepInfectedAI(
       }
     }
 
-    if (!perceived && playerVulnerable && player.bio.alive) {
+    if (!perceived && playerVulnerable && activePlayer.bio.alive) {
       // Directional Field-of-View Check: zombies ONLY see you inside their forward FOV cone!
       const fwdX = Math.sin(inf.yaw);
       const fwdZ = Math.cos(inf.yaw);
@@ -1049,11 +1067,11 @@ export function stepInfectedAI(
                 ? 1.0
                 : 0.0;
 
-      const baseVis = player.stance === 'prone' ? 11 : player.stance === 'crouch' ? 17 : 26;
+      const baseVis = activePlayer.stance === 'prone' ? 11 : activePlayer.stance === 'crouch' ? 17 : 26;
       const visRange =
         fovMult <= 0
           ? 0
-          : Math.max(2.2, Math.min(climate.visibilityM * 0.42, baseVis * player.stealthVisibility * fovMult));
+          : Math.max(2.2, Math.min(climate.visibilityM * 0.42, baseVis * activePlayer.stealthVisibility * fovMult));
 
       if (visRange > 0 && distP < visRange) {
         const dirLen = Math.hypot(dxP, pEyeY - infEyeY, dzP) || 1;
@@ -1070,8 +1088,8 @@ export function stepInfectedAI(
         if (!losHit) {
           perceived = true;
           chaseTargetKind = 'player';
-          inf.targetX = player.x;
-          inf.targetZ = player.z;
+          inf.targetX = activePlayer.x;
+          inf.targetZ = activePlayer.z;
           inf.alertTimer = 8.5;
           if (inf.state === 'idle' || inf.state === 'investigate') {
             inf.state = 'chase';
@@ -1079,8 +1097,8 @@ export function stepInfectedAI(
             for (const peer of infectedList) {
               if (peer.alive && peer.id !== inf.id && peer.state === 'idle' && Math.hypot(peer.x - inf.x, peer.z - inf.z) < 8.5) {
                 peer.state = 'investigate';
-                peer.targetX = player.x;
-                peer.targetZ = player.z;
+                peer.targetX = activePlayer.x;
+                peer.targetZ = activePlayer.z;
                 peer.alertTimer = Math.max(peer.alertTimer, 6.0);
               }
             }
@@ -1142,8 +1160,8 @@ export function stepInfectedAI(
     // 2. Attack Telegraph Windup -> Active Strike -> Recovery
     if (inf.state === 'windup') {
       inf.attackWindupTimer -= dt;
-      const strikeX = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.x : player.x;
-      const strikeZ = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.z : player.z;
+      const strikeX = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.x : activePlayer.x;
+      const strikeZ = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.z : activePlayer.z;
       inf.yaw = Math.atan2(strikeX - inf.x, strikeZ - inf.z);
       if (inf.attackWindupTimer <= 0) {
         if (nearestFoeRaider && Math.hypot(nearestFoeRaider.x - inf.x, nearestFoeRaider.z - inf.z) < 2.15) {
@@ -1157,7 +1175,7 @@ export function stepInfectedAI(
             nearestFoeRaider.koTimer = 0.01;
             raiderKilledId = nearestFoeRaider.id;
           }
-        } else if (playerVulnerable && distP < 1.95 && player.bio.alive) {
+        } else if (playerVulnerable && distP < 1.95 && activePlayer.bio.alive) {
           const zones: HitZoneId[] =
             inf.archetype === 'crawler'
               ? ['leftLeg', 'rightLeg', 'pelvis']
@@ -1165,7 +1183,7 @@ export function stepInfectedAI(
           const hitZone = zones[Math.floor(Math.random() * zones.length)];
           const bleed = Math.random() < spec.bleedChance ? 0.38 : 0;
           const finalDmg = Math.max(2, Math.round(spec.meleeDamage * damageMult));
-          applyPlayerTrauma(player, hitZone, finalDmg, bleed, inf.archetype === 'ranch_heavy' ? 0.15 : 0);
+          applyPlayerTrauma(activePlayer, hitZone, finalDmg, bleed, inf.archetype === 'ranch_heavy' ? 0.15 : 0);
           playerHit = { zone: hitZone, damage: finalDmg, attackerLabel: spec.label };
         }
         inf.state = 'recover';
@@ -1196,9 +1214,9 @@ export function stepInfectedAI(
     );
     const inPlayerReach = Boolean(
       playerVulnerable &&
-      player.bio.alive &&
+      activePlayer.bio.alive &&
       distP < 1.65 &&
-      Math.abs(player.y - inf.y) < 1.4,
+      Math.abs(activePlayer.y - inf.y) < 1.4,
     );
     if (inf.state === 'chase' && (inRaiderReach || inPlayerReach) && inf.attackCooldown <= 0 && activeWindups < 3) {
       inf.state = 'windup';

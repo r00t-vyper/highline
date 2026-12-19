@@ -469,22 +469,23 @@ float wyValueNoise(vec2 p) {
         `#ifdef USE_MAP
   vec4 sampledDiffuseColor = texture2D( map, vMapUv );
   if (vBlendWeight > 0.02) {
-    vec4 nbColor = texture2D( map, vBlendUv );
-    // Smooth continuous world-space organic noise (no discrete floor() snapping shimmer on slopes!)
-    float macroN = wyValueNoise(vTerrainWorldPos.xz * 2.2);
-    float microN = wyValueNoise(vTerrainWorldPos.xz * 5.8 + 13.7);
-    float organic = macroN * 0.65 + microN * 0.35;
-    float edgeW = smoothstep(0.04, 0.96, vBlendWeight);
-    float perturbed = clamp(edgeW + (organic - 0.5) * 0.28 * edgeW, 0.0, 0.78);
-    // Fade terrain blend cleanly over distance so mipmaps never fight on distant quads
-    float distFade = 1.0 - smoothstep(26.0, 48.0, length(cameraPosition - vTerrainWorldPos));
-    sampledDiffuseColor = mix(sampledDiffuseColor, nbColor, perturbed * distFade);
+    // Distance fade checked FIRST so mid/distant terrain fragments skip 2x noise + extra texture fetch!
+    float distFade = 1.0 - smoothstep(18.0, 34.0, length(cameraPosition - vTerrainWorldPos));
+    if (distFade > 0.01) {
+      vec4 nbColor = texture2D( map, vBlendUv );
+      float macroN = wyValueNoise(vTerrainWorldPos.xz * 2.2);
+      float microN = wyValueNoise(vTerrainWorldPos.xz * 5.8 + 13.7);
+      float organic = macroN * 0.65 + microN * 0.35;
+      float edgeW = smoothstep(0.04, 0.96, vBlendWeight);
+      float perturbed = clamp(edgeW + (organic - 0.5) * 0.28 * edgeW, 0.0, 0.78);
+      sampledDiffuseColor = mix(sampledDiffuseColor, nbColor, perturbed * distFade);
+    }
   }
   diffuseColor *= sampledDiffuseColor;
 #endif`,
       );
   };
-  solidMaterial.customProgramCacheKey = () => 'wytex-terrain-blend-v3';
+  solidMaterial.customProgramCacheKey = () => 'wytex-terrain-blend-v4';
 
   // Dedicated Z-fight-free LOD terrain material (polygonOffset pushes distant rings strictly behind LOD0)
   const lodMaterial = new THREE.MeshStandardMaterial({
@@ -536,9 +537,9 @@ float wyValueNoise(vec2 p) {
     roughness: 1.0,
     metalness: 0.02,
     vertexColors: true,
-    alphaTest: 0.5,
+    alphaTest: 0.42,
     side: THREE.DoubleSide,
-    envMapIntensity: 0.35,
+    envMapIntensity: 0.32,
   });
 
   // Translucent stained & clear glass material

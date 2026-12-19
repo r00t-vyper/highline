@@ -172,6 +172,23 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           )}
           <span className="ml-auto shrink-0 uppercase text-[#88949e]">{hud.difficulty}</span>
         </div>
+
+        {hud.mpConnected && (
+          <div className="flex items-center gap-2 border border-[#3a4d3c]/85 bg-[#101812]/84 px-3 py-1 font-mono text-[10px] text-[#cfe3cd]">
+            <span className="h-1.5 w-1.5 rounded-full bg-[#7ed175]" />
+            <span className="font-bold uppercase tracking-wider">CO-OP {hud.mpPlayerCount ?? 1}P</span>
+            <span className="text-[#4c614d]">|</span>
+            <span className="tabular-nums text-[#e3b469]">{hud.mpPingMs ?? 0}ms</span>
+            {hud.mpSleepStatus && hud.mpSleepStatus.sleeping > 0 && (
+              <>
+                <span className="text-[#4c614d]">|</span>
+                <span className="font-bold text-[#f3d492]">
+                  {hud.mpSleepStatus.sleeping}/{hud.mpSleepStatus.total} players sleeping
+                </span>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {/* TOP-CENTER: Compass Ribbon + Waypoint Pip + Raider Detection Meter */}

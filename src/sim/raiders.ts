@@ -261,6 +261,7 @@ export function stepRaidersAI(
   npcs: RaiderNpcTarget[] = [],
   damageMult = 1.0,
   detectMult = 1.0,
+  extraPlayers: CharacterState[] = [],
 ): {
   maxDetectionMeter: number;
   shots: RaiderShotEvent[];
@@ -272,6 +273,9 @@ export function stepRaidersAI(
   const detectionArcs: RaiderDetectionArc[] = [];
   const speechEvents: RaiderSpeechEvent[] = [];
   const pEyeY = player.y + player.eyeHeight;
+
+  const allCandidatePlayers: CharacterState[] =
+    extraPlayers.length > 0 ? [player, ...extraPlayers] : [player];
 
   for (const r of raiders) {
     if (r.hitFlashTimer > 0) r.hitFlashTimer = Math.max(0, r.hitFlashTimer - dt);
@@ -293,18 +297,32 @@ export function stepRaidersAI(
       if (r.coverTimer <= 0) r.inCover = false;
     }
 
-    const dxP = player.x - r.x;
-    const dzP = player.z - r.z;
+    let activePlayer = player;
+    if (allCandidatePlayers.length > 1) {
+      let bestPScore = Infinity;
+      for (const cp of allCandidatePlayers) {
+        if (!cp.bio.alive) continue;
+        const dp = Math.hypot(cp.x - r.x, cp.z - r.z);
+        const eff = dp / Math.max(0.4, cp.stealthVisibility || 1);
+        if (eff < bestPScore) {
+          bestPScore = eff;
+          activePlayer = cp;
+        }
+      }
+    }
+
+    const dxP = activePlayer.x - r.x;
+    const dzP = activePlayer.z - r.z;
     const distP = Math.hypot(dxP, dzP);
-    const dyP = pEyeY - (r.y + 1.52);
+    const dyP = activePlayer.y + activePlayer.eyeHeight - (r.y + 1.52);
 
     // 1. Realistic Stealth Perception (<= 22m daylight FOV Cone + Close Proximity + Voxel LOS)
     let hasClearLosPlayer = false;
-    if (playerVulnerable && player.bio.alive && distP <= 22) {
+    if (playerVulnerable && activePlayer.bio.alive && distP <= 22) {
       const fwdX = Math.sin(r.yaw);
       const fwdZ = Math.cos(r.yaw);
       const cosFov = distP > 0.05 ? (dxP * fwdX + dzP * fwdZ) / distP : 1;
-      const proxRadius = player.stance === 'prone' ? 2.0 : player.stance === 'crouch' ? 2.8 : 4.0;
+      const proxRadius = activePlayer.stance === 'prone' ? 2.0 : activePlayer.stance === 'crouch' ? 2.8 : 4.0;
       const inFov = cosFov >= 0.48 || distP < proxRadius || (r.state === 'combat' && cosFov >= -0.2);
 
       if (inFov) {
@@ -325,27 +343,27 @@ export function stepRaidersAI(
       if (hasClearLosPlayer) {
         const distFactor = Math.max(0.15, 1 - distP / 22);
         const proxBoost = distP < proxRadius ? 2.4 : 1.0;
-        const fillRate = (0.44 + distFactor * 0.92) * player.stealthVisibility * proxBoost * detectMult;
+        const fillRate = (0.44 + distFactor * 0.92) * activePlayer.stealthVisibility * proxBoost * detectMult;
         r.detectionMeter = Math.min(1, r.detectionMeter + fillRate * dt);
         if (r.detectionMeter >= 1.0) {
           r.state = 'combat';
-          r.targetX = player.x;
-          r.targetZ = player.z;
+          r.targetX = activePlayer.x;
+          r.targetZ = activePlayer.z;
           r.alertTimer = 14;
           // Squad callout alerts nearby raiders in the same camp
           for (const mate of raiders) {
             if (mate.alive && mate.id !== r.id && Math.hypot(mate.x - r.x, mate.z - r.z) < 16) {
               mate.detectionMeter = Math.max(mate.detectionMeter, 0.55);
-              mate.targetX = player.x;
-              mate.targetZ = player.z;
+              mate.targetX = activePlayer.x;
+              mate.targetZ = activePlayer.z;
               mate.alertTimer = Math.max(mate.alertTimer, 10);
               if (mate.state === 'patrol' || mate.state === 'suspicious') mate.state = 'investigate';
             }
           }
         } else if (r.detectionMeter >= 0.3 && r.state === 'patrol') {
           r.state = 'suspicious';
-          r.targetX = player.x;
-          r.targetZ = player.z;
+          r.targetX = activePlayer.x;
+          r.targetZ = activePlayer.z;
         }
       } else {
         r.detectionMeter = Math.max(0, r.detectionMeter - 0.32 * dt);
@@ -451,11 +469,11 @@ export function stepRaidersAI(
       aimDist = nearestInfDist;
       r.state = 'combat';
       r.alertTimer = Math.max(r.alertTimer, 10);
-    } else if (r.state === 'combat' && hasClearLosPlayer && playerVulnerable && player.bio.alive) {
+    } else if (r.state === 'combat' && hasClearLosPlayer && playerVulnerable && activePlayer.bio.alive) {
       aimTargetKind = 'player';
-      aimX = player.x;
-      aimY = player.y + (player.stance === 'prone' ? 0.35 : player.stance === 'crouch' ? 0.92 : 1.22);
-      aimZ = player.z;
+      aimX = activePlayer.x;
+      aimY = activePlayer.y + (activePlayer.stance === 'prone' ? 0.35 : activePlayer.stance === 'crouch' ? 0.92 : 1.22);
+      aimZ = activePlayer.z;
       aimDist = distP;
     } else if (nearestNpc && nearestNpcDist < 22) {
       aimTargetKind = 'npc';
@@ -496,7 +514,7 @@ export function stepRaidersAI(
         const tdy = aimY - eyeY;
         const tdz = aimZ - r.z;
         const tLen = Math.hypot(tdx, tdy, tdz) || 1;
-        const spreadAngle = (0.085 + (aimDist / 28) * 0.055) * (player.stance === 'crouch' && aimTargetKind === 'player' ? 1.25 : 1.0);
+        const spreadAngle = (0.085 + (aimDist / 28) * 0.055) * (activePlayer.stance === 'crouch' && aimTargetKind === 'player' ? 1.25 : 1.0);
         const yawErr = (Math.random() - 0.5) * 2 * spreadAngle;
         const pitchErr = (Math.random() - 0.5) * 1.4 * spreadAngle;
 

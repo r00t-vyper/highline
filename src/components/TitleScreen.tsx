@@ -14,10 +14,31 @@ import {
   CloudSun,
   User,
   Globe,
+  Server,
+  Copy,
+  Check,
+  RefreshCw,
+  Wifi,
+  AlertCircle,
 } from 'lucide-react';
 import { BIOME_LABELS, BiomeId, WeatherPreset } from '../sim/worldGen';
 import { SavedCharacterProfile, SavedWorldSlot } from '../sim/saves';
 import { DifficultyMode, GameSettings, PlayMode } from '../sim/uiTypes';
+import { PLAYER_OUTFIT_COLORS } from '../sim/netProtocol';
+import {
+  loadMpProfile,
+  pushRecentAddress,
+  saveMpProfile,
+  type MpConnectionStatus,
+} from '../engine/mpClient';
+
+export interface MultiplayerConnectRequest {
+  address: string;
+  playerName: string;
+  outfitHex: number;
+  playMode: PlayMode;
+  joinLabel?: string;
+}
 
 export interface StartDeploymentConfig {
   playMode: PlayMode;
@@ -34,11 +55,16 @@ interface TitleScreenProps {
   settings: GameSettings;
   savedCharacters: SavedCharacterProfile[];
   savedWorlds: SavedWorldSlot[];
+  mpStatus: MpConnectionStatus;
+  mpStatusDetail: string;
+  mpJoinAddress: string;
   onUpdateSettings: (patch: Partial<GameSettings>) => void;
   onToggleFullscreen: () => void;
   onDeleteCharacter: (id: string) => void;
   onDeleteWorld: (id: string) => void;
   onStartGame: (config: StartDeploymentConfig) => void;
+  onConnectMultiplayer: (req: MultiplayerConnectRequest) => void;
+  onCancelMultiplayer: () => void;
 }
 
 type MenuView = 'main' | 'singleplayer' | 'multiplayer' | 'settings' | 'quit';
@@ -74,11 +100,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   settings,
   savedCharacters,
   savedWorlds,
+  mpStatus,
+  mpStatusDetail,
+  mpJoinAddress,
   onUpdateSettings,
   onToggleFullscreen,
   onDeleteCharacter,
   onDeleteWorld,
   onStartGame,
+  onConnectMultiplayer,
+  onCancelMultiplayer,
 }) => {
   const [view, setView] = useState<MenuView>('main');
   const [playMode, setPlayMode] = useState<PlayMode>('survival');
@@ -89,6 +120,105 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [worldSlotId, setWorldSlotId] = useState<string | null>(null);
   const [characterName, setCharacterName] = useState('Bush Pilot');
   const [worldName, setWorldName] = useState('Highline Basin');
+
+  // Multiplayer Lobby State (persisted profile + recent addresses)
+  const [mpProfile, setMpProfile] = useState(() => loadMpProfile());
+  const [mpAddress, setMpAddress] = useState(() => {
+    const prof = loadMpProfile();
+    return prof.recentAddresses[0] ?? `${window.location.hostname || 'localhost'}:3000`;
+  });
+  const [mpHostStarting, setMpHostStarting] = useState(false);
+  const [mpHostError, setMpHostError] = useState('');
+  const [mpHostedJoin, setMpHostedJoin] = useState('');
+  const [mpCopied, setMpCopied] = useState(false);
+  const [mpTab, setMpTab] = useState<'connect' | 'host'>('connect');
+
+  const updateMpName = (name: string) => {
+    const next = { ...mpProfile, playerName: name };
+    setMpProfile(next);
+    saveMpProfile(next);
+  };
+
+  const updateMpOutfit = (hex: number) => {
+    const next = { ...mpProfile, outfitHex: hex };
+    setMpProfile(next);
+    saveMpProfile(next);
+  };
+
+  const handleCopyAddress = (text: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setMpCopied(true);
+      window.setTimeout(() => setMpCopied(false), 1800);
+    }).catch(() => {
+      // Clipboard API unavailable in restricted iframe
+    });
+  };
+
+  const handleConnectMp = (overrideAddress?: string, overrideJoinLabel?: string) => {
+    setMpHostError('');
+    const target = (overrideAddress ?? mpAddress).trim();
+    const updated = pushRecentAddress(mpProfile, overrideJoinLabel || target);
+    setMpProfile(updated);
+    setMpAddress(target);
+    onConnectMultiplayer({
+      address: target,
+      playerName: mpProfile.playerName.trim() || 'Survivor',
+      outfitHex: mpProfile.outfitHex,
+      playMode,
+      joinLabel: overrideJoinLabel || target,
+    });
+  };
+
+  const handleStartHostServer = async () => {
+    setMpHostError('');
+    setMpHostStarting(true);
+    try {
+      const res = await fetch('/api/mp/host', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          worldName: worldName.trim() || 'Highline Basin',
+          startingBiome,
+          weatherPreset,
+          playMode,
+          difficulty,
+        }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (!res.ok || !contentType.includes('application/json')) {
+        setMpHostError(
+          'Dedicated hosting requires the local Node server. Run `npm run server` in your terminal, then click Start Server again or Connect to localhost:3000.',
+        );
+        return;
+      }
+      const data = (await res.json()) as {
+        available?: boolean;
+        wsUrl?: string;
+        joinAddress?: string;
+        lanAddress?: string;
+        port?: number;
+        error?: string;
+      };
+      if (!data.available) {
+        setMpHostError(
+          data.error ||
+            'Dedicated hosting is unavailable in this static browser preview. Run `npm run server` locally to host.',
+        );
+        return;
+      }
+      const joinLabel = data.lanAddress || data.joinAddress || `localhost:${data.port ?? 3000}`;
+      setMpHostedJoin(joinLabel);
+      const wsTarget = data.wsUrl || `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws`;
+      handleConnectMp(wsTarget, joinLabel);
+    } catch {
+      setMpHostError(
+        'No local multiplayer server detected. Run `npm run server` in your terminal, then click Start Server & Host or Connect to localhost:3000.',
+      );
+    } finally {
+      setMpHostStarting(false);
+    }
+  };
 
   const handleDeploy = () => {
     onStartGame({
@@ -405,23 +535,290 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         )}
 
-        {/* MULTIPLAYER PLACEHOLDER */}
+        {/* MULTIPLAYER CO-OP & DEDICATED SERVER LOBBY */}
         {view === 'multiplayer' && (
-          <div className="w-full max-w-md border border-[#444e57] bg-[#101419]/95 p-6 text-center text-[#ece7dd] shadow-2xl">
-            <Users className="mx-auto mb-2.5 h-8 w-8 text-[#d4a259]" />
-            <h2 className="font-mono text-sm font-bold uppercase tracking-[0.22em]">
-              Frontier Co-Op & Dedicated Servers
-            </h2>
-            <p className="mt-2 font-mono text-xs leading-relaxed text-[#9aa5ae]">
-              Multiplayer lobbies, co-op base sharing, and dedicated frontier servers are planned for a future update. Separate Character & World saves are already active in Singleplayer.
-            </p>
-            <button
-              type="button"
-              onClick={() => setView('main')}
-              className="mt-5 border border-[#49545e] bg-[#1a2026] px-5 py-2 font-mono text-xs font-bold uppercase tracking-wider text-[#ece7dd] hover:border-[#d4a259] cursor-pointer"
-            >
-              Return to Menu
-            </button>
+          <div className="w-full max-w-xl border border-[#4a545d] bg-[#101419]/95 p-5 text-[#ece7dd] shadow-2xl">
+            <div className="mb-3.5 flex items-center justify-between border-b border-[#2a3239] pb-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onCancelMultiplayer();
+                  setView('main');
+                }}
+                className="flex items-center gap-1 font-mono text-[11px] uppercase tracking-wider text-[#9ba6b0] hover:text-white cursor-pointer"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                Back
+              </button>
+              <span className="font-mono text-xs font-bold uppercase tracking-[0.22em] text-[#e2b368]">
+                Frontier Multiplayer
+              </span>
+              <span className="font-mono text-[10px] text-[#7fb888]">20 Hz CO-OP</span>
+            </div>
+
+            {/* Player Identity: Callsign + 8-Color Frontier Outfit Picker */}
+            <div className="mb-3.5 grid grid-cols-1 gap-3 border border-[#2b333b] bg-[#141a20] p-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="mp-player-name"
+                  className="mb-1 flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#d9a95f]"
+                >
+                  <User className="h-3.5 w-3.5" />
+                  Survivor Name
+                </label>
+                <input
+                  id="mp-player-name"
+                  type="text"
+                  maxLength={20}
+                  value={mpProfile.playerName}
+                  onChange={(e) => updateMpName(e.target.value)}
+                  placeholder="Callsign"
+                  className="w-full border border-[#3c464f] bg-[#0d1115] px-2.5 py-1.5 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#9ba6b0]">
+                  Jacket &amp; Helmet Color
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {PLAYER_OUTFIT_COLORS.map((c) => {
+                    const active = mpProfile.outfitHex === c.hex;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={c.label}
+                        aria-label={c.label}
+                        onClick={() => updateMpOutfit(c.hex)}
+                        className={`h-6 w-6 border transition-transform cursor-pointer ${
+                          active
+                            ? 'scale-110 border-[#f4e4bf] ring-1 ring-[#d4a259]'
+                            : 'border-[#252c33] hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: c.css }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Mode Tabs: Connect to Server / Start Server (Host) */}
+            <div className="mb-3 grid grid-cols-2 border border-[#3a434c]">
+              <button
+                type="button"
+                onClick={() => setMpTab('connect')}
+                className={`flex items-center justify-center gap-1.5 py-2 font-mono text-[11px] font-bold uppercase tracking-wider cursor-pointer ${
+                  mpTab === 'connect'
+                    ? 'bg-[#c68b3e] text-[#111417]'
+                    : 'bg-[#12171c] text-[#9faab3] hover:text-white'
+                }`}
+              >
+                <Wifi className="h-3.5 w-3.5" />
+                Connect to Server
+              </button>
+              <button
+                type="button"
+                onClick={() => setMpTab('host')}
+                className={`flex items-center justify-center gap-1.5 py-2 font-mono text-[11px] font-bold uppercase tracking-wider cursor-pointer ${
+                  mpTab === 'host'
+                    ? 'bg-[#c68b3e] text-[#111417]'
+                    : 'bg-[#12171c] text-[#9faab3] hover:text-white'
+                }`}
+              >
+                <Server className="h-3.5 w-3.5" />
+                Start Server (Host)
+              </button>
+            </div>
+
+            {mpTab === 'connect' ? (
+              <div className="space-y-3 border border-[#2b333b] bg-[#141a20] p-3.5">
+                <div>
+                  <label
+                    htmlFor="mp-server-addr"
+                    className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]"
+                  >
+                    Server Address (host:port or ws://...)
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="mp-server-addr"
+                      type="text"
+                      value={mpAddress}
+                      onChange={(e) => setMpAddress(e.target.value)}
+                      placeholder="localhost:3000"
+                      className="flex-1 border border-[#3c464f] bg-[#0d1115] px-2.5 py-2 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={mpStatus === 'connecting'}
+                      onClick={() => handleConnectMp()}
+                      className="border border-[#e3b469] bg-[#c88c3e] px-4 py-2 font-mono text-xs font-black uppercase tracking-wider text-[#111518] hover:bg-[#dba050] disabled:opacity-60 cursor-pointer"
+                    >
+                      {mpStatus === 'connecting' ? 'Joining...' : 'Connect'}
+                    </button>
+                  </div>
+                </div>
+
+                {mpProfile.recentAddresses.length > 0 && (
+                  <div>
+                    <div className="mb-1 font-mono text-[10px] uppercase tracking-wider text-[#7f8c97]">
+                      Recent Servers
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {mpProfile.recentAddresses.map((addr) => (
+                        <button
+                          key={addr}
+                          type="button"
+                          onClick={() => setMpAddress(addr)}
+                          className="border border-[#36414b] bg-[#0f1419] px-2 py-1 font-mono text-[10px] text-[#c7d1d9] hover:border-[#d4a259] hover:text-white cursor-pointer"
+                        >
+                          {addr}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3 border border-[#2b333b] bg-[#141a20] p-3.5">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]">
+                      World Name
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={28}
+                      value={worldName}
+                      onChange={(e) => setWorldName(e.target.value)}
+                      className="w-full border border-[#3c464f] bg-[#0d1115] px-2.5 py-1.5 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]">
+                      Starting Biome
+                    </label>
+                    <select
+                      value={startingBiome}
+                      onChange={(e) => setStartingBiome(e.target.value as BiomeId)}
+                      className="w-full border border-[#3c464f] bg-[#0d1115] px-2 py-1.5 font-mono text-xs text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                    >
+                      {BIOME_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]">
+                      Starting Weather
+                    </label>
+                    <select
+                      value={weatherPreset}
+                      onChange={(e) => setWeatherPreset(e.target.value as WeatherPreset)}
+                      className="w-full border border-[#3c464f] bg-[#0d1115] px-2 py-1.5 font-mono text-[11px] text-[#f0ece3] focus:border-[#d4a259] focus:outline-none"
+                    >
+                      {CLIMATE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]">
+                      Mode
+                    </label>
+                    <div className="grid grid-cols-2 border border-[#3a434c]">
+                      <button
+                        type="button"
+                        onClick={() => setPlayMode('survival')}
+                        className={`py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer ${
+                          playMode === 'survival' ? 'bg-[#c68b3e] text-[#111417]' : 'bg-[#0d1115] text-[#9faab3]'
+                        }`}
+                      >
+                        Survival
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPlayMode('creative')}
+                        className={`py-1.5 font-mono text-[10px] font-bold uppercase cursor-pointer ${
+                          playMode === 'creative' ? 'bg-[#c68b3e] text-[#111417]' : 'bg-[#0d1115] text-[#9faab3]'
+                        }`}
+                      >
+                        Creative
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={mpHostStarting || mpStatus === 'connecting'}
+                  onClick={handleStartHostServer}
+                  className="flex w-full items-center justify-center gap-2 border border-[#e3b469] bg-[#c88c3e] py-2.5 font-mono text-xs font-black uppercase tracking-[0.18em] text-[#111518] hover:bg-[#dba050] disabled:opacity-60 cursor-pointer"
+                >
+                  <Server className="h-4 w-4" />
+                  {mpHostStarting ? 'Starting Server...' : 'Start Server & Host'}
+                </button>
+
+                {(mpHostedJoin || mpJoinAddress) && (
+                  <div className="flex items-center justify-between border border-[#3b5240] bg-[#142117] px-3 py-2 font-mono text-[11px] text-[#bfe5c3]">
+                    <span>Join Address: {mpHostedJoin || mpJoinAddress}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleCopyAddress(mpHostedJoin || mpJoinAddress)}
+                      className="flex items-center gap-1 border border-[#4e6f54] bg-[#1d3021] px-2 py-0.5 text-[10px] uppercase text-[#e4f7e6] hover:bg-[#27402c] cursor-pointer"
+                    >
+                      {mpCopied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+                      {mpCopied ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                )}
+
+                {mpHostError && (
+                  <div className="flex items-start gap-2 border border-[#7c403a] bg-[#241414] px-3 py-2 font-mono text-[11px] leading-relaxed text-[#f0b4ae]">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#e07065]" />
+                    <span>{mpHostError}</span>
+                  </div>
+                )}
+
+                <div className="font-mono text-[10px] text-[#7f8c97]">
+                  Local server command: <span className="text-[#d9a95f]">npm run server</span> (default port 3000).
+                </div>
+              </div>
+            )}
+
+            {/* Live Connection Status Banner + Retry/Back */}
+            {(mpStatus !== 'idle' || mpStatusDetail) && (
+              <div
+                className={`mt-3 flex items-center justify-between gap-2 border px-3 py-2 font-mono text-[11px] ${
+                  mpStatus === 'connected'
+                    ? 'border-[#4e7a55] bg-[#142417] text-[#c8eccb]'
+                    : mpStatus === 'error' || mpStatus === 'disconnected'
+                      ? 'border-[#7c403a] bg-[#241414] text-[#f0b4ae]'
+                      : 'border-[#5a4e36] bg-[#1f1a11] text-[#edd39b]'
+                }`}
+              >
+                <span className="truncate">{mpStatusDetail || mpStatus}</span>
+                {(mpStatus === 'error' || mpStatus === 'disconnected') && (
+                  <button
+                    type="button"
+                    onClick={() => handleConnectMp()}
+                    className="flex shrink-0 items-center gap-1 border border-[#a85f56] bg-[#361d1b] px-2.5 py-1 text-[10px] font-bold uppercase text-[#fae0dd] hover:bg-[#492724] cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Retry
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 

@@ -15,7 +15,27 @@ export type GameMode = 'title' | 'playing' | 'paused' | 'dead';
 export type PlayMode = 'survival' | 'creative';
 export type DifficultyMode = 'scavenger' | 'frontier' | 'hardcore';
 
-export type GraphicsPreset = 'performance' | 'balanced' | 'high';
+export type GraphicsPreset = 'low' | 'medium' | 'high' | 'ultra';
+
+export interface LoadingProgress {
+  stage: string;
+  detail: string;
+  progress: number; // 0..100
+  done: boolean;
+}
+
+export interface PerfStats {
+  fps: number;
+  frameMs: number;
+  drawCalls: number;
+  triangles: number;
+  chunkRebuilds: number;
+  dirtyChunks: number;
+  loadedChunks: number;
+  activeLights: number;
+  preset: GraphicsPreset;
+  pingMs?: number;
+}
 
 export interface GameSettings {
   fov: number; // 65..105
@@ -211,4 +231,9 @@ export interface HudSnapshot {
   characterName: string;
   worldName: string;
   worldSeed: number;
+  mpConnected?: boolean;
+  mpPingMs?: number;
+  mpPlayerCount?: number;
+  mpJoinAddress?: string;
+  mpSleepStatus?: { sleeping: number; total: number } | null;
 }

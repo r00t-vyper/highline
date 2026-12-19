@@ -24,6 +24,9 @@ export class HighlineAudio {
   private outdoorWetGain: GainNode | null = null;
   private indoorWetGain: GainNode | null = null;
   private caveWetGain: GainNode | null = null;
+  private reverbSendBuses: GainNode[] = [];
+  private activeSfxVoices = 0;
+  private readonly maxActiveSfxVoices = 18;
 
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
@@ -132,6 +135,16 @@ export class HighlineAudio {
         this.caveWetGain.gain.value = 0.0;
         this.caveReverb.connect(this.caveWetGain).connect(this.masterGain);
 
+        // 4 pooled reverb send buses (0.25, 0.50, 0.75, 0.95) eliminate per-SFX GainNode leaks to 3 convolvers!
+        this.reverbSendBuses = [0.25, 0.5, 0.75, 0.95].map((amt) => {
+          const g = this.ctx!.createGain();
+          g.gain.value = amt;
+          g.connect(this.outdoorReverb!);
+          g.connect(this.indoorReverb!);
+          g.connect(this.caveReverb!);
+          return g;
+        });
+
         const windSrc = this.ctx.createBufferSource();
         windSrc.buffer = this.noiseBuffer;
         windSrc.loop = true;
@@ -173,17 +186,23 @@ export class HighlineAudio {
 
   private routeSfx(node: AudioNode, reverbSend = 0.45): void {
     if (!this.ctx || !this.dryBus) return;
-    node.connect(this.dryBus);
-    if (reverbSend > 0 && this.outdoorReverb && this.indoorReverb) {
-      const send = this.ctx.createGain();
-      send.gain.value = reverbSend;
-      node.connect(send);
-      send.connect(this.outdoorReverb);
-      send.connect(this.indoorReverb);
-      if (this.caveReverb) {
-        send.connect(this.caveReverb);
+    if (this.activeSfxVoices >= this.maxActiveSfxVoices) {
+      // Softly shed excess overlapping foley voices so rapid gunfire/footsteps never stall Web Audio
+      if (node instanceof GainNode) {
+        try { node.gain.value = 0; } catch { /* ignore */ }
       }
+      return;
     }
+    this.activeSfxVoices++;
+    node.connect(this.dryBus);
+    if (reverbSend > 0 && this.reverbSendBuses.length === 4) {
+      const idx = reverbSend < 0.36 ? 0 : reverbSend < 0.62 ? 1 : reverbSend < 0.84 ? 2 : 3;
+      node.connect(this.reverbSendBuses[idx]);
+    }
+    window.setTimeout(() => {
+      try { node.disconnect(); } catch { /* already disconnected */ }
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+    }, 2600);
   }
 
   setCaveAcoustics(inCave: boolean): void {

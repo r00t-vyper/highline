@@ -624,10 +624,101 @@ const RANCH_NAMES = [
   'Split Rail Barn',
 ];
 
+export type StructureSiteKind = LandmarkPlacement['kind'] | 'crash';
+
+export const STRUCTURE_SHORE_BUFFER_VX = 12; // 6.0m dry shoreline bank beyond every pad + 4-voxel apron
+export const DRY_RIVER_FACTOR_MIN = 0.145; // generous bank outside carved river channel (0.115)
+export const DRY_CREEK_FACTOR_MIN = 0.062; // generous bank outside carved creek channel (0.048)
+export const DRY_HEIGHT_MIN_VY = WATER_LEVEL_VY + 2; // >= 1.0m dry elevation above WATER_LEVEL_VY
+
+/**
+ * Authoritative voxel footprint bounds relative to (vx, vz) for every structure spawner,
+ * INCLUDING leveled pads, side sheds, underground reactor halls, and the 4-voxel feathered apron.
+ */
+export function getStructureFootprintBounds(kind: StructureSiteKind): {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+} {
+  switch (kind) {
+    case 'crash':
+      return { minX: -14, maxX: 14, minZ: -14, maxZ: 14 };
+    case 'watchtower':
+      return { minX: -9, maxX: 9, minZ: -9, maxZ: 9 };
+    case 'ranch_farm':
+      // Red barn pad [vx-38..vx-21], ranch cabin + shed [vx+2..vx+26], apron +4
+      return { minX: -42, maxX: 30, minZ: -18, maxZ: 16 };
+    case 'frontier_town':
+      return { minX: -44, maxX: 44, minZ: -30, maxZ: 30 };
+    case 'ranger_cabin':
+      return { minX: -11, maxX: 11, minZ: -11, maxZ: 14 };
+    case 'uranium_mine':
+      // Adit pad [-4..4, -5..2] + subterranean Continuity Vault Reactor Hall extending to mZ-22, apron +4
+      return { minX: -10, maxX: 10, minZ: -26, maxZ: 6 };
+    case 'weed_farm':
+      return { minX: -16, maxX: 16, minZ: -14, maxZ: 14 };
+    case 'campsite':
+      return { minX: -11, maxX: 11, minZ: -11, maxZ: 11 };
+    case 'grain_silo':
+      return { minX: -11, maxX: 11, minZ: -11, maxZ: 11 };
+    case 'trailer_park':
+      return { minX: -24, maxX: 24, minZ: -20, maxZ: 20 };
+    case 'suburb':
+      return { minX: -36, maxX: 36, minZ: -30, maxZ: 30 };
+    case 'vault_bunker':
+      // Surface hatch/shed + underground steel chamber [hatchVx-6..hatchVx+7, hatchVz-5..hatchVz+7], apron +4
+      return { minX: -10, maxX: 11, minZ: -9, maxZ: 11 };
+    case 'ambulance':
+      return { minX: -9, maxX: 9, minZ: -9, maxZ: 9 };
+  }
+}
+
+export function isDryTerrainPoint(px: number, pz: number, seed = activeWorldSeed): boolean {
+  if (sampleRiverFactor(px, pz, seed) < DRY_RIVER_FACTOR_MIN) return false;
+  const h = sampleInfiniteTerrainHeightVy(px, pz, seed);
+  if (h < DRY_HEIGHT_MIN_VY) return false;
+  // Creeks carve only when h < WATER_LEVEL_VY + 9.5; guard generously below WATER_LEVEL_VY + 10.5
+  if (h < WATER_LEVEL_VY + 10.5 && sampleCreekFactor(px, pz, seed) < DRY_CREEK_FACTOR_MIN) return false;
+  return true;
+}
+
+/**
+ * Densely checks a structure's true padded footprint plus a generous shoreline buffer against
+ * WATER_LEVEL_VY, lakes/low basins, rivers, and carved creeks.
+ */
+export function isStructureFootprintDry(
+  vx: number,
+  vz: number,
+  kind: StructureSiteKind,
+  seed = activeWorldSeed,
+  shoreBufferVx = STRUCTURE_SHORE_BUFFER_VX,
+): boolean {
+  const b = getStructureFootprintBounds(kind);
+  const minX = vx + b.minX - shoreBufferVx;
+  const maxX = vx + b.maxX + shoreBufferVx;
+  const minZ = vz + b.minZ - shoreBufferVx;
+  const maxZ = vz + b.maxZ + shoreBufferVx;
+  const step = 4;
+  if (!isDryTerrainPoint(vx, vz, seed)) return false;
+  for (let z = minZ; z <= maxZ; z += step) {
+    for (let x = minX; x <= maxX; x += step) {
+      if (!isDryTerrainPoint(x, z, seed)) return false;
+    }
+    if (!isDryTerrainPoint(maxX, z, seed)) return false;
+  }
+  for (let x = minX; x <= maxX; x += step) {
+    if (!isDryTerrainPoint(x, maxZ, seed)) return false;
+  }
+  if (!isDryTerrainPoint(maxX, maxZ, seed)) return false;
+  return true;
+}
+
 const cell0LandmarkCache = new Map<number, LandmarkPlacement[]>();
 function getCachedCoreLandmarks(seed: number): LandmarkPlacement[] {
   let cached = cell0LandmarkCache.get(seed);
   if (!cached) {
+    if (cell0LandmarkCache.size > 16) cell0LandmarkCache.clear();
     cached = computeCellLandmarks(0, 0, seed);
     cell0LandmarkCache.set(seed, cached);
   }
@@ -637,35 +728,8 @@ function getCachedCoreLandmarks(seed: number): LandmarkPlacement[] {
 function computeCellLandmarks(cellX: number, cellZ: number, seed: number): LandmarkPlacement[] {
   const out: LandmarkPlacement[] = [];
 
-  const isDrySite = (vx: number, vz: number, radiusVx: number): boolean => {
-    // Densely sample full square footprint + apron buffer (corners, edges, interior & center)
-    // so NO lake, low basin, river, or carved creek can EVER intersect a building or yard!
-    const padR = radiusVx + 6;
-    const step = 4;
-    const minX = vx - padR;
-    const maxX = vx + padR;
-    const minZ = vz - padR;
-    const maxZ = vz + padR;
-    const isDryPoint = (px: number, pz: number): boolean => {
-      if (sampleRiverFactor(px, pz, seed) < 0.125) return false;
-      const h = sampleInfiniteTerrainHeightVy(px, pz, seed);
-      if (h <= WATER_LEVEL_VY + 1) return false;
-      if (h < WATER_LEVEL_VY + 10 && sampleCreekFactor(px, pz, seed) < 0.056) return false;
-      return true;
-    };
-    if (!isDryPoint(vx, vz)) return false;
-    for (let z = minZ; z <= maxZ; z += step) {
-      for (let x = minX; x <= maxX; x += step) {
-        if (!isDryPoint(x, z)) return false;
-      }
-      if (!isDryPoint(maxX, z)) return false;
-    }
-    for (let x = minX; x <= maxX; x += step) {
-      if (!isDryPoint(x, maxZ)) return false;
-    }
-    if (!isDryPoint(maxX, maxZ)) return false;
-    return true;
-  };
+  const isDrySite = (vx: number, vz: number, kind: LandmarkPlacement['kind']): boolean =>
+    isStructureFootprintDry(vx, vz, kind, seed, STRUCTURE_SHORE_BUFFER_VX);
 
   // Fixed isolated wilderness anchor for the opening Plane Crash clearing
   const CRASH_BASE_VX = 120;
@@ -775,26 +839,26 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
       },
     ];
 
-    const fitsCleanly = (vx: number, vz: number, radiusVx: number): boolean => {
+    const fitsCleanly = (vx: number, vz: number, radiusVx: number, kind: LandmarkPlacement['kind']): boolean => {
       if (Math.hypot(vx - CRASH_BASE_VX, vz - CRASH_BASE_VZ) < MIN_CRASH_SEPARATION_VX) return false;
       for (const prev of out) {
         if (Math.hypot(vx - prev.vx, vz - prev.vz) < radiusVx + prev.radiusVx + 28) return false;
       }
-      return isDrySite(vx, vz, radiusVx);
+      return isDrySite(vx, vz, kind);
     };
 
     for (const c of candidates) {
       let chosenVx = c.vx;
       let chosenVz = c.vz;
-      let found = fitsCleanly(chosenVx, chosenVz, c.radiusVx);
+      let found = fitsCleanly(chosenVx, chosenVz, c.radiusVx, c.kind);
       if (!found) {
         // Wide spiral search outward for a strictly dry, non-overlapping site
-        for (let ring = 14; ring <= 420 && !found; ring += 14) {
-          for (let a = 0; a < 20; a++) {
-            const ang = (a / 20) * Math.PI * 2;
+        for (let ring = 14; ring <= 520 && !found; ring += 14) {
+          for (let a = 0; a < 24; a++) {
+            const ang = (a / 24) * Math.PI * 2;
             const tx = Math.round(c.vx + Math.cos(ang) * ring);
             const tz = Math.round(c.vz + Math.sin(ang) * ring);
-            if (fitsCleanly(tx, tz, c.radiusVx)) {
+            if (fitsCleanly(tx, tz, c.radiusVx, c.kind)) {
               chosenVx = tx;
               chosenVz = tz;
               found = true;
@@ -803,7 +867,7 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
           }
         }
       }
-      if (!found) continue; // Never dump a landmark into a lake, river, or overlapping footprint!
+      if (!found) continue; // Never fall back to placing a landmark on or over water!
       out.push({
         key: c.key,
         kind: c.kind,
@@ -840,23 +904,28 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
     return true;
   };
 
-  const findOuterDrySite = (startVx: number, startVz: number, radiusVx: number): { vx: number; vz: number } | null => {
+  const findOuterDrySite = (
+    startVx: number,
+    startVz: number,
+    radiusVx: number,
+    kind: LandmarkPlacement['kind'],
+  ): { vx: number; vz: number } | null => {
     if (
       Math.hypot(startVx - CRASH_BASE_VX, startVz - CRASH_BASE_VZ) >= MIN_CRASH_SEPARATION_VX + 24 &&
       clearsCoreLandmarks(startVx, startVz, radiusVx) &&
-      isDrySite(startVx, startVz, radiusVx)
+      isDrySite(startVx, startVz, kind)
     ) {
       return { vx: startVx, vz: startVz };
     }
-    for (let ring = 18; ring <= 162; ring += 18) {
-      for (let a = 0; a < 12; a++) {
-        const ang = (a / 12) * Math.PI * 2;
+    for (let ring = 18; ring <= 252; ring += 18) {
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
         const tx = Math.round(startVx + Math.cos(ang) * ring);
         const tz = Math.round(startVz + Math.sin(ang) * ring);
         if (
           Math.hypot(tx - CRASH_BASE_VX, tz - CRASH_BASE_VZ) >= MIN_CRASH_SEPARATION_VX + 24 &&
           clearsCoreLandmarks(tx, tz, radiusVx) &&
-          isDrySite(tx, tz, radiusVx)
+          isDrySite(tx, tz, kind)
         ) {
           return { vx: tx, vz: tz };
         }
@@ -1004,8 +1073,8 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
     }
   }
 
-  // Validate using the chosen landmark's TRUE radiusVx + apron against lakes, rivers, and creeks!
-  const drySpot = findOuterDrySite(baseVx, baseVz, chosen.radiusVx);
+  // Validate using the chosen landmark's TRUE footprint + generous shoreline buffer against lakes, rivers, and creeks!
+  const drySpot = findOuterDrySite(baseVx, baseVz, chosen.radiusVx, chosen.kind);
   if (drySpot) {
     out.push({
       ...chosen,
@@ -1015,7 +1084,7 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
       cellZ,
     });
   } else if (chosen.kind !== 'campsite') {
-    const campSpot = findOuterDrySite(baseVx + 44, baseVz + 30, 9);
+    const campSpot = findOuterDrySite(baseVx + 44, baseVz + 30, 9, 'campsite');
     if (campSpot) {
       out.push({
         key: `${cellX},${cellZ}:camp`,
@@ -1120,35 +1189,37 @@ export function generateWyomingWorld(
     return res;
   };
 
-  // Plane Crash opening clearing sits isolated in its own wilderness clearing (>= 83m from every building!)
-  const isCrashSiteDry = (cx: number, cz: number): boolean => {
-    for (let dz = -18; dz <= 18; dz += 6) {
-      for (let dx = -18; dx <= 18; dx += 6) {
-        const px = cx + dx;
-        const pz = cz + dz;
-        if (sampleRiverFactor(px, pz, effSeed) < 0.145) return false;
-        if (sampleCreekFactor(px, pz, effSeed) < 0.062) return false;
-        if (sampleInfiniteTerrainHeightVy(px, pz, effSeed) <= WATER_LEVEL_VY + 1) return false;
-      }
-    }
-    return true;
-  };
+  // Plane Crash opening clearing sits isolated on guaranteed dry high ground with full shoreline buffer!
   let crashClearVx = 120;
   let crashClearVz = 120;
-  if (!isCrashSiteDry(crashClearVx, crashClearVz)) {
-    for (let r = 6; r <= 72; r += 6) {
-      let foundDry = false;
-      for (let a = 0; a < 12; a++) {
-        const tx = Math.round(120 + Math.cos((a / 12) * Math.PI * 2) * r);
-        const tz = Math.round(120 + Math.sin((a / 12) * Math.PI * 2) * r);
-        if (isCrashSiteDry(tx, tz)) {
+  if (!isStructureFootprintDry(crashClearVx, crashClearVz, 'crash', effSeed, STRUCTURE_SHORE_BUFFER_VX)) {
+    let foundDry = false;
+    for (let r = 8; r <= 440 && !foundDry; r += 8) {
+      for (let a = 0; a < 16; a++) {
+        const tx = Math.round(120 + Math.cos((a / 16) * Math.PI * 2) * r);
+        const tz = Math.round(120 + Math.sin((a / 16) * Math.PI * 2) * r);
+        if (isStructureFootprintDry(tx, tz, 'crash', effSeed, STRUCTURE_SHORE_BUFFER_VX)) {
           crashClearVx = tx;
           crashClearVz = tz;
           foundDry = true;
           break;
         }
       }
-      if (foundDry) break;
+    }
+    if (!foundDry) {
+      // Wide deterministic fallback grid search — NEVER place the plane crash on or near water!
+      for (let ring = 460; ring <= 1200 && !foundDry; ring += 20) {
+        for (let a = 0; a < 24; a++) {
+          const tx = Math.round(120 + Math.cos((a / 24) * Math.PI * 2) * ring);
+          const tz = Math.round(120 + Math.sin((a / 24) * Math.PI * 2) * ring);
+          if (isStructureFootprintDry(tx, tz, 'crash', effSeed, STRUCTURE_SHORE_BUFFER_VX)) {
+            crashClearVx = tx;
+            crashClearVz = tz;
+            foundDry = true;
+            break;
+          }
+        }
+      }
     }
   }
   reservedFootprints.push({
@@ -2263,11 +2334,12 @@ export function generateWyomingWorld(
     for (const lm of nearby) {
       if (placedLandmarks.has(lm.key)) continue;
       if (Math.hypot(centerVx - lm.vx, centerVz - lm.vz) <= lm.radiusVx + 28) {
+        const b = getStructureFootprintBounds(lm.kind);
         // Authoritative 2D Reserved Footprint Registry check — prevents ANY overlapping structures or ambulances inside buildings!
-        const fpX0 = lm.vx - lm.radiusVx - 4;
-        const fpZ0 = lm.vz - lm.radiusVx - 4;
-        const fpX1 = lm.vx + lm.radiusVx + 4;
-        const fpZ1 = lm.vz + lm.radiusVx + 4;
+        const fpX0 = lm.vx + b.minX - 2;
+        const fpZ0 = lm.vz + b.minZ - 2;
+        const fpX1 = lm.vx + b.maxX + 2;
+        const fpZ1 = lm.vz + b.maxZ + 2;
         let collides = false;
         for (const fp of reservedFootprints) {
           if (fpX0 <= fp.x1 && fpX1 >= fp.x0 && fpZ0 <= fp.z1 && fpZ1 >= fp.z0) {
@@ -2277,18 +2349,16 @@ export function generateWyomingWorld(
         }
         placedLandmarks.add(lm.key);
         if (collides) continue;
+        // Defense-in-depth stamp-time dry check: never stamp a structure onto or over water!
+        if (!isStructureFootprintDry(lm.vx, lm.vz, lm.kind, effSeed, 0)) continue;
         reservedFootprints.push({ x0: fpX0, z0: fpZ0, x1: fpX1, z1: fpZ1, key: lm.key });
 
-        // Pre-generate EVERY chunk column overlapping this landmark + apron BEFORE stamping,
+        // Pre-generate EVERY chunk column overlapping this landmark's true footprint + apron BEFORE stamping,
         // guaranteeing later streaming chunks NEVER backfill dirt/clay inside house interiors!
-        const footprintPad =
-          lm.kind === 'ranch_farm' || lm.kind === 'frontier_town' || lm.kind === 'suburb'
-            ? lm.radiusVx + 20
-            : lm.radiusVx + 12;
-        const minCx = Math.floor((lm.vx - footprintPad) / SUBCHUNK_SIZE);
-        const maxCx = Math.floor((lm.vx + footprintPad) / SUBCHUNK_SIZE);
-        const minCz = Math.floor((lm.vz - footprintPad) / SUBCHUNK_SIZE);
-        const maxCz = Math.floor((lm.vz + footprintPad) / SUBCHUNK_SIZE);
+        const minCx = Math.floor((lm.vx + b.minX - 4) / SUBCHUNK_SIZE);
+        const maxCx = Math.floor((lm.vx + b.maxX + 4) / SUBCHUNK_SIZE);
+        const minCz = Math.floor((lm.vz + b.minZ - 4) / SUBCHUNK_SIZE);
+        const maxCz = Math.floor((lm.vz + b.maxZ + 4) / SUBCHUNK_SIZE);
         for (let tcz = minCz; tcz <= maxCz; tcz++) {
           for (let tcx = minCx; tcx <= maxCx; tcx++) {
             if (!world.isColumnGenerated(tcx, tcz)) {

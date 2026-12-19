@@ -1,16 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlockPickerModal } from './components/BlockPickerModal';
 import { FieldKitDrawer } from './components/FieldKitDrawer';
+import { LoadingOverlay } from './components/LoadingOverlay';
 import { LootContainerModal } from './components/LootContainerModal';
+import { PerfOverlay } from './components/PerfOverlay';
 import { PlayingHud } from './components/PlayingHud';
 import { QuestNotepadModal } from './components/QuestNotepadModal';
 import { ScopeOverlay } from './components/ScopeOverlay';
 import { DeathModal, NpcDialogueModal, PauseModal } from './components/StatusModals';
-import { StartDeploymentConfig, TitleScreen } from './components/TitleScreen';
+import { StartDeploymentConfig, TitleScreen, type MultiplayerConnectRequest } from './components/TitleScreen';
 import { WorldMapModal } from './components/WorldMapModal';
 import { HighlineGameEngine } from './engine/gameEngine';
+import type { MpConnectionStatus } from './engine/mpClient';
 import { SavedCharacterProfile, SavedWorldSlot } from './sim/saves';
-import { GameSettings, HudSnapshot, DEFAULT_GAME_SETTINGS } from './sim/uiTypes';
+import {
+  GameSettings,
+  HudSnapshot,
+  LoadingProgress,
+  PerfStats,
+  DEFAULT_GAME_SETTINGS,
+} from './sim/uiTypes';
 
 type OverlayKind = 'none' | 'map' | 'notepad' | 'drawer' | 'blocks';
 
@@ -24,6 +33,16 @@ export default function App() {
   const [savedCharacters, setSavedCharacters] = useState<SavedCharacterProfile[]>([]);
   const [savedWorlds, setSavedWorlds] = useState<SavedWorldSlot[]>([]);
   const [muted, setMuted] = useState(false);
+  const [loading, setLoading] = useState<LoadingProgress>({
+    stage: 'Engine & shaders',
+    detail: 'Starting Highline Valley...',
+    progress: 5,
+    done: false,
+  });
+  const [perfStats, setPerfStats] = useState<PerfStats | null>(null);
+  const [mpStatus, setMpStatus] = useState<MpConnectionStatus>('idle');
+  const [mpStatusDetail, setMpStatusDetail] = useState('');
+  const [mpJoinAddress, setMpJoinAddress] = useState('');
 
   const refreshSaveLists = useCallback(() => {
     const engine = engineRef.current;
@@ -66,6 +85,8 @@ export default function App() {
         });
       },
       autostart,
+      (p) => setLoading(p),
+      (s) => setPerfStats(s.fps < 0 ? null : s),
     );
 
     engineRef.current = engine;
@@ -134,9 +155,35 @@ export default function App() {
 
   const handleReturnToTitle = useCallback(() => {
     setActiveOverlay('none');
+    setMpStatus('idle');
+    setMpStatusDetail('');
     engineRef.current?.returnToTitle();
     refreshSaveLists();
   }, [refreshSaveLists]);
+
+  const handleConnectMultiplayer = useCallback((req: MultiplayerConnectRequest) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    setActiveOverlay('none');
+    setMpJoinAddress(req.joinLabel || req.address);
+    engine.connectMultiplayer({
+      address: req.address,
+      playerName: req.playerName,
+      outfitHex: req.outfitHex,
+      playMode: req.playMode,
+      joinLabel: req.joinLabel,
+      onStatus: (status, detail) => {
+        setMpStatus(status);
+        setMpStatusDetail(detail ?? '');
+      },
+    });
+  }, []);
+
+  const handleCancelMultiplayer = useCallback(() => {
+    engineRef.current?.disconnectMultiplayer(false);
+    setMpStatus('idle');
+    setMpStatusDetail('');
+  }, []);
 
   const handleToggleMute = useCallback(() => {
     const engine = engineRef.current;
@@ -188,11 +235,16 @@ export default function App() {
           settings={settings}
           savedCharacters={savedCharacters}
           savedWorlds={savedWorlds}
+          mpStatus={mpStatus}
+          mpStatusDetail={mpStatusDetail}
+          mpJoinAddress={mpJoinAddress}
           onUpdateSettings={handleUpdateSettings}
           onToggleFullscreen={handleToggleFullscreen}
           onDeleteCharacter={handleDeleteCharacter}
           onDeleteWorld={handleDeleteWorld}
           onStartGame={handleStartGame}
+          onConnectMultiplayer={handleConnectMultiplayer}
+          onCancelMultiplayer={handleCancelMultiplayer}
         />
       )}
 
@@ -347,6 +399,7 @@ export default function App() {
           onSaveCharacter={handleSaveCharacter}
           onSaveWorld={handleSaveWorld}
           onReturnToTitle={handleReturnToTitle}
+          onDisconnectMultiplayer={handleReturnToTitle}
         />
       )}
 
@@ -358,6 +411,12 @@ export default function App() {
           onReturnToTitle={handleReturnToTitle}
         />
       )}
+
+      {/* Toggleable F3 Performance Diagnostics */}
+      <PerfOverlay stats={perfStats} />
+
+      {/* Staged Progress Loading Screen */}
+      <LoadingOverlay loading={loading} />
     </main>
   );
 }

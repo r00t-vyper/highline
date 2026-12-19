@@ -201,22 +201,20 @@ export class WyomingSkyAndClouds {
     this.skyMesh.frustumCulled = false;
     scene.add(this.skyMesh);
 
-    this.cloudTopMat = new THREE.MeshStandardMaterial({
+    this.cloudTopMat = new THREE.MeshLambertMaterial({
       color: 0xdadcd8,
-      roughness: 0.95,
-      metalness: 0.0,
       transparent: true,
       opacity: 0.86,
+      depthWrite: false,
       fog: true,
-    });
-    this.cloudBaseMat = new THREE.MeshStandardMaterial({
+    }) as unknown as THREE.MeshStandardMaterial;
+    this.cloudBaseMat = new THREE.MeshLambertMaterial({
       color: 0x6c7a86,
-      roughness: 0.98,
-      metalness: 0.0,
       transparent: true,
       opacity: 0.78,
+      depthWrite: false,
       fog: true,
-    });
+    }) as unknown as THREE.MeshStandardMaterial;
 
     const cloudCount = 24;
     let totalTop = 0;
@@ -274,6 +272,8 @@ export class WyomingSkyAndClouds {
     this.cloudTopInst.castShadow = false;
     this.cloudBaseInst.receiveShadow = false;
     this.cloudTopInst.receiveShadow = false;
+    this.cloudBaseInst.renderOrder = -2;
+    this.cloudTopInst.renderOrder = -1;
     this.cloudGroup.add(this.cloudBaseInst, this.cloudTopInst);
     this.flushCloudInstances();
 

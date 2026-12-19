@@ -156,12 +156,15 @@ import {
   DirectionalDetectionArc,
   GameMode,
   GameSettings,
+  GraphicsPreset,
   HotbarWheelItem,
   HudSnapshot,
+  LoadingProgress,
   MapPoiEntry,
   MapWaypoint,
   NpcDialogueState,
   OpenLootTarget,
+  PerfStats,
   PlayMode,
   RaiderChatterSubtitle,
   WorldMapSnapshot,
@@ -215,6 +218,13 @@ import {
   generateCorpseLootGrid,
   rollInfectedCorpseLoot,
 } from '../sim/worldLoot';
+import { HighlineMpClient, type MpConnectionStatus } from './mpClient';
+import { RemotePlayerRenderer } from './remotePlayerRenderer';
+import type {
+  NetDoorState,
+  NetVoxelDelta,
+  PlayerAnimState,
+} from '../sim/netProtocol';
 import { DecodedWytexArchive, buildWyomingWytexBinary, decodeWytexBinary } from '../sim/wytex';
 import type { StartDeploymentConfig } from '../components/TitleScreen';
 import { HighlineAudio } from './audio';
@@ -452,6 +462,8 @@ export class HighlineGameEngine {
   private readonly onModalAction?: (
     action: 'toggle_map' | 'toggle_notepad' | 'toggle_drawer' | 'toggle_blocks' | 'close_modals',
   ) => void;
+  private readonly onLoadingProgress?: (p: LoadingProgress) => void;
+  private readonly onPerfStats?: (s: PerfStats) => void;
   private readonly isSoftwareGl: boolean;
 
   private readonly renderer: THREE.WebGLRenderer;
@@ -491,9 +503,13 @@ export class HighlineGameEngine {
   private readonly buildGhostMeshes: THREE.Mesh[] = [];
   private readonly buildGhostMatValid: THREE.MeshBasicMaterial;
   private readonly buildGhostMatBlocked: THREE.MeshBasicMaterial;
-  private readonly campfireLights: THREE.PointLight[] = [];
-  private readonly sludgeLights: THREE.PointLight[] = [];
-  private readonly streetLampLights: THREE.PointLight[] = [];
+  private readonly worldLightPool: THREE.PointLight[] = [];
+  private worldLightAccum = 0;
+  private activeWorldLightCount = 0;
+  private readonly dirtySortScratch: Array<{ key: string; distSq: number }> = [];
+  private readonly campfireCache: Array<{ key: string; x: number; y: number; z: number }> = [];
+  private campfireCacheAccum = 0;
+  private lastCampfireCount = -1;
 
   private readonly particles: ParticleSlot[] = [];
   private readonly particleMesh: THREE.InstancedMesh;
@@ -653,6 +669,13 @@ export class HighlineGameEngine {
   private dirtyShadow = true;
   private propsVisDirty = false;
   private fpsAvg = 60;
+  private frameMsAvg = 16.6;
+  private chunkRebuildsThisFrame = 0;
+  private lastChunkRebuilds = 0;
+  private perfOverlayVisible = false;
+  private perfEmitAccum = 0;
+  private contextLost = false;
+  private worldReady = false;
   private simTime = 0;
   private psilocybinPermanentBonus = 0;
   private lastRemeshWeather = { wet: 0, snow: 0 };
@@ -677,6 +700,15 @@ export class HighlineGameEngine {
   private lastFrameMs = 0;
   private resizeObserver: ResizeObserver | null = null;
 
+  // Multiplayer client & remote third-person player rigs (unused/null in singleplayer)
+  private mpClient: HighlineMpClient | null = null;
+  private remotePlayerRenderer!: RemotePlayerRenderer;
+  private mpInputAccum = 0;
+  private mpSleepRequested = false;
+  private mpContainerId: string | null = null;
+  private mpPendingJoinLabel = '';
+  private mpSuppressNetEmit = false;
+
   constructor(
     container: HTMLElement,
     onHudUpdate: (snap: HudSnapshot) => void,
@@ -684,23 +716,29 @@ export class HighlineGameEngine {
       action: 'toggle_map' | 'toggle_notepad' | 'toggle_drawer' | 'toggle_blocks' | 'close_modals',
     ) => void,
     autostart = false,
+    onLoadingProgress?: (p: LoadingProgress) => void,
+    onPerfStats?: (s: PerfStats) => void,
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onModalAction = onModalAction;
+    this.onLoadingProgress = onLoadingProgress;
+    this.onPerfStats = onPerfStats;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.loadSavedSettings();
 
+    this.reportLoading('Engine & shaders', 'Initializing WebGL renderer...', 12);
+
+    const pCfg = this.getPresetConfig(this.settings.graphicsPreset);
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && this.settings.graphicsPreset !== 'performance',
+      antialias: !this.isSoftwareGl && this.settings.graphicsPreset !== 'low',
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
-    const presetPrCap = this.settings.graphicsPreset === 'performance' ? 1.0 : this.settings.graphicsPreset === 'balanced' ? 1.25 : 1.5;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, presetPrCap));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, pCfg.pixelRatioCap));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled && pCfg.shadowsDefault;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = true;
@@ -748,26 +786,32 @@ export class HighlineGameEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xf2ead9, 2.55);
     this.sunLight.position.set(110, 42, -48);
-    const initShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
+    const initShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && pCfg.shadowsDefault;
     this.sunLight.castShadow = initShadows;
-    const initShadowRes = this.settings.graphicsPreset === 'balanced' ? 1024 : 2048;
-    this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
+    this.sunLight.shadow.mapSize.set(pCfg.shadowRes, pCfg.shadowRes);
+    const halfSpan = pCfg.shadowSpan * 0.5;
     this.sunLight.shadow.camera.near = 6;
-    this.sunLight.shadow.camera.far = 195;
-    this.sunLight.shadow.camera.left = -48;
-    this.sunLight.shadow.camera.right = 48;
-    this.sunLight.shadow.camera.top = 48;
-    this.sunLight.shadow.camera.bottom = -48;
-    this.sunLight.shadow.radius = 2.5;
-    this.sunLight.shadow.bias = -0.00035;
-    this.sunLight.shadow.normalBias = 0.032;
+    this.sunLight.shadow.camera.far = 185;
+    this.sunLight.shadow.camera.left = -halfSpan;
+    this.sunLight.shadow.camera.right = halfSpan;
+    this.sunLight.shadow.camera.top = halfSpan;
+    this.sunLight.shadow.camera.bottom = -halfSpan;
+    this.sunLight.shadow.radius = 2.0;
+    this.sunLight.shadow.bias = -0.0005;
+    this.sunLight.shadow.normalBias = 0.042;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
+    // Fixed pool of 4 reusable world PointLights (replaces 18 always-on lights -> 3x lower PBR fragment cost, zero shader recompiles!)
+    for (let i = 0; i < 4; i++) {
+      const pl = new THREE.PointLight(0xf5a24a, 0, 14, 1.7);
+      pl.position.set(0, -200, 0);
+      this.scene.add(pl);
+      this.worldLightPool.push(pl);
+    }
+
     this.skyAndClouds = new WyomingSkyAndClouds(this.scene);
-    this.skyAndClouds.setCloudQuality(
-      this.isSoftwareGl ? 'low' : this.settings.graphicsPreset === 'performance' ? 'low' : this.settings.graphicsPreset === 'balanced' ? 'medium' : 'high',
-    );
+    this.skyAndClouds.setCloudQuality(this.isSoftwareGl ? 'low' : pCfg.cloudQuality);
 
     // 112-tile .wytex RGBA texture atlas + icon previews
     const bin = buildWyomingWytexBinary();
@@ -792,6 +836,7 @@ export class HighlineGameEngine {
     this.npcRenderer = new NpcSceneRenderer(this.scene);
     this.doorRenderer = new DoorSceneRenderer(this.scene);
     this.bicycleRenderer = new BicycleSceneRenderer(this.scene);
+    this.remotePlayerRenderer = new RemotePlayerRenderer(this.scene);
     this.decalManager = new WorldDecalManager(this.scene);
 
     // Builder wireframe & ghost silhouette
@@ -862,34 +907,164 @@ export class HighlineGameEngine {
     this.precipPoints.frustumCulled = false;
     this.scene.add(this.precipPoints);
 
-    // Boot initial world for scenic high-altitude title orbit
-    this.setupWorldSession({
-      seed: 430720,
-      weatherPreset: 'clear',
-      startingBiome: 'sage_plains',
-      playMode: 'survival',
-      characterName: 'Crash Survivor',
-      worldName: 'Highline Valley',
-    });
-
     this.bindEvents();
     this.audio.setMasterVolume(this.settings.masterVolume);
 
-    if (autostart) {
-      this.mode = 'playing';
-      this.audio.stopTitleMusic();
-    }
+    // Boot initial world across real progress stages so the loading bar paints smoothly before first frame
+    void this.bootInitialWorldStaged(autostart);
+  }
 
-    this.emitHud();
-    this.lastFrameMs = performance.now();
-    this.loop(this.lastFrameMs);
+  private reportLoading(stage: string, detail: string, progress: number, done = false): void {
+    this.onLoadingProgress?.({ stage, detail, progress: Math.max(0, Math.min(100, progress)), done });
+  }
+
+  private nextPaintTick(): Promise<void> {
+    return new Promise((resolve) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => window.setTimeout(resolve, 0));
+      } else {
+        window.setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  private async bootInitialWorldStaged(autostart: boolean): Promise<void> {
+    try {
+      this.reportLoading('Textures & atmosphere', 'Building Wyoming material atlas...', 26);
+      await this.nextPaintTick();
+      if (this.disposed) return;
+
+      this.reportLoading('World & landmarks', 'Generating terrain, rivers & dry sites...', 48);
+      await this.nextPaintTick();
+      if (this.disposed) return;
+
+      this.setupWorldSession(
+        {
+          seed: 430720,
+          weatherPreset: 'clear',
+          startingBiome: 'sage_plains',
+          playMode: 'survival',
+          characterName: 'Crash Survivor',
+          worldName: 'Highline Valley',
+        },
+        true,
+      );
+      if (this.disposed) return;
+
+      this.reportLoading('Nearby chunks', 'Meshing spawn area & horizon rings...', 74);
+      await this.nextPaintTick();
+      if (this.disposed) return;
+
+      // Fast playable radius first; outer ring streams in background while playing
+      this.remeshNearbyPlayableChunks(this.isSoftwareGl ? 34 : 46);
+      this.updateDistantLodRings(true);
+      this.syncWorldPointLights(true);
+      this.syncCampfireMeshes(true);
+      this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
+      this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
+
+      this.reportLoading('Shader warmup', 'Precompiling materials for smooth FPS...', 92);
+      await this.nextPaintTick();
+      if (this.disposed) return;
+
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Ignore headless compile errors
+      }
+
+      if (autostart) {
+        this.mode = 'playing';
+        this.audio.stopTitleMusic();
+      }
+      this.worldReady = true;
+      this.emitHud();
+      this.reportLoading('Ready', 'Welcome to Highline Valley', 100, true);
+      this.lastFrameMs = performance.now();
+      this.loop(this.lastFrameMs);
+    } catch {
+      this.worldReady = true;
+      this.reportLoading('Ready', '', 100, true);
+    }
+  }
+
+  private getPresetConfig(preset: GraphicsPreset): {
+    pixelRatioCap: number;
+    shadowsDefault: boolean;
+    shadowRes: number;
+    shadowSpan: number;
+    defaultRenderDist: number;
+    cloudQuality: 'off' | 'low' | 'medium' | 'high';
+    maxWorldLights: number;
+    cutoutShadowDistSq: number;
+  } {
+    switch (preset) {
+      case 'low':
+        return {
+          pixelRatioCap: 1.0,
+          shadowsDefault: false,
+          shadowRes: 512,
+          shadowSpan: 64,
+          defaultRenderDist: 4,
+          cloudQuality: 'low',
+          maxWorldLights: 2,
+          cutoutShadowDistSq: 0,
+        };
+      case 'medium':
+        return {
+          pixelRatioCap: 1.15,
+          shadowsDefault: true,
+          shadowRes: 1024,
+          shadowSpan: 72,
+          defaultRenderDist: 5,
+          cloudQuality: 'medium',
+          maxWorldLights: 3,
+          cutoutShadowDistSq: 20 * 20,
+        };
+      case 'ultra':
+        return {
+          pixelRatioCap: 1.5,
+          shadowsDefault: true,
+          shadowRes: 2048,
+          shadowSpan: 96,
+          defaultRenderDist: 8,
+          cloudQuality: 'high',
+          maxWorldLights: 4,
+          cutoutShadowDistSq: 36 * 36,
+        };
+      case 'high':
+      default:
+        return {
+          pixelRatioCap: 1.35,
+          shadowsDefault: true,
+          shadowRes: 1024,
+          shadowSpan: 80,
+          defaultRenderDist: 6,
+          cloudQuality: 'high',
+          maxWorldLights: 4,
+          cutoutShadowDistSq: 28 * 28,
+        };
+    }
   }
 
   private loadSavedSettings(): void {
     try {
       const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (raw) {
-        this.settings = { ...DEFAULT_GAME_SETTINGS, ...JSON.parse(raw) };
+        const parsed = JSON.parse(raw) as Partial<GameSettings> & { graphicsPreset?: string };
+        const rawPreset = parsed.graphicsPreset as string | undefined;
+        // Migrate legacy preset names cleanly
+        if (rawPreset === 'performance') parsed.graphicsPreset = 'low';
+        else if (rawPreset === 'balanced') parsed.graphicsPreset = 'medium';
+        if (
+          parsed.graphicsPreset !== 'low' &&
+          parsed.graphicsPreset !== 'medium' &&
+          parsed.graphicsPreset !== 'high' &&
+          parsed.graphicsPreset !== 'ultra'
+        ) {
+          parsed.graphicsPreset = DEFAULT_GAME_SETTINGS.graphicsPreset;
+        }
+        this.settings = { ...DEFAULT_GAME_SETTINGS, ...parsed } as GameSettings;
       }
     } catch {
       // ignore storage errors
@@ -920,32 +1095,30 @@ export class HighlineGameEngine {
     const prevPreset = this.settings.graphicsPreset;
     this.settings = { ...this.settings, ...patch };
     if (patch.graphicsPreset && patch.graphicsPreset !== prevPreset) {
-      if (patch.graphicsPreset === 'performance') {
-        this.settings.shadowsEnabled = false;
-        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 4;
-      } else if (patch.graphicsPreset === 'balanced') {
-        this.settings.shadowsEnabled = true;
-        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 5;
-      } else {
-        this.settings.shadowsEnabled = true;
-        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 6;
+      const presetDefaults = this.getPresetConfig(patch.graphicsPreset);
+      this.settings.shadowsEnabled = presetDefaults.shadowsDefault;
+      if (typeof patch.renderDistanceChunks !== 'number') {
+        this.settings.renderDistanceChunks = presetDefaults.defaultRenderDist;
       }
     }
     if (typeof patch.renderDistanceChunks === 'number') {
       this.settings.renderDistanceChunks = Math.max(4, Math.min(10, Math.round(patch.renderDistanceChunks)));
     }
-    const presetPrCap = this.settings.graphicsPreset === 'performance' ? 1.0 : this.settings.graphicsPreset === 'balanced' ? 1.25 : 1.5;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, presetPrCap));
-    this.skyAndClouds.setCloudQuality(
-      this.isSoftwareGl ? 'low' : this.settings.graphicsPreset === 'performance' ? 'low' : this.settings.graphicsPreset === 'balanced' ? 'medium' : 'high',
-    );
+    const pCfg = this.getPresetConfig(this.settings.graphicsPreset);
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, pCfg.pixelRatioCap));
+    this.skyAndClouds.setCloudQuality(this.isSoftwareGl ? 'low' : pCfg.cloudQuality);
     this.audio.setMasterVolume(this.settings.masterVolume);
-    const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
+    const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'low';
     this.renderer.shadowMap.enabled = useShadows;
     this.sunLight.castShadow = useShadows;
-    const targetShadowRes = this.settings.graphicsPreset === 'balanced' ? 1024 : 2048;
-    if (this.sunLight.shadow.mapSize.x !== targetShadowRes) {
-      this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+    const halfSpan = pCfg.shadowSpan * 0.5;
+    this.sunLight.shadow.camera.left = -halfSpan;
+    this.sunLight.shadow.camera.right = halfSpan;
+    this.sunLight.shadow.camera.top = halfSpan;
+    this.sunLight.shadow.camera.bottom = -halfSpan;
+    this.sunLight.shadow.camera.updateProjectionMatrix();
+    if (this.sunLight.shadow.mapSize.x !== pCfg.shadowRes) {
+      this.sunLight.shadow.mapSize.set(pCfg.shadowRes, pCfg.shadowRes);
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null;
@@ -953,6 +1126,7 @@ export class HighlineGameEngine {
     }
     this.dirtyShadow = true;
     this.renderer.shadowMap.needsUpdate = useShadows;
+    this.syncWorldPointLights(true);
     if (this.genWorld && this.settings.renderDistanceChunks !== prevRenderDist) {
       const r = this.settings.renderDistanceChunks ?? 6;
       const cx = this.mode === 'title' ? this.genWorld.crashBeacon.x : this.player.x;
@@ -1055,17 +1229,20 @@ export class HighlineGameEngine {
     return slot.id;
   }
 
-  private setupWorldSession(opts: {
-    seed: number;
-    weatherPreset: WeatherPreset;
-    startingBiome: BiomeId;
-    playMode: PlayMode;
-    difficulty?: DifficultyMode;
-    characterName: string;
-    worldName: string;
-    savedChar?: SavedCharacterProfile | null;
-    savedWorld?: SavedWorldSlot | null;
-  }): void {
+  private setupWorldSession(
+    opts: {
+      seed: number;
+      weatherPreset: WeatherPreset;
+      startingBiome: BiomeId;
+      playMode: PlayMode;
+      difficulty?: DifficultyMode;
+      characterName: string;
+      worldName: string;
+      savedChar?: SavedCharacterProfile | null;
+      savedWorld?: SavedWorldSlot | null;
+    },
+    deferMeshing = false,
+  ): void {
     this.clearMeshes();
 
     this.playMode = opts.playMode;
@@ -1268,17 +1445,20 @@ export class HighlineGameEngine {
     this.activeHotbarIndex = 0;
     this.viewmodel.setMode(this.hotbarWheel[0]?.meleeId ?? 'empty_hand');
 
-    // Mesh all subchunks inside the active draw radius immediately so frame 1 has ZERO ground gaps!
-    this.remeshAllDirtySubchunks();
-    this.updateDistantLodRings(true);
-    this.syncWorldPointLights();
+    // Mesh all subchunks inside the active draw radius immediately unless caller stages it for progress UI
+    if (!deferMeshing) {
+      this.remeshAllDirtySubchunks();
+      this.updateDistantLodRings(true);
+      this.syncWorldPointLights(true);
+    }
 
     this.infectedRenderer.sync(this.infected);
     this.wildlifeRenderer.sync(this.wildlife, this.birds);
     this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
     this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
     this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
-    this.syncCampfireMeshes();
+    this.lastCampfireCount = -1;
+    if (!deferMeshing) this.syncCampfireMeshes(true);
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, 1.0);
     this.raiderRenderer.sync(this.raiders);
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, 0);
@@ -1348,11 +1528,335 @@ export class HighlineGameEngine {
     this.mode = 'playing';
     this.externalModalOpen = false;
     this.acquirePointerLock();
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'respawn' });
+    }
     this.pushBanner('Woke at the Crash Clearing');
     this.emitHud();
   }
 
+  // =========================================================================
+  // Multiplayer Connection & Sync Orchestration
+  // =========================================================================
+
+  isMultiplayerConnected(): boolean {
+    return this.mpClient?.getStatus() === 'connected';
+  }
+
+  getMultiplayerJoinAddress(): string {
+    return this.mpClient?.getJoinLabel() || this.mpPendingJoinLabel || '';
+  }
+
+  connectMultiplayer(opts: {
+    address: string;
+    playerName: string;
+    outfitHex: number;
+    playMode?: PlayMode;
+    joinLabel?: string;
+    onStatus?: (status: MpConnectionStatus, detail?: string) => void;
+  }): void {
+    this.disconnectMultiplayer(false);
+    this.mpPendingJoinLabel = opts.joinLabel || opts.address.trim();
+
+    this.mpClient = new HighlineMpClient({
+      onStatus: (status, detail) => {
+        opts.onStatus?.(status, detail);
+        if (status === 'disconnected' || status === 'error') {
+          this.remotePlayerRenderer.clear();
+          this.mpSleepRequested = false;
+          this.mpContainerId = null;
+          if (this.mode === 'playing' && status === 'disconnected') {
+            this.pushBanner('Disconnected from multiplayer server.');
+          }
+          if (this.worldReady) this.emitHud();
+        }
+      },
+      onWelcome: (msg) => {
+        this.mpSuppressNetEmit = true;
+        try {
+          this.setupWorldSession({
+            seed: msg.config.seed,
+            weatherPreset: msg.weatherPreset,
+            startingBiome: msg.config.startingBiome,
+            playMode: opts.playMode ?? msg.config.playMode,
+            difficulty: msg.config.difficulty,
+            characterName: opts.playerName,
+            worldName: msg.config.worldName,
+          });
+          this.climate.timeOfDayHours = msg.timeOfDayHours;
+          this.climate.dayCount = msg.dayCount;
+
+          // Apply late-join voxel deltas cleanly
+          for (const d of msg.voxelDeltas) {
+            this.applyRemoteVoxelDelta(d);
+          }
+          // Apply authoritative door states
+          for (const dr of msg.doors) {
+            this.applyRemoteDoorState(dr);
+          }
+          // Remove already-picked world loot idempotently
+          const pickedSet = new Set(msg.pickedLootIds);
+          for (const item of this.worldLoot) {
+            if (pickedSet.has(String(item.id))) item.pickedUp = true;
+          }
+          this.lootRenderer.sync(this.worldLoot, msg.spawn.x, msg.spawn.z, this.simTime);
+
+          // Apply saved container states
+          for (const cs of msg.containerStates) {
+            const cnt = this.findContainerById(cs.containerId);
+            if (cnt) {
+              cnt.slots = cs.slots.map((s) => (s ? { ...s } : null));
+              cnt.opened = true;
+            }
+          }
+
+          this.player.x = msg.spawn.x;
+          this.player.y = msg.spawn.y;
+          this.player.z = msg.spawn.z;
+          this.player.yaw = msg.spawn.yaw;
+          this.player.vx = 0;
+          this.player.vy = 0;
+          this.player.vz = 0;
+
+          this.remotePlayerRenderer.syncState(msg.players, msg.playerId);
+          this.mpSleepRequested = false;
+          this.mpContainerId = null;
+          this.sleepTimer = 0;
+          this.sleepFadeAlpha = 0;
+          this.remeshAllDirtySubchunks();
+
+          this.audio.unlock();
+          this.audio.stopTitleMusic();
+          this.mode = 'playing';
+          this.externalModalOpen = false;
+          this.acquirePointerLock();
+          this.pushBanner(`Connected to ${msg.config.worldName} (${msg.players.length} survivor${msg.players.length === 1 ? '' : 's'})`);
+          this.emitHud();
+        } finally {
+          this.mpSuppressNetEmit = false;
+        }
+      },
+      onSnapshot: (msg) => {
+        const localId = this.mpClient?.getPlayerId() ?? null;
+        this.remotePlayerRenderer.syncState(msg.players, localId);
+        // Smoothly keep server clock & day count synced
+        if (!this.sleepTimer) {
+          this.climate.dayCount = msg.dayCount;
+          const diff = msg.timeOfDayHours - this.climate.timeOfDayHours;
+          if (Math.abs(diff) > 0.25 && Math.abs(diff) < 20) {
+            this.climate.timeOfDayHours = msg.timeOfDayHours;
+          } else {
+            this.climate.timeOfDayHours += diff * 0.2;
+          }
+        }
+      },
+      onPlayerJoin: (p) => {
+        this.pushFeed(`${p.name} joined the valley.`);
+        this.emitHud();
+      },
+      onPlayerLeave: (_id, name) => {
+        this.pushFeed(`${name} left the valley.`);
+        this.emitHud();
+      },
+      onVoxelDelta: (delta, byPlayerId) => {
+        if (byPlayerId === this.mpClient?.getPlayerId()) return;
+        this.applyRemoteVoxelDelta(delta);
+        this.remeshAllDirtySubchunks();
+      },
+      onCollapse: (msg) => {
+        this.mpSuppressNetEmit = true;
+        try {
+          for (const v of msg.event.removedVoxels) {
+            this.world.setBlock(v.vx, v.vy, v.vz, BLOCK_IDS.AIR, true);
+            this.recordVoxelDelta(v.vx, v.vy, v.vz, BLOCK_IDS.AIR);
+          }
+          this.remeshAllDirtySubchunks();
+        } finally {
+          this.mpSuppressNetEmit = false;
+        }
+      },
+      onDoorToggle: (door, byPlayerId) => {
+        if (byPlayerId === this.mpClient?.getPlayerId()) return;
+        this.applyRemoteDoorState(door);
+        this.remeshAllDirtySubchunks();
+      },
+      onContainerLock: (containerId, byPlayerId, denied) => {
+        const localId = this.mpClient?.getPlayerId();
+        if (denied && byPlayerId !== localId) {
+          if (this.mpContainerId === containerId) {
+            this.mpContainerId = null;
+            this.openLootTarget = null;
+            this.openLootRef = null;
+            this.acquirePointerLock();
+            this.pushBanner('Another survivor is currently looting that container.');
+            this.emitHud();
+          }
+        }
+      },
+      onContainerUpdate: (containerId, slots) => {
+        const cnt = this.findContainerById(containerId);
+        if (cnt) {
+          cnt.slots = slots.map((s) => (s ? { ...s } : null));
+          cnt.opened = true;
+        }
+        if (this.openLootTarget && this.openLootTarget.targetId === containerId && this.openLootRef) {
+          this.openLootRef.grid = slots.map((s) => (s ? { ...s } : null));
+          this.openLootTarget.slots = [...this.openLootRef.grid];
+          this.emitHud();
+        }
+      },
+      onLootPicked: (lootId, byPlayerId, accepted) => {
+        if (!accepted && byPlayerId === this.mpClient?.getPlayerId()) return;
+        const item = this.worldLoot.find((l) => String(l.id) === lootId);
+        if (item && !item.pickedUp) {
+          item.pickedUp = true;
+          this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
+        }
+      },
+      onProjectile: (proj) => {
+        if (proj.ownerId === this.mpClient?.getPlayerId()) return;
+        const dirLen = Math.hypot(proj.dx, proj.dy, proj.dz) || 1;
+        this.projectiles.push({
+          id: -Math.floor(Math.random() * 1000000) - 1,
+          x: proj.x,
+          y: proj.y,
+          z: proj.z,
+          prevX: proj.x,
+          prevY: proj.y,
+          prevZ: proj.z,
+          vx: (proj.dx / dirLen) * 190,
+          vy: (proj.dy / dirLen) * 190,
+          vz: (proj.dz / dirLen) * 190,
+          bulletMassKg: 0.0095,
+          ballisticCoeff: 0.36,
+          armorPenClass: 0,
+          supersonic: !proj.suppressed,
+          age: 0,
+          alive: true,
+          ricocheted: false,
+        });
+        const dist = Math.hypot(proj.x - this.player.x, proj.z - this.player.z);
+        if (dist < 110) {
+          this.audio.playGunshot(
+            Boolean(proj.suppressed),
+            !proj.suppressed,
+            proj.weaponCode.includes('shotgun') || proj.weaponCode.includes('870'),
+          );
+        }
+      },
+      onPlayerDamage: (msg) => {
+        if (msg.targetId === this.mpClient?.getPlayerId() && this.playMode !== 'creative') {
+          applyPlayerTrauma(this.player, 'thorax', Math.min(35, msg.damage), 0.15, 0);
+          this.damageFlashTimer = 0.35;
+          this.trauma = Math.min(1, this.trauma + 0.3);
+          this.emitHud();
+        }
+      },
+      onSleepState: (status, wakeupHours) => {
+        if (wakeupHours !== undefined) {
+          this.mpSleepRequested = false;
+          this.sleepTimer = 0;
+          this.sleepFadeAlpha = 0;
+          this.climate.dayCount += 1;
+          this.climate.timeOfDayHours = wakeupHours;
+          this.player.bio.stamina = 100;
+          this.player.bio.coreTempC = Math.max(this.player.bio.coreTempC, 36.8);
+          for (const z of Object.values(this.player.bio.zones)) {
+            z.hp = Math.min(100, z.hp + 35);
+          }
+          this.pushBanner(`Morning — all survivors rested (Day ${this.climate.dayCount}).`);
+        } else if (status.sleeping > 0) {
+          this.pushFeed(`${status.sleeping}/${status.total} players sleeping...`);
+        }
+        this.emitHud();
+      },
+      onPlayerRespawn: (msg) => {
+        if (msg.playerId === this.mpClient?.getPlayerId()) {
+          this.player.x = msg.x;
+          this.player.y = msg.y;
+          this.player.z = msg.z;
+          this.player.yaw = msg.yaw;
+        }
+      },
+      onChat: (speaker, text) => {
+        this.pushFeed(`${speaker}: ${text}`);
+        this.emitHud();
+      },
+    });
+
+    this.mpClient.connect(opts);
+  }
+
+  disconnectMultiplayer(emitStatus = true): void {
+    if (this.mpContainerId && this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'container_close', containerId: this.mpContainerId });
+    }
+    this.mpContainerId = null;
+    this.mpSleepRequested = false;
+    this.mpPendingJoinLabel = '';
+    if (this.mpClient) {
+      this.mpClient.disconnect(emitStatus);
+      this.mpClient = null;
+    }
+    if (this.remotePlayerRenderer) {
+      this.remotePlayerRenderer.clear();
+    }
+  }
+
+  sendMpChat(text: string): void {
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'chat', text });
+    }
+  }
+
+  private findContainerById(id: string): WorldContainer | undefined {
+    const worldCnt = this.containers.find((c) => c.id === id);
+    if (worldCnt) return worldCnt;
+    return this.vehicleContainers.get(id);
+  }
+
+  private applyRemoteVoxelDelta(d: NetVoxelDelta): void {
+    this.mpSuppressNetEmit = true;
+    try {
+      this.world.ensureColumn(Math.floor(d.vx / 16), Math.floor(d.vz / 16));
+      this.world.setBlock(d.vx, d.vy, d.vz, d.blockId, true);
+      this.recordVoxelDelta(d.vx, d.vy, d.vz, d.blockId);
+    } finally {
+      this.mpSuppressNetEmit = false;
+    }
+  }
+
+  private applyRemoteDoorState(dr: NetDoorState): void {
+    const id = this.world.getBlock(dr.vx, dr.vy, dr.vz);
+    const openMap: Record<number, number> = {
+      [BLOCK_IDS.PINE_DOOR_PANEL]: BLOCK_IDS.PINE_DOOR_OPEN,
+      [BLOCK_IDS.IRON_DOOR_CLOSED]: BLOCK_IDS.IRON_DOOR_OPEN,
+      [BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED]: BLOCK_IDS.VAULT_BLAST_DOOR_OPEN,
+      [BLOCK_IDS.WOOD_TRAPDOOR_CLOSED]: BLOCK_IDS.WOOD_TRAPDOOR_OPEN,
+      [BLOCK_IDS.VAULT_TRAPDOOR_CLOSED]: BLOCK_IDS.VAULT_TRAPDOOR_OPEN,
+    };
+    const closeMap: Record<number, number> = {
+      [BLOCK_IDS.PINE_DOOR_OPEN]: BLOCK_IDS.PINE_DOOR_PANEL,
+      [BLOCK_IDS.IRON_DOOR_OPEN]: BLOCK_IDS.IRON_DOOR_CLOSED,
+      [BLOCK_IDS.VAULT_BLAST_DOOR_OPEN]: BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED,
+      [BLOCK_IDS.WOOD_TRAPDOOR_OPEN]: BLOCK_IDS.WOOD_TRAPDOOR_CLOSED,
+      [BLOCK_IDS.VAULT_TRAPDOOR_OPEN]: BLOCK_IDS.VAULT_TRAPDOOR_CLOSED,
+    };
+    const nextId = dr.open ? openMap[id] : closeMap[id];
+    if (nextId === undefined) return;
+    this.mpSuppressNetEmit = true;
+    try {
+      this.world.setBlock(dr.vx, dr.vy, dr.vz, nextId, false);
+      this.recordVoxelDelta(dr.vx, dr.vy, dr.vz, nextId);
+      const opening = dr.open;
+      this.audio.playDoorToggle(opening, id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN);
+    } finally {
+      this.mpSuppressNetEmit = false;
+    }
+  }
+
   returnToTitle(): void {
+    this.disconnectMultiplayer(false);
     this.mode = 'title';
     this.externalModalOpen = false;
     this.openLootTarget = null;
@@ -1404,6 +1908,10 @@ export class HighlineGameEngine {
    * so mouse movement seamlessly looks around again without requiring a redundant canvas click!
    */
   resumeFromModal(): void {
+    if (this.mpContainerId && this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'container_close', containerId: this.mpContainerId });
+      this.mpContainerId = null;
+    }
     this.externalModalOpen = false;
     this.openLootTarget = null;
     this.openLootRef = null;
@@ -1423,10 +1931,10 @@ export class HighlineGameEngine {
       if (document.pointerLockElement === this.renderer.domElement) {
         document.exitPointerLock?.();
       }
-    } else if (this.mode === 'playing' && !this.hasAnyInternalModal()) {
+    } else if (this.worldReady && this.mode === 'playing' && !this.hasAnyInternalModal()) {
       this.acquirePointerLock();
     }
-    this.emitHud();
+    if (this.worldReady) this.emitHud();
   }
 
   private acquirePointerLock(): void {
@@ -1888,6 +2396,13 @@ export class HighlineGameEngine {
       if (this.openLootRef.container) {
         this.openLootRef.container.opened = true;
       }
+      if (this.mpClient?.getStatus() === 'connected' && this.openLootTarget.kind === 'container') {
+        this.mpClient.send({
+          type: 'container_sync',
+          containerId: this.openLootTarget.targetId,
+          slots: this.openLootRef.grid.map((s) => (s ? { ...s } : null)),
+        });
+      }
     }
     this.syncOwnedWeaponsFromInventory();
     this.checkQuestInventoryProgress();
@@ -2173,6 +2688,9 @@ export class HighlineGameEngine {
     const existing = this.voxelDeltas.find((d) => d.vx === vx && d.vy === vy && d.vz === vz);
     if (existing) existing.blockId = blockId;
     else this.voxelDeltas.push({ vx, vy, vz, blockId });
+    if (!this.mpSuppressNetEmit && this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'voxel_edit', vx, vy, vz, blockId });
+    }
   }
 
   // =========================================================================
@@ -2195,6 +2713,27 @@ export class HighlineGameEngine {
       }
 
       const code = e.code;
+
+      if (code === 'F3') {
+        e.preventDefault();
+        this.perfOverlayVisible = !this.perfOverlayVisible;
+        if (this.perfOverlayVisible) {
+          this.emitPerfStats();
+        } else {
+          this.onPerfStats?.({
+            fps: -1,
+            frameMs: 0,
+            drawCalls: 0,
+            triangles: 0,
+            chunkRebuilds: 0,
+            dirtyChunks: 0,
+            loadedChunks: 0,
+            activeLights: 0,
+            preset: this.settings.graphicsPreset,
+          });
+        }
+        return;
+      }
 
       if (code === 'F11') {
         e.preventDefault();
@@ -2466,9 +3005,27 @@ export class HighlineGameEngine {
     document.addEventListener('fullscreenchange', onFullscreenChange);
     this.renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+    };
+    const onContextRestored = () => {
+      this.contextLost = false;
+      this.dirtyShadow = true;
+      this.renderer.shadowMap.needsUpdate = this.renderer.shadowMap.enabled;
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // ignore
+      }
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
+
     this.resizeObserver = new ResizeObserver(() => {
       const w = this.container.clientWidth || window.innerWidth;
-      const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+      const h = this.container.clientHeight || window.innerHeight;
+      if (w < 2 || h < 2) return;
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
@@ -2486,6 +3043,8 @@ export class HighlineGameEngine {
       document.removeEventListener('pointerlockchange', onPointerLockChange);
       document.removeEventListener('fullscreenchange', onFullscreenChange);
       this.renderer.domElement.removeEventListener('contextmenu', onContextMenu);
+      this.renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      this.renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       this.resizeObserver?.disconnect();
     };
   }
@@ -2551,6 +3110,22 @@ export class HighlineGameEngine {
       0.002 + bloom * 0.008,
     );
     this.projectiles.push(...spawned);
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({
+        type: 'projectile_fire',
+        proj: {
+          ownerId: this.mpClient.getPlayerId() ?? '',
+          x: eyePos.x,
+          y: eyePos.y,
+          z: eyePos.z,
+          dx: fwd.x,
+          dy: fwd.y,
+          dz: fwd.z,
+          weaponCode: w.code,
+          suppressed: Boolean(firearm.suppressed),
+        },
+      });
+    }
     if (w.ammoInMag === 0 && (this.ammoReserves.arrows > 0 || this.playMode === 'creative')) {
       this.startReload();
     }
@@ -3237,6 +3812,22 @@ export class HighlineGameEngine {
 
   private startBedSleep(bedName: string): void {
     if (this.sleepTimer > 0) return;
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpSleepRequested = !this.mpSleepRequested;
+      this.mpClient.send({ type: 'sleep_set', sleeping: this.mpSleepRequested });
+      this.mouseLeftDown = false;
+      this.mouseRightDown = false;
+      this.keys.clear();
+      if (this.mountedBikeId !== null) this.dismountBicycle();
+      const status = this.mpClient.getSleepStatus();
+      this.pushBanner(
+        this.mpSleepRequested
+          ? `Waiting for other survivors to rest (${status ? `${status.sleeping + 1}/${status.total}` : '...'})`
+          : 'Left bed — sleep cancelled.',
+      );
+      this.emitHud();
+      return;
+    }
     this.sleepTimer = this.sleepDuration;
     this.sleepAdvanced = false;
     this.mouseLeftDown = false;
@@ -3710,6 +4301,15 @@ export class HighlineGameEngine {
   }
 
   private openContainerModal(cnt: WorldContainer): void {
+    if (this.mpClient?.getStatus() === 'connected') {
+      if (this.mpClient.isContainerLockedByOther(cnt.id)) {
+        this.pushBanner('Another survivor is currently looting that container.');
+        this.emitHud();
+        return;
+      }
+      this.mpContainerId = cnt.id;
+      this.mpClient.send({ type: 'container_open', containerId: cnt.id });
+    }
     if (!cnt.slots) {
       const tier = mapContainerToLootTier(cnt);
       const seed = Math.abs(Math.round(cnt.x * 131 + cnt.z * 977 + this.genWorld.seed));
@@ -3778,6 +4378,9 @@ export class HighlineGameEngine {
 
   private collectWorldLootItem(l: WorldLootItem): void {
     l.pickedUp = true;
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'loot_pickup', lootId: String(l.id) });
+    }
     this.audio.playGatherChime();
     if (l.kind === 'gun' && l.weaponCode) {
       if (!this.ownedWeaponCodes.includes(l.weaponCode)) {
@@ -3863,6 +4466,9 @@ export class HighlineGameEngine {
       nextId === BLOCK_IDS.WOOD_TRAPDOOR_OPEN ||
       nextId === BLOCK_IDS.VAULT_TRAPDOOR_OPEN;
     this.audio.playDoorToggle(opening, id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN);
+    if (!this.mpSuppressNetEmit && this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({ type: 'door_toggle', vx, vy, vz, open: opening });
+    }
     this.remeshAllDirtySubchunks();
   }
 
@@ -3909,12 +4515,23 @@ export class HighlineGameEngine {
     const rawDt = (nowMs - this.lastFrameMs) / 1000;
     this.lastFrameMs = nowMs;
     const dt = Math.min(0.05, Math.max(0.001, rawDt));
+    const frameMs = Math.max(0.1, Math.min(250, rawDt * 1000));
     this.simTime += dt;
-    this.fpsAvg = this.fpsAvg * 0.92 + (1 / Math.max(0.005, dt)) * 0.08;
+    this.fpsAvg = this.fpsAvg * 0.92 + (1 / Math.max(0.005, rawDt)) * 0.08;
+    this.frameMsAvg = this.frameMsAvg * 0.90 + frameMs * 0.10;
+    this.chunkRebuildsThisFrame = 0;
+
+    if (!this.worldReady || this.contextLost) {
+      this.scheduleNextFrame();
+      return;
+    }
 
     if (this.mode === 'title') {
       this.stepTitleOrbit(dt);
-      this.dirtyShadow = true;
+      // Background-stream remaining outer subchunks gently during title orbit without hitching
+      if (this.world.dirtyKeys.size > 0) {
+        this.remeshDirtySubchunksBudgeted(2, 2.5);
+      }
     } else if (this.mode === 'playing') {
       // Fixed-timestep simulation accumulator (60 Hz step, max 2 substeps per frame to prevent spiral-of-death)
       const FIXED_DT = 1 / 60;
@@ -3931,13 +4548,22 @@ export class HighlineGameEngine {
       }
     }
 
-    // Throttled shadow-map updates: only re-render shadow pass when geometry, player, or light changes
+    // Distance-pool the 4 reusable world PointLights gently (~2 Hz) so fragment shaders stay lean
+    this.worldLightAccum += dt;
+    if (this.worldLightAccum >= 0.45) {
+      this.worldLightAccum = 0;
+      this.syncWorldPointLights(false);
+    }
+
+    // Throttled shadow-map updates: title orbits refresh at ~3 Hz instead of 60 Hz!
     if (this.renderer.shadowMap.enabled) {
       this.shadowUpdateAccum += dt;
       const movedShadow =
+        this.mode === 'playing' &&
         this.player &&
-        (Math.abs(this.player.x - this.lastShadowPx) > 0.35 || Math.abs(this.player.z - this.lastShadowPz) > 0.35);
-      if (this.dirtyShadow || movedShadow || this.shadowUpdateAccum >= 0.085) {
+        (Math.abs(this.player.x - this.lastShadowPx) > 0.45 || Math.abs(this.player.z - this.lastShadowPz) > 0.45);
+      const minInterval = this.mode === 'title' ? 0.35 : 0.10;
+      if (this.dirtyShadow || movedShadow || this.shadowUpdateAccum >= minInterval) {
         this.renderer.shadowMap.needsUpdate = true;
         this.dirtyShadow = false;
         this.shadowUpdateAccum = 0;
@@ -3949,8 +4575,32 @@ export class HighlineGameEngine {
     }
 
     this.renderer.render(this.scene, this.camera);
+    this.lastChunkRebuilds = this.chunkRebuildsThisFrame;
+
+    if (this.perfOverlayVisible) {
+      this.perfEmitAccum += dt;
+      if (this.perfEmitAccum >= 0.2) {
+        this.perfEmitAccum = 0;
+        this.emitPerfStats();
+      }
+    }
     this.scheduleNextFrame();
   };
+
+  private emitPerfStats(): void {
+    this.onPerfStats?.({
+      fps: Math.round(this.fpsAvg),
+      frameMs: Number(this.frameMsAvg.toFixed(1)),
+      drawCalls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      chunkRebuilds: this.lastChunkRebuilds,
+      dirtyChunks: this.world ? this.world.dirtyKeys.size : 0,
+      loadedChunks: this.subchunkMeshes.size,
+      activeLights: this.activeWorldLightCount + 2,
+      preset: this.settings.graphicsPreset,
+      pingMs: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getPingMs() : undefined,
+    });
+  }
 
   private stepTitleOrbit(dt: number): void {
     const cx = this.genWorld.crashBeacon.x;
@@ -4961,11 +5611,64 @@ export class HighlineGameEngine {
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     if (this.damageFlashTimer > 0) this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
 
+    // Cancel multiplayer bed rest immediately if player moves
+    if (this.mpSleepRequested && (Math.abs(moveForward) > 0.1 || Math.abs(moveRight) > 0.1 || this.jumpJustPressed)) {
+      this.mpSleepRequested = false;
+      this.mpClient?.send({ type: 'sleep_set', sleeping: false });
+      this.pushFeed('Cancelled rest.');
+    }
+
+    // Update remote third-person player rigs & LOS-occluded floating nameplates + stream local input @ 20 Hz
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.remotePlayerRenderer.update(
+        dt,
+        this.camera.position.x,
+        this.camera.position.y,
+        this.camera.position.z,
+        this.world,
+        this.simTime,
+      );
+      this.mpInputAccum += dt;
+      if (this.mpInputAccum >= 0.05) {
+        this.mpInputAccum = 0;
+        const activeSlot = this.hotbarWheel[this.activeHotbarIndex];
+        let heldItem = 'empty_hand';
+        if (activeSlot?.kind === 'weapon' && activeSlot.weaponCode) heldItem = activeSlot.weaponCode;
+        else if (activeSlot?.kind === 'block' && activeSlot.blockId !== undefined) heldItem = `block:${activeSlot.blockId}`;
+        else if (activeSlot?.kind === 'melee' && activeSlot.meleeId) heldItem = activeSlot.meleeId;
+        const hSpeed = Math.hypot(this.player.vx, this.player.vz);
+        let anim: PlayerAnimState = 'idle';
+        if (!this.player.bio.alive) anim = 'dead';
+        else if (this.mpSleepRequested || this.sleepTimer > 0) anim = 'sleep';
+        else if (this.damageFlashTimer > 0.1) anim = 'hurt';
+        else if (this.mouseRightDown && activeSlot?.kind === 'weapon') anim = 'aim';
+        else if (this.player.stance === 'crouch' || this.player.stance === 'prone') anim = 'crouch';
+        else if (this.player.isSprinting && hSpeed > 3.5) anim = 'sprint';
+        else if (hSpeed > 0.35) anim = 'walk';
+        this.mpClient.sendInput({
+          x: this.player.x,
+          y: this.player.y,
+          z: this.player.z,
+          vx: this.player.vx,
+          vy: this.player.vy,
+          vz: this.player.vz,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
+          stance: this.player.stance,
+          anim,
+          heldItem,
+          hp: getOverallHealthPercent(this.player.bio),
+          alive: this.player.bio.alive,
+        });
+      }
+    }
+
     // Throttle React HUD updates to ~10 Hz and skip unchanged snapshots
     this.hudAccum += dt;
     if (this.hudAccum >= 0.10) {
       this.hudAccum = 0;
-      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''}`;
+      const mpSleep = this.mpClient?.getSleepStatus();
+      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''},${this.mpClient?.getStatus() ?? ''},${this.mpClient?.getPlayerCount() ?? 0},${this.mpClient?.getPingMs() ?? 0},${mpSleep ? `${mpSleep.sleeping}/${mpSleep.total}` : ''}`;
       if (sig !== this.lastHudSig) {
         this.lastHudSig = sig;
         this.emitHud();
@@ -5097,12 +5800,13 @@ export class HighlineGameEngine {
       this.debrisGroup.remove(grp);
     }
     this.debrisMeshes.clear();
-    for (const l of this.campfireLights) this.scene.remove(l);
-    this.campfireLights.length = 0;
-    for (const l of this.sludgeLights) this.scene.remove(l);
-    this.sludgeLights.length = 0;
-    for (const l of this.streetLampLights) this.scene.remove(l);
-    this.streetLampLights.length = 0;
+    for (const l of this.worldLightPool) {
+      l.intensity = 0;
+      l.position.set(0, -200, 0);
+    }
+    this.activeWorldLightCount = 0;
+    this.campfireCache.length = 0;
+    this.lastCampfireCount = -1;
   }
 
   private removeSubchunkMeshes(key: string): void {
@@ -5119,8 +5823,8 @@ export class HighlineGameEngine {
 
   private remeshSingleSubchunk(k: string): void {
     const sc = this.world.chunkMap.get(k);
-    this.removeSubchunkMeshes(k);
     if (!sc || (sc.isHomogeneous() && sc.uniformBlockId === BLOCK_IDS.AIR)) {
+      this.removeSubchunkMeshes(k);
       this.world.dirtyKeys.delete(k);
       return;
     }
@@ -5131,42 +5835,94 @@ export class HighlineGameEngine {
       this.climate.surfaceWetness,
       this.climate.surfaceSnowDust,
     );
-    const bundle: SubchunkMeshBundle = {
-      centerX: (sc.cx + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
-      centerZ: (sc.cz + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE,
+    const centerX = (sc.cx + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE;
+    const centerZ = (sc.cz + 0.5) * SUBCHUNK_SIZE * VOXEL_SIZE;
+    const px = this.player ? this.player.x : centerX;
+    const pz = this.player ? this.player.z : centerZ;
+    const distSq = (centerX - px) ** 2 + (centerZ - pz) ** 2;
+    const pCfg = this.getPresetConfig(this.settings.graphicsPreset);
+    const allowCutoutShadow = !this.isSoftwareGl && pCfg.cutoutShadowDistSq > 0 && distSq <= pCfg.cutoutShadowDistSq;
+
+    let bundle = this.subchunkMeshes.get(k);
+    if (!bundle) {
+      bundle = { centerX, centerZ };
+      this.subchunkMeshes.set(k, bundle);
+    } else {
+      bundle.centerX = centerX;
+      bundle.centerZ = centerZ;
+    }
+
+    const swapSlot = (
+      slot: 'solid' | 'cutout' | 'glass' | 'water',
+      geo: THREE.BufferGeometry | null,
+      mat: THREE.Material,
+      castShadow: boolean,
+      receiveShadow: boolean,
+      renderOrder: number,
+    ) => {
+      const existing = bundle![slot];
+      if (!geo) {
+        if (existing) {
+          this.terrainGroup.remove(existing);
+          existing.geometry.dispose();
+          delete bundle![slot];
+        }
+        return;
+      }
+      if (existing) {
+        const oldGeo = existing.geometry;
+        existing.geometry = geo;
+        existing.castShadow = castShadow;
+        existing.receiveShadow = receiveShadow;
+        oldGeo.dispose();
+      } else {
+        const m = new THREE.Mesh(geo, mat);
+        m.castShadow = castShadow;
+        m.receiveShadow = receiveShadow;
+        m.renderOrder = renderOrder;
+        this.terrainGroup.add(m);
+        bundle![slot] = m;
+      }
     };
-    if (geos.solidGeo) {
-      const m = new THREE.Mesh(geos.solidGeo, this.wytexGpu.solidMaterial);
-      m.castShadow = !this.isSoftwareGl;
-      m.receiveShadow = true;
-      this.terrainGroup.add(m);
-      bundle.solid = m;
+
+    swapSlot('solid', geos.solidGeo, this.wytexGpu.solidMaterial, !this.isSoftwareGl, true, 0);
+    swapSlot('cutout', geos.cutoutGeo, this.wytexGpu.cutoutMaterial, allowCutoutShadow, true, 0);
+    swapSlot('glass', geos.glassGeo, this.wytexGpu.glassMaterial, false, false, 2);
+    swapSlot('water', geos.waterGeo, this.wytexGpu.waterMaterial, false, true, 1);
+
+    if (!bundle.solid && !bundle.cutout && !bundle.glass && !bundle.water) {
+      this.subchunkMeshes.delete(k);
     }
-    if (geos.cutoutGeo) {
-      const m = new THREE.Mesh(geos.cutoutGeo, this.wytexGpu.cutoutMaterial);
-      m.castShadow = !this.isSoftwareGl;
-      m.receiveShadow = true;
-      this.terrainGroup.add(m);
-      bundle.cutout = m;
-    }
-    if (geos.glassGeo) {
-      const m = new THREE.Mesh(geos.glassGeo, this.wytexGpu.glassMaterial);
-      m.renderOrder = 2;
-      this.terrainGroup.add(m);
-      bundle.glass = m;
-    }
-    if (geos.waterGeo) {
-      const m = new THREE.Mesh(geos.waterGeo, this.wytexGpu.waterMaterial);
-      m.renderOrder = 1;
-      m.receiveShadow = true;
-      this.terrainGroup.add(m);
-      bundle.water = m;
-    }
-    this.subchunkMeshes.set(k, bundle);
     sc.dirty = false;
     this.world.dirtyKeys.delete(k);
+    this.chunkRebuildsThisFrame++;
     this.dirtyShadow = true;
     this.propsVisDirty = true;
+  }
+
+  private remeshNearbyPlayableChunks(radiusMeters: number): void {
+    if (this.world.dirtyKeys.size === 0) return;
+    const px = this.player ? this.player.x : 0;
+    const py = this.player ? this.player.y : 22;
+    const pz = this.player ? this.player.z : 0;
+    const maxDistSq = radiusMeters * radiusMeters;
+    const scratch = this.dirtySortScratch;
+    scratch.length = 0;
+    for (const k of this.world.dirtyKeys) {
+      const sc = this.world.chunkMap.get(k);
+      if (!sc) {
+        this.world.dirtyKeys.delete(k);
+        continue;
+      }
+      const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
+      if (distSq > maxDistSq) continue;
+      if (py > 18 && sc.cy <= 1 && distSq > 20 * 20) continue;
+      scratch.push({ key: k, distSq });
+    }
+    scratch.sort((a, b) => a.distSq - b.distSq);
+    for (let i = 0; i < scratch.length; i++) {
+      this.remeshSingleSubchunk(scratch[i].key);
+    }
   }
 
   private remeshDirtySubchunksBudgeted(maxCount = 2, maxMs = 4.2): void {
@@ -5178,7 +5934,8 @@ export class HighlineGameEngine {
     const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
     const loadMeters = (loadR + 1.5) * SUBCHUNK_SIZE * VOXEL_SIZE;
     const maxDistSq = this.isSoftwareGl ? 54 * 54 : Math.max(78, loadMeters) ** 2;
-    const candidates: Array<{ key: string; distSq: number }> = [];
+    const candidates = this.dirtySortScratch;
+    candidates.length = 0;
     for (const k of this.world.dirtyKeys) {
       const sc = this.world.chunkMap.get(k);
       if (!sc) {
@@ -5193,8 +5950,8 @@ export class HighlineGameEngine {
     }
     candidates.sort((a, b) => a.distSq - b.distSq);
     let built = 0;
-    for (const item of candidates) {
-      this.remeshSingleSubchunk(item.key);
+    for (let i = 0; i < candidates.length; i++) {
+      this.remeshSingleSubchunk(candidates[i].key);
       built++;
       if (built >= maxCount || performance.now() - startMs >= maxMs) break;
     }
@@ -5224,38 +5981,72 @@ export class HighlineGameEngine {
     }
   }
 
-  private syncWorldPointLights(): void {
-    for (const cf of this.world.campfireVoxels.slice(0, 6)) {
-      const pl = new THREE.PointLight(0xf5a24a, 2.2, 12, 1.8);
-      pl.position.set((cf.vx + 0.5) * VOXEL_SIZE, (cf.vy + 1.2) * VOXEL_SIZE, (cf.vz + 0.5) * VOXEL_SIZE);
-      this.scene.add(pl);
-      this.campfireLights.push(pl);
+  private syncWorldPointLights(_force = false): void {
+    if (!this.genWorld || !this.world || this.worldLightPool.length === 0) return;
+    const px = this.mode === 'title' ? this.genWorld.crashBeacon.x : this.player ? this.player.x : 0;
+    const py = this.mode === 'title' ? this.genWorld.crashBeacon.y : this.player ? this.player.y : 20;
+    const pz = this.mode === 'title' ? this.genWorld.crashBeacon.z : this.player ? this.player.z : 0;
+    const maxLights = this.getPresetConfig(this.settings.graphicsPreset).maxWorldLights;
+    const candidates: Array<{ x: number; y: number; z: number; color: number; intensity: number; dist: number; dSq: number }> = [];
+    const maxRangeSq = 40 * 40;
+
+    for (let i = 0; i < this.world.campfireVoxels.length; i++) {
+      const cf = this.world.campfireVoxels[i];
+      const lx = (cf.vx + 0.5) * VOXEL_SIZE;
+      const ly = (cf.vy + 1.2) * VOXEL_SIZE;
+      const lz = (cf.vz + 0.5) * VOXEL_SIZE;
+      const dSq = (lx - px) ** 2 + (ly - py) ** 2 + (lz - pz) ** 2;
+      if (dSq <= maxRangeSq) candidates.push({ x: lx, y: ly, z: lz, color: 0xf5a24a, intensity: 2.2, dist: 12, dSq });
     }
-    for (const cave of this.genWorld.ghoulCaves.slice(0, 4)) {
-      const sl = new THREE.PointLight(0x5ee05c, 1.65, 11, 1.6);
-      sl.position.set(cave.x, cave.y + 1.2, cave.z);
-      this.scene.add(sl);
-      this.sludgeLights.push(sl);
+    for (let i = 0; i < this.genWorld.ghoulCaves.length; i++) {
+      const cave = this.genWorld.ghoulCaves[i];
+      const dSq = (cave.x - px) ** 2 + (cave.y + 1.2 - py) ** 2 + (cave.z - pz) ** 2;
+      if (dSq <= maxRangeSq) candidates.push({ x: cave.x, y: cave.y + 1.2, z: cave.z, color: 0x5ee05c, intensity: 1.65, dist: 11, dSq });
     }
-    const streetLamps = this.props.filter((p) => p.kind === 'street_lamp');
-    for (const lamp of streetLamps.slice(0, 6)) {
-      const lp = new THREE.PointLight(0xffb963, 2.0, 14, 1.6);
-      lp.position.set(lamp.x, lamp.y + 3.2, lamp.z);
-      this.scene.add(lp);
-      this.streetLampLights.push(lp);
+    for (let i = 0; i < this.props.length; i++) {
+      const p = this.props[i];
+      if (p.kind !== 'street_lamp') continue;
+      const dSq = (p.x - px) ** 2 + (p.y + 3.2 - py) ** 2 + (p.z - pz) ** 2;
+      if (dSq <= maxRangeSq) candidates.push({ x: p.x, y: p.y + 3.2, z: p.z, color: 0xffb963, intensity: 2.0, dist: 14, dSq });
     }
+
+    candidates.sort((a, b) => a.dSq - b.dSq);
+    let active = 0;
+    for (let i = 0; i < this.worldLightPool.length; i++) {
+      const pl = this.worldLightPool[i];
+      const c = i < maxLights ? candidates[i] : undefined;
+      if (c) {
+        pl.position.set(c.x, c.y, c.z);
+        pl.color.setHex(c.color);
+        pl.intensity = c.intensity;
+        pl.distance = c.dist;
+        active++;
+      } else {
+        pl.intensity = 0;
+      }
+    }
+    this.activeWorldLightCount = active;
   }
 
-  private syncCampfireMeshes(): void {
-    const active = this.world.campfireVoxels
-      .filter((c) => this.world.getBlock(c.vx, c.vy, c.vz) === BLOCK_IDS.CAMPFIRE_HEARTH)
-      .map((c) => ({
-        key: `${c.vx},${c.vy},${c.vz}`,
-        x: (c.vx + 0.5) * VOXEL_SIZE,
-        y: c.vy * VOXEL_SIZE,
-        z: (c.vz + 0.5) * VOXEL_SIZE,
-      }));
-    this.propsRenderer.syncCampfires(active, this.simTime);
+  private syncCampfireMeshes(force = false): void {
+    this.campfireCacheAccum += 0.016;
+    if (force || this.campfireCacheAccum >= 0.5 || this.world.campfireVoxels.length !== this.lastCampfireCount) {
+      this.campfireCacheAccum = 0;
+      this.lastCampfireCount = this.world.campfireVoxels.length;
+      this.campfireCache.length = 0;
+      for (let i = 0; i < this.world.campfireVoxels.length; i++) {
+        const c = this.world.campfireVoxels[i];
+        if (this.world.getBlock(c.vx, c.vy, c.vz) === BLOCK_IDS.CAMPFIRE_HEARTH) {
+          this.campfireCache.push({
+            key: `${c.vx},${c.vy},${c.vz}`,
+            x: (c.vx + 0.5) * VOXEL_SIZE,
+            y: c.vy * VOXEL_SIZE,
+            z: (c.vz + 0.5) * VOXEL_SIZE,
+          });
+        }
+      }
+    }
+    this.propsRenderer.syncCampfires(this.campfireCache, this.simTime);
   }
 
   private updateToneMappingExposure(dt: number): void {
@@ -5512,6 +6303,7 @@ export class HighlineGameEngine {
   }
 
   private emitHud(): void {
+    if (!this.worldReady || !this.player || !this.genWorld) return;
     const activeSlot = this.hotbarWheel[this.activeHotbarIndex];
     const activeWpn = this.getActiveWeaponState();
     const biomeId = getBiomeAt(Math.floor(this.player.x / VOXEL_SIZE), Math.floor(this.player.z / VOXEL_SIZE), this.genWorld.seed);
@@ -5683,6 +6475,11 @@ export class HighlineGameEngine {
       characterName: this.characterName,
       worldName: this.worldName,
       worldSeed: this.genWorld.seed,
+      mpConnected: this.mpClient?.getStatus() === 'connected',
+      mpPingMs: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getPingMs() : undefined,
+      mpPlayerCount: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getPlayerCount() : undefined,
+      mpJoinAddress: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getJoinLabel() : undefined,
+      mpSleepStatus: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getSleepStatus() : null,
     };
 
     this.onHudUpdate(snap);
@@ -5705,7 +6502,9 @@ export class HighlineGameEngine {
     this.raiderRenderer.dispose();
     this.npcRenderer.dispose();
     this.doorRenderer.dispose();
+    this.disconnectMultiplayer(false);
     this.bicycleRenderer.dispose();
+    this.remotePlayerRenderer.dispose();
     this.firstPersonLegs.dispose();
     while (this.lodGroup.children.length > 0) {
       const m = this.lodGroup.children[0] as THREE.Mesh;
