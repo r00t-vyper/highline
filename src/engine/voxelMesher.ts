@@ -419,7 +419,7 @@ export function createWytexGpuResources(maxAnisotropy: number): WytexGpuResource
     envMapIntensity: 0.34,
   });
 
-  // Real-time dynamic terrain texture blending (32 texels/meter world-pixel continuity across biome/soil edges)
+  // Real-time dynamic terrain texture blending (coplanar top faces, mip-safe UV clamp, smooth zero-shimmer feathering)
   solidMaterial.onBeforeCompile = (shader) => {
     shader.vertexShader = shader.vertexShader
       .replace(
@@ -445,29 +445,46 @@ vTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
         `#include <common>
 varying vec2 vBlendUv;
 varying float vBlendWeight;
-varying vec3 vTerrainWorldPos;`,
+varying vec3 vTerrainWorldPos;
+
+float wyHash21(vec2 p) {
+  p = fract(p * vec2(234.34, 435.345));
+  p += dot(p, p + 34.23);
+  return fract(p.x * p.y);
+}
+
+float wyValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = wyHash21(i);
+  float b = wyHash21(i + vec2(1.0, 0.0));
+  float c = wyHash21(i + vec2(0.0, 1.0));
+  float d = wyHash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`,
       )
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
   vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-  if (vBlendWeight > 0.01) {
+  if (vBlendWeight > 0.02) {
     vec4 nbColor = texture2D( map, vBlendUv );
-    // World-pixel quantized (32 px/m matching 0.5m=16px blocks) blocky organic transition
-    vec2 pxCell = floor(vTerrainWorldPos.xz * 32.0 + vec2(floor(vTerrainWorldPos.y * 8.0) * 3.0));
-    float pHash = fract(sin(dot(pxCell, vec2(127.1, 311.7))) * 43758.5453);
-    float cHash = fract(sin(dot(floor(pxCell * 0.5), vec2(269.5, 183.3))) * 43758.5453);
-    float pattern = pHash * 0.58 + cHash * 0.42;
-    float edgeMask = smoothstep(0.06, 0.94, vBlendWeight);
-    float blockyMix = step(pattern, vBlendWeight * 1.12);
-    float finalW = clamp(mix(edgeMask, blockyMix, 0.45) * smoothstep(0.02, 0.18, vBlendWeight), 0.0, 0.86);
-    sampledDiffuseColor = mix(sampledDiffuseColor, nbColor, finalW);
+    // Smooth continuous world-space organic noise (no discrete floor() snapping shimmer on slopes!)
+    float macroN = wyValueNoise(vTerrainWorldPos.xz * 2.2);
+    float microN = wyValueNoise(vTerrainWorldPos.xz * 5.8 + 13.7);
+    float organic = macroN * 0.65 + microN * 0.35;
+    float edgeW = smoothstep(0.04, 0.96, vBlendWeight);
+    float perturbed = clamp(edgeW + (organic - 0.5) * 0.28 * edgeW, 0.0, 0.78);
+    // Fade terrain blend cleanly over distance so mipmaps never fight on distant quads
+    float distFade = 1.0 - smoothstep(26.0, 48.0, length(cameraPosition - vTerrainWorldPos));
+    sampledDiffuseColor = mix(sampledDiffuseColor, nbColor, perturbed * distFade);
   }
   diffuseColor *= sampledDiffuseColor;
 #endif`,
       );
   };
-  solidMaterial.customProgramCacheKey = () => 'wytex-terrain-blend-v1';
+  solidMaterial.customProgramCacheKey = () => 'wytex-terrain-blend-v3';
 
   // Dedicated Z-fight-free LOD terrain material (polygonOffset pushes distant rings strictly behind LOD0)
   const lodMaterial = new THREE.MeshStandardMaterial({
@@ -540,7 +557,7 @@ varying vec3 vTerrainWorldPos;`,
     envMapIntensity: 0.9,
   });
 
-  // Textured rippling Highline snowmelt water (non-smooth broken specular highlights!)
+  // Textured rippling Highline snowmelt water (polygonOffset stops shoreline Z-fighting!)
   const waterMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     normalMap: waterNormalTexture,
@@ -554,6 +571,9 @@ varying vec3 vTerrainWorldPos;`,
     side: THREE.DoubleSide,
     depthWrite: false,
     envMapIntensity: 0.68,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 
   const updateWater = (dt: number, windX: number, windZ: number) => {
@@ -709,6 +729,25 @@ function makeAccum(): GeoAccum {
   return { positions: [], normals: [], uvs: [], colors: [], blendUvs: [], blendWeights: [], indices: [], vCount: 0 };
 }
 
+function resetAccum(acc: GeoAccum): GeoAccum {
+  acc.positions.length = 0;
+  acc.normals.length = 0;
+  acc.uvs.length = 0;
+  acc.colors.length = 0;
+  acc.blendUvs.length = 0;
+  acc.blendWeights.length = 0;
+  acc.indices.length = 0;
+  acc.vCount = 0;
+  return acc;
+}
+
+// Reusable module-level accumulators eliminate 28 JS array allocations per subchunk rebuild
+const _scSolid = makeAccum();
+const _scCutout = makeAccum();
+const _scGlass = makeAccum();
+const _scWater = makeAccum();
+const _lodSampleCache = new Map<number, { vy: number; tileId: number; tintR: number; tintG: number; tintB: number }>();
+
 function padBlendDefaults(acc: GeoAccum): void {
   const missing = acc.vCount - acc.blendWeights.length;
   if (missing <= 0) return;
@@ -722,16 +761,17 @@ function padBlendDefaults(acc: GeoAccum): void {
 function finishAccum(acc: GeoAccum, includeBlend = false): THREE.BufferGeometry | null {
   if (acc.vCount === 0) return null;
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(acc.positions, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(acc.normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uvs, 2));
-  geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.colors, 3));
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(acc.positions), 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(acc.normals), 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(acc.uvs), 2));
+  geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(acc.colors), 3));
   if (includeBlend) {
     padBlendDefaults(acc);
-    geo.setAttribute('aBlendUv', new THREE.Float32BufferAttribute(acc.blendUvs, 2));
-    geo.setAttribute('aBlendWeight', new THREE.Float32BufferAttribute(acc.blendWeights, 1));
+    geo.setAttribute('aBlendUv', new THREE.BufferAttribute(new Float32Array(acc.blendUvs), 2));
+    geo.setAttribute('aBlendWeight', new THREE.BufferAttribute(new Float32Array(acc.blendWeights), 1));
   }
-  geo.setIndex(acc.indices);
+  const idxArr = acc.vCount <= 65535 ? new Uint16Array(acc.indices) : new Uint32Array(acc.indices);
+  geo.setIndex(new THREE.BufferAttribute(idxArr, 1));
   geo.computeBoundingSphere();
   return geo;
 }
@@ -778,6 +818,10 @@ export function getTerrainBlendPriority(blockId: number): number {
  * Computes a consistent, priority-ordered dominant natural terrain neighbor tile + per-corner blend weights [0..0.72]
  * for seamless real-time GPU terrain blending across grass, loam, sand, snow, duff, clay & stone with ZERO Z-fighting!
  */
+// Reusable scratch arrays for zero-allocation terrain blend priority tallying (major chunk-meshing FPS gain!)
+const _blendIds = new Int32Array(8);
+const _blendCounts = new Int32Array(8);
+
 function computeTerrainBlendForFace(
   world: HalfVoxelWorld,
   vx: number,
@@ -792,30 +836,37 @@ function computeTerrainBlendForFace(
   const sampleSurfaceBlock = (x: number, y: number, z: number): number => {
     const b0 = world.getBlock(x, y, z);
     if (world.isNaturalTerrainBlock(b0)) return b0;
-    const bUp = world.getBlock(x, y + 1, z);
-    if (world.isNaturalTerrainBlock(bUp)) return bUp;
-    const bDn = world.getBlock(x, y - 1, z);
-    if (world.isNaturalTerrainBlock(bDn)) return bDn;
     return BLOCK_IDS.AIR;
   };
 
-  // Sample 8 horizontal neighbors and strictly pick a higher-priority (or deterministic tie-broken) cover neighbor
+  // Sample strictly coplanar 8 horizontal neighbors at exact elevation vy (prevents vertical cliff/slab bleed!)
   let bestBlock: number = BLOCK_IDS.AIR;
   let bestScore = -1;
-  const counts = new Map<number, number>();
+  let used = 0;
   for (let oz = -1; oz <= 1; oz++) {
     for (let ox = -1; ox <= 1; ox++) {
       if (ox === 0 && oz === 0) continue;
       const nb = sampleSurfaceBlock(vx + ox, vy, vz + oz);
       if (nb === BLOCK_IDS.AIR || nb === selfBlockId) continue;
       const nbPrio = getTerrainBlendPriority(nb);
-      // One-way priority dominance prevents both sides of a seam from fighting/inverting!
-      if (nbPrio < selfPrio) continue;
-      if (nbPrio === selfPrio && nb < selfBlockId) continue;
+      // Strict one-way priority dominance eliminates seam fighting and inverted borders
+      if (nbPrio <= selfPrio) continue;
       const w = ox === 0 || oz === 0 ? 2 : 1;
-      const next = (counts.get(nb) ?? 0) + w;
-      counts.set(nb, next);
-      const score = nbPrio * 16 + next;
+      let slot = -1;
+      for (let i = 0; i < used; i++) {
+        if (_blendIds[i] === nb) {
+          slot = i;
+          break;
+        }
+      }
+      if (slot === -1) {
+        slot = used++;
+        _blendIds[slot] = nb;
+        _blendCounts[slot] = w;
+      } else {
+        _blendCounts[slot] += w;
+      }
+      const score = nbPrio * 16 + _blendCounts[slot];
       if (score > bestScore) {
         bestScore = score;
         bestBlock = nb;
@@ -835,7 +886,7 @@ function computeTerrainBlendForFace(
     const n2 = sampleSurfaceBlock(vx, vy, vz + sz) === bestBlock ? 1 : 0;
     const n3 = sampleSurfaceBlock(vx + sx, vy, vz + sz) === bestBlock ? 1 : 0;
     const hits = n1 + n2 + n3;
-    weights[c] = hits === 0 ? 0 : hits === 1 ? 0.36 : hits === 2 ? 0.56 : 0.72;
+    weights[c] = hits === 0 ? 0 : hits === 1 ? 0.34 : hits === 2 ? 0.52 : 0.68;
   }
   return { nbTileId: nbTrait.wytexTileId, weights };
 }
@@ -858,10 +909,10 @@ export function buildSubchunkGeometry(
     return { solidGeo: null, cutoutGeo: null, glassGeo: null, waterGeo: null };
   }
 
-  const solid = makeAccum();
-  const cutout = makeAccum();
-  const glass = makeAccum();
-  const water = makeAccum();
+  const solid = resetAccum(_scSolid);
+  const cutout = resetAccum(_scCutout);
+  const glass = resetAccum(_scGlass);
+  const water = resetAccum(_scWater);
 
   const baseVx = sc.cx * SUBCHUNK_SIZE;
   const baseVy = sc.cy * SUBCHUNK_SIZE;
@@ -869,7 +920,7 @@ export function buildSubchunkGeometry(
 
   const uStep = 1 / ATLAS_COLS;
   const vStep = 1 / ATLAS_ROWS;
-  const pad = 0.0012;
+  const pad = 0.002;
 
   for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
     const vy = baseVy + ly;
@@ -928,7 +979,8 @@ export function buildSubchunkGeometry(
             const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
 
             const aoVals = [1, 1, 1, 1];
-            const slabBlend = fIdx === 0 || fIdx >= 2 ? computeTerrainBlendForFace(world, vx, vy - 1, vz, slabId, face) : null;
+            // Restrict slab terrain blend strictly to top face with exact slab elevation vy (no cliff/side bleed!)
+            const slabBlend = fIdx === 0 ? computeTerrainBlendForFace(world, vx, vy, vz, slabId, face) : null;
             for (let c = 0; c < 4; c++) {
               const corner = face.corners[c];
               solid.positions.push(
@@ -950,12 +1002,13 @@ export function buildSubchunkGeometry(
               padBlendDefaults(solid);
               const bCol = slabBlend.nbTileId % ATLAS_COLS;
               const bRow = Math.floor(slabBlend.nbTileId / ATLAS_COLS);
-              const bu0 = bCol * uStep + pad;
-              const bu1 = (bCol + 1) * uStep - pad;
-              const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + pad;
-              const bv1 = (ATLAS_ROWS - bRow) * vStep - pad;
-              const bvTop = fIdx === 0 ? bv1 : bv0 + (bv1 - bv0) * 0.5;
-              solid.blendUvs.push(bu0, bv0, bu1, bv0, bu1, bvTop, bu0, bvTop);
+              const safePad = pad + uStep * 0.04;
+              const safePadV = pad + vStep * 0.04;
+              const bu0 = bCol * uStep + safePad;
+              const bu1 = (bCol + 1) * uStep - safePad;
+              const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + safePadV;
+              const bv1 = (ATLAS_ROWS - bRow) * vStep - safePadV;
+              solid.blendUvs.push(bu0, bv0, bu1, bv0, bu1, bv1, bu0, bv1);
               solid.blendWeights.push(slabBlend.weights[0], slabBlend.weights[1], slabBlend.weights[2], slabBlend.weights[3]);
             }
             if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
@@ -1653,10 +1706,11 @@ export function buildSubchunkGeometry(
           const cg = baseBright * (1 - snowBlend) + 0.97 * snowBlend;
           const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
 
+          // Only blend strictly coplanar top terrain faces (zero vertical cliff smearing or seam fighting!)
           const solidBlend =
             target === solid &&
-            world.isNaturalTerrainBlock(blockId) &&
-            (fIdx === 0 || (fIdx >= 2 && nbId === BLOCK_IDS.AIR && world.getBlock(vx, vy + 1, vz) === BLOCK_IDS.AIR))
+            fIdx === 0 &&
+            world.isNaturalTerrainBlock(blockId)
               ? computeTerrainBlendForFace(world, vx, vy, vz, blockId, face)
               : null;
 
@@ -1687,10 +1741,13 @@ export function buildSubchunkGeometry(
           if (target === solid && solidBlend) {
             const bCol = solidBlend.nbTileId % ATLAS_COLS;
             const bRow = Math.floor(solidBlend.nbTileId / ATLAS_COLS);
-            const bu0 = bCol * uStep + pad;
-            const bu1 = (bCol + 1) * uStep - pad;
-            const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + pad;
-            const bv1 = (ATLAS_ROWS - bRow) * vStep - pad;
+            // Extra interior half-texel safe pad prevents mipmap bleed from neighboring atlas tiles
+            const safePad = pad + uStep * 0.04;
+            const safePadV = pad + vStep * 0.04;
+            const bu0 = bCol * uStep + safePad;
+            const bu1 = (bCol + 1) * uStep - safePad;
+            const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + safePadV;
+            const bv1 = (ATLAS_ROWS - bRow) * vStep - safePadV;
             solid.blendUvs.push(bu0, bv0, bu1, bv0, bu1, bv1, bu0, bv1);
             solid.blendWeights.push(solidBlend.weights[0], solidBlend.weights[1], solidBlend.weights[2], solidBlend.weights[3]);
           }
@@ -1804,17 +1861,18 @@ export function buildLodTerrainRing(
   ySinkM = 0.04,
   waterLevelVy = 10,
 ): THREE.BufferGeometry | null {
-  const acc = makeAccum();
+  const acc = resetAccum(_scSolid);
   const uStep = 1 / ATLAS_COLS;
   const vStep = 1 / ATLAS_ROWS;
-  const pad = 0.0022;
+  const pad = 0.0028;
   const step = Math.max(1, strideVox);
 
   const alignedCenterX = Math.floor(centerVx / step) * step;
   const alignedCenterZ = Math.floor(centerVz / step) * step;
   const spanM = step * VOXEL_SIZE;
 
-  const sampleCache = new Map<number, { vy: number; tileId: number; tintR: number; tintG: number; tintB: number }>();
+  const sampleCache = _lodSampleCache;
+  sampleCache.clear();
   const sampleCached = (sx: number, sz: number) => {
     const key = ((sx + 32768) << 16) | ((sz + 32768) & 0xffff);
     let hit = sampleCache.get(key);
@@ -1926,7 +1984,7 @@ export function buildDetachedBodyGeometry(
   cells: ReadonlyArray<{ lx: number; ly: number; lz: number; blockId: number }>,
 ): THREE.BufferGeometry | null {
   if (cells.length === 0) return null;
-  const acc = makeAccum();
+  const acc = resetAccum(_scSolid);
   const occupied = new Set<string>();
   for (const c of cells) {
     const tr = getBlockTrait(c.blockId);
@@ -2043,7 +2101,7 @@ export function buildLodFoliageAndStructures(
   detailFraction: number,
   isColumnLoaded?: (cx: number, cz: number) => boolean,
 ): THREE.BufferGeometry | null {
-  const acc = makeAccum();
+  const acc = resetAccum(_scSolid);
   const uStep = 1 / ATLAS_COLS;
   const vStep = 1 / ATLAS_ROWS;
   const pad = 0.0022;

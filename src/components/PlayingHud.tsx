@@ -54,7 +54,7 @@ function zoneColor(hpPct: number, bleeding: boolean): string {
   return '#74a86e';
 }
 
-export const PlayingHud: React.FC<PlayingHudProps> = ({
+export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
   hud,
   settings,
   muted,
@@ -352,6 +352,37 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                     strokeOpacity={alpha}
                     strokeWidth={arc.alerted ? 5 : 4}
                     strokeLinecap="round"
+                  />
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      )}
+
+      {/* CENTER: Subtle Directional Incoming Attack Arrows (hit = red-amber, bullet whiz near-miss = pale amber) */}
+      {hud.attackIndicators && hud.attackIndicators.length > 0 && (
+        <div className="pointer-events-none fixed left-1/2 top-1/2 h-56 w-56 -translate-x-1/2 -translate-y-1/2">
+          <svg width="224" height="224" viewBox="-112 -112 224 224" className="h-full w-full overflow-visible">
+            {hud.attackIndicators.map((ind) => {
+              const strokeCol = ind.isNearMiss ? '#e8d49c' : '#e05344';
+              return (
+                <g key={ind.id} transform={`rotate(${ind.bearingDeg})`} opacity={ind.alpha}>
+                  <path
+                    d="M -7 -70 L 0 -80 L 7 -70"
+                    fill="none"
+                    stroke="rgba(10,12,15,0.45)"
+                    strokeWidth="4"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d="M -7 -70 L 0 -80 L 7 -70"
+                    fill="none"
+                    stroke={strokeCol}
+                    strokeWidth={ind.isNearMiss ? 1.8 : 2.4}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
                   />
                 </g>
               );
@@ -720,4 +751,4 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
       )}
     </div>
   );
-};
+});

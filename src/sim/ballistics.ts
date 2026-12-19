@@ -339,7 +339,9 @@ export function stepBallistics(
         remainingEnergyJ: 0,
       });
       p.alive = false;
-      projectiles.splice(i, 1);
+      const lastB = projectiles.length - 1;
+      if (i !== lastB) projectiles[i] = projectiles[lastB];
+      projectiles.pop();
       continue;
     }
 
@@ -359,7 +361,9 @@ export function stepBallistics(
         remainingEnergyJ: Math.max(0, keJ - 400),
       });
       p.alive = false;
-      projectiles.splice(i, 1);
+      const lastA = projectiles.length - 1;
+      if (i !== lastA) projectiles[i] = projectiles[lastA];
+      projectiles.pop();
       continue;
     }
 
@@ -400,7 +404,9 @@ export function stepBallistics(
         p.z = closestInf.hz + ndz * 0.42;
       } else {
         p.alive = false;
-        projectiles.splice(i, 1);
+        const lastI = projectiles.length - 1;
+        if (i !== lastI) projectiles[i] = projectiles[lastI];
+        projectiles.pop();
       }
       continue;
     }
@@ -507,7 +513,9 @@ export function stepBallistics(
           remainingEnergyJ: 0,
         });
         p.alive = false;
-        projectiles.splice(i, 1);
+        const lastV = projectiles.length - 1;
+        if (i !== lastV) projectiles[i] = projectiles[lastV];
+        projectiles.pop();
       }
       continue;
     }

@@ -8,6 +8,8 @@
  *   mining chip, melee cleave, ladder rung step, quest/skill chime, and lively day/night wilderness ambience
  */
 
+import type { ImpactMaterialKind } from '../sim/materialImpact';
+
 export class HighlineAudio {
   private ctx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
@@ -968,6 +970,158 @@ export class HighlineAudio {
       this.routeSfx(og, 0.22);
       osc.start(now);
       osc.stop(now + 0.1);
+    }
+  }
+
+  /**
+   * Realistic per-material Web Audio foley for bullets, HL2-style melee strikes, block breaks & placements.
+   */
+  playMaterialImpact(kind: ImpactMaterialKind, mode: 'bullet' | 'melee' | 'break' | 'place'): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (kind === 'glass' && (mode === 'break' || mode === 'bullet')) {
+      this.playGlassShatter();
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const jitter = 0.88 + Math.random() * 0.24;
+    const volScale = mode === 'break' ? 1.25 : mode === 'place' ? 0.62 : mode === 'melee' ? 1.05 : 0.92;
+    const durScale = mode === 'break' ? 1.45 : mode === 'place' ? 0.72 : 1.0;
+
+    // 1. Primary textured noise transient per material
+    const noise = this.ctx.createBufferSource();
+    noise.buffer =
+      kind === 'dirt' || kind === 'mud' || kind === 'wood'
+        ? (this.brownNoiseBuffer ?? this.noiseBuffer)
+        : (this.crunchBuffer ?? this.noiseBuffer);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = kind === 'sand' || kind === 'snow' ? 'highpass' : 'bandpass';
+    const baseFreq: Record<ImpactMaterialKind, number> = {
+      dirt: 440,
+      sand: 1850,
+      mud: 310,
+      snow: 1450,
+      grass: 1200,
+      wood: 660,
+      stone: 1480,
+      concrete: 1180,
+      metal: 2850,
+      glass: 3400,
+    };
+    filter.frequency.setValueAtTime(baseFreq[kind] * jitter, now);
+    if (kind === 'mud') filter.frequency.exponentialRampToValueAtTime(160, now + 0.11 * durScale);
+    filter.Q.value = kind === 'metal' ? 4.2 : kind === 'stone' || kind === 'concrete' ? 2.1 : kind === 'grass' ? 1.1 : 1.6;
+
+    const ng = this.ctx.createGain();
+    const dur = (kind === 'sand' ? 0.14 : kind === 'snow' ? 0.11 : kind === 'metal' ? 0.08 : 0.1) * durScale;
+    ng.gain.setValueAtTime(Math.min(0.45, 0.19 * volScale), now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    noise.connect(filter).connect(ng);
+    this.routeSfx(ng, this.isInCave ? 0.68 : 0.34);
+    noise.start(now);
+    noise.stop(now + dur + 0.02);
+
+    // 2. Body resonance / HL2 crowbar-on-metal dual-harmonic ring
+    if (kind === 'metal') {
+      const f1 = (mode === 'melee' ? 980 : 1620) * jitter;
+      const f2 = (mode === 'melee' ? 2360 : 3180) * jitter;
+      const ringDur = (mode === 'melee' ? 0.28 : mode === 'break' ? 0.34 : 0.18);
+      for (let i = 0; i < 2; i++) {
+        const osc = this.ctx.createOscillator();
+        osc.type = i === 0 ? 'triangle' : 'sine';
+        osc.frequency.setValueAtTime(i === 0 ? f1 : f2, now);
+        osc.frequency.exponentialRampToValueAtTime((i === 0 ? f1 : f2) * 0.78, now + ringDur);
+        const og = this.ctx.createGain();
+        og.gain.setValueAtTime((i === 0 ? 0.18 : 0.12) * volScale, now);
+        og.gain.exponentialRampToValueAtTime(0.001, now + ringDur);
+        osc.connect(og);
+        this.routeSfx(og, this.isInCave ? 0.78 : 0.48);
+        osc.start(now);
+        osc.stop(now + ringDur + 0.02);
+      }
+      return;
+    }
+
+    if (kind === 'glass') {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(3200 * jitter, now);
+      osc.frequency.exponentialRampToValueAtTime(2100, now + 0.09);
+      const og = this.ctx.createGain();
+      og.gain.setValueAtTime(0.11 * volScale, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(og);
+      this.routeSfx(og, 0.3);
+      osc.start(now);
+      osc.stop(now + 0.11);
+      return;
+    }
+
+    // Low earthy thump / hollow wood knock / stone crack body
+    const osc = this.ctx.createOscillator();
+    osc.type = kind === 'wood' ? 'triangle' : 'sine';
+    const startHz =
+      kind === 'wood' ? 215 : kind === 'dirt' ? 112 : kind === 'mud' ? 96 : kind === 'stone' || kind === 'concrete' ? 168 : 135;
+    osc.frequency.setValueAtTime(startHz * jitter, now);
+    osc.frequency.exponentialRampToValueAtTime(startHz * 0.42, now + 0.08 * durScale);
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(Math.min(0.28, (kind === 'wood' ? 0.17 : kind === 'dirt' ? 0.16 : 0.12) * volScale), now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.09 * durScale);
+    osc.connect(og);
+    this.routeSfx(og, this.isInCave ? 0.62 : 0.24);
+    osc.start(now);
+    osc.stop(now + 0.1 * durScale + 0.01);
+  }
+
+  /**
+   * Stereo Doppler bullet whiz & supersonic snap when enemy gunfire misses close past the player.
+   */
+  playBulletWhiz(closestDistM: number, relativeBearingDeg: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    const now = this.ctx.currentTime;
+    const closeness = Math.max(0.15, Math.min(1, 1 - closestDistM / 3.6));
+    const pan = Math.max(-1, Math.min(1, Math.sin((relativeBearingDeg * Math.PI) / 180)));
+
+    const out: AudioNode =
+      typeof this.ctx.createStereoPanner === 'function'
+        ? (() => {
+            const p = this.ctx!.createStereoPanner();
+            p.pan.setValueAtTime(pan, now);
+            return p;
+          })()
+        : this.ctx.createGain();
+
+    // Doppler zip sweep
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(3400 + closeness * 1600, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.19);
+    bp.Q.value = 3.2;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.004, now);
+    g.gain.linearRampToValueAtTime(0.24 * closeness, now + 0.05);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
+
+    n.connect(bp).connect(g).connect(out);
+    this.routeSfx(out, 0.28);
+    n.start(now);
+    n.stop(now + 0.22);
+
+    // Sharp supersonic crack transient for very close passes (< 2.2m)
+    if (closestDistM < 2.2) {
+      const snap = this.ctx.createOscillator();
+      snap.type = 'sawtooth';
+      snap.frequency.setValueAtTime(1950 + Math.random() * 450, now + 0.02);
+      snap.frequency.exponentialRampToValueAtTime(220, now + 0.065);
+      const sg = this.ctx.createGain();
+      sg.gain.setValueAtTime(0.18 * closeness, now + 0.02);
+      sg.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+      snap.connect(sg).connect(out);
+      snap.start(now + 0.02);
+      snap.stop(now + 0.075);
     }
   }
 

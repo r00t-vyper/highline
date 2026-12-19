@@ -7,6 +7,7 @@
  */
 
 import * as THREE from 'three';
+import { ImpactMaterialKind, MATERIAL_IMPACT_SPECS } from '../sim/materialImpact';
 import { WallDecalPlacement } from '../sim/worldGen';
 
 export interface ActiveBloodDecal {
@@ -14,7 +15,15 @@ export interface ActiveBloodDecal {
   age: number;
 }
 
+interface ActiveImpactDecal {
+  mesh: THREE.Mesh;
+  age: number;
+  maxAge: number;
+  baseOpacity: number;
+}
+
 const MAX_BLOOD_DECALS = 64;
+const MAX_IMPACT_DECALS = 96;
 
 function makePixelTexture(size: number, draw: (ctx: CanvasRenderingContext2D, s: number) => void): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -68,6 +77,73 @@ function buildBloodDecalTextures(): THREE.CanvasTexture[] {
       }
     });
     variants.push(tex);
+  }
+  return variants;
+}
+
+function buildBulletDecalTextures(): THREE.CanvasTexture[] {
+  const variants: THREE.CanvasTexture[] = [];
+  for (let v = 0; v < 3; v++) {
+    variants.push(
+      makePixelTexture(16, (ctx) => {
+        ctx.clearRect(0, 0, 16, 16);
+        const seed = (v + 1) * 4327;
+        const hash = (x: number, y: number) => {
+          let h = (x * 19349663 + y * 83492791 + seed) | 0;
+          h = Math.imul(h ^ (h >>> 13), 1274126177);
+          return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+        };
+        for (let y = 0; y < 16; y++) {
+          for (let x = 0; x < 16; x++) {
+            const dx = (x - 7.5) / 5.5;
+            const dy = (y - 7.5) / 5.5;
+            const d = Math.hypot(dx, dy);
+            const n = hash(x, y);
+            // Deep crater core + chipped radial rim + faint scorch ring
+            if (d < 0.34 + n * 0.14) {
+              ctx.fillStyle = 'rgba(20,20,20,0.96)';
+              ctx.fillRect(x, y, 1, 1);
+            } else if (d < 0.64 + n * 0.24) {
+              ctx.fillStyle = n > 0.45 ? 'rgba(92,92,92,0.88)' : 'rgba(155,155,155,0.75)';
+              ctx.fillRect(x, y, 1, 1);
+            } else if (d < 1.02 && (Math.abs(dx) < 0.18 || Math.abs(dy) < 0.18 || n > 0.84)) {
+              ctx.fillStyle = 'rgba(220,220,220,0.52)';
+              ctx.fillRect(x, y, 1, 1);
+            }
+          }
+        }
+      }),
+    );
+  }
+  return variants;
+}
+
+function buildMeleeDecalTextures(): THREE.CanvasTexture[] {
+  const variants: THREE.CanvasTexture[] = [];
+  for (let v = 0; v < 2; v++) {
+    variants.push(
+      makePixelTexture(16, (ctx) => {
+        ctx.clearRect(0, 0, 16, 16);
+        // HL2-style diagonal crowbar/blade gash with dark groove + bright scraped lip
+        const flip = v === 1;
+        for (let i = 2; i <= 13; i++) {
+          const x = flip ? 15 - i : i;
+          const y = i;
+          ctx.fillStyle = 'rgba(24,24,24,0.95)';
+          ctx.fillRect(x, y, 2, 1);
+          if (i >= 4 && i <= 11) {
+            ctx.fillStyle = 'rgba(72,72,72,0.86)';
+            ctx.fillRect(x + (flip ? -1 : 1), y - 1, 1, 1);
+            ctx.fillStyle = 'rgba(235,235,235,0.68)';
+            ctx.fillRect(x + (flip ? 1 : -1), y + 1, 1, 1);
+          }
+        }
+        // Subtle chip flecks alongside gouge
+        ctx.fillStyle = 'rgba(190,190,190,0.58)';
+        ctx.fillRect(v === 0 ? 5 : 10, 10, 1, 1);
+        ctx.fillRect(v === 0 ? 11 : 4, 5, 1, 1);
+      }),
+    );
   }
   return variants;
 }
@@ -281,23 +357,30 @@ export class WorldDecalManager {
   private readonly wallGroup = new THREE.Group();
   private readonly bloodGroup = new THREE.Group();
   private readonly bloodTextures: THREE.CanvasTexture[];
+  private readonly bulletDecalTextures: THREE.CanvasTexture[];
+  private readonly meleeDecalTextures: THREE.CanvasTexture[];
   private readonly footprintTex: THREE.CanvasTexture;
   private readonly wallTextures: Record<WallDecalPlacement['kind'], THREE.CanvasTexture>;
   private readonly bloodGeo = new THREE.PlaneGeometry(0.46, 0.46);
+  private readonly impactGeo = new THREE.PlaneGeometry(1, 1);
   private readonly footprintGeo = new THREE.PlaneGeometry(0.24, 0.34);
   private readonly wallGeo = new THREE.PlaneGeometry(0.68, 0.68);
   private readonly bloodPool: ActiveBloodDecal[] = [];
+  private readonly impactPool: ActiveImpactDecal[] = [];
   private readonly footprintPool: Array<{ mesh: THREE.Mesh; age: number; maxAge: number; baseOpacity: number }> = [];
   private readonly tireTrackPool: THREE.Mesh[] = [];
   private readonly tireTrackTex: THREE.CanvasTexture;
   private readonly pawPrintTex: THREE.CanvasTexture;
   private readonly tireTrackGeo = new THREE.PlaneGeometry(0.28, 0.48);
   private bloodCursor = 0;
+  private impactCursor = 0;
   private footCursor = 0;
   private trackCursor = 0;
 
   constructor(scene: THREE.Scene) {
     this.bloodTextures = buildBloodDecalTextures();
+    this.bulletDecalTextures = buildBulletDecalTextures();
+    this.meleeDecalTextures = buildMeleeDecalTextures();
     this.footprintTex = makePixelTexture(16, (ctx) => {
       ctx.clearRect(0, 0, 16, 16);
       // Crisp boot sole tread pattern (heel + forefoot lugs)
@@ -407,6 +490,81 @@ export class WorldDecalManager {
     mesh.visible = true;
   }
 
+  /**
+   * Spawns a crisp pixel-matched bullet-hole crater or HL2-style melee gouge/scrape decal
+   * oriented strictly flush to any block surface normal (floor, ceiling, or vertical wall).
+   */
+  spawnImpactDecal(
+    x: number,
+    y: number,
+    z: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    kind: ImpactMaterialKind,
+    isMelee = false,
+  ): void {
+    const spec = MATERIAL_IMPACT_SPECS[kind];
+    const texList = isMelee ? this.meleeDecalTextures : this.bulletDecalTextures;
+    const tex = texList[Math.floor(Math.random() * texList.length)];
+    const maxAge = isMelee ? 30 : 38;
+    const baseOpacity = isMelee ? Math.min(0.95, spec.decalOpacity + 0.06) : spec.decalOpacity;
+
+    let slot: ActiveImpactDecal;
+    if (this.impactPool.length < MAX_IMPACT_DECALS) {
+      const mat = new THREE.MeshStandardMaterial({
+        map: tex,
+        color: spec.decalTint,
+        transparent: true,
+        opacity: baseOpacity,
+        alphaTest: 0.12,
+        roughness: spec.decalRoughness,
+        metalness: kind === 'metal' ? 0.55 : kind === 'glass' ? 0.25 : 0.04,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const mesh = new THREE.Mesh(this.impactGeo, mat);
+      this.bloodGroup.add(mesh);
+      slot = { mesh, age: 0, maxAge, baseOpacity };
+      this.impactPool.push(slot);
+    } else {
+      slot = this.impactPool[this.impactCursor];
+      this.impactCursor = (this.impactCursor + 1) % MAX_IMPACT_DECALS;
+      slot.age = 0;
+      slot.maxAge = maxAge;
+      slot.baseOpacity = baseOpacity;
+      const mat = slot.mesh.material as THREE.MeshStandardMaterial;
+      mat.map = tex;
+      mat.color.setHex(spec.decalTint);
+      mat.opacity = baseOpacity;
+      mat.roughness = spec.decalRoughness;
+      mat.metalness = kind === 'metal' ? 0.55 : kind === 'glass' ? 0.25 : 0.04;
+    }
+
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    const ux = nx / nLen;
+    const uy = ny / nLen;
+    const uz = nz / nLen;
+    const mesh = slot.mesh;
+    mesh.position.set(x + ux * 0.011, y + uy * 0.011, z + uz * 0.011);
+
+    if (uy > 0.72) {
+      mesh.rotation.set(-Math.PI * 0.5, 0, Math.random() * Math.PI * 2);
+    } else if (uy < -0.72) {
+      mesh.rotation.set(Math.PI * 0.5, 0, Math.random() * Math.PI * 2);
+    } else {
+      mesh.lookAt(x + ux * 2, y + uy * 2, z + uz * 2);
+      mesh.rotation.z = isMelee ? (Math.random() - 0.5) * 0.9 : Math.random() * Math.PI * 2;
+    }
+
+    const baseScale = isMelee ? spec.meleeDecalScale : spec.decalScale;
+    const s = baseScale * (0.85 + Math.random() * 0.3);
+    mesh.scale.set(s, isMelee ? s * 1.15 : s, 1);
+    mesh.visible = true;
+  }
+
   spawnFootprint(
     x: number,
     y: number,
@@ -494,6 +652,20 @@ export class WorldDecalManager {
         (slot.mesh.material as THREE.MeshStandardMaterial).opacity = slot.baseOpacity * t;
       }
     }
+    for (let i = 0; i < this.impactPool.length; i++) {
+      const slot = this.impactPool[i];
+      if (!slot.mesh.visible) continue;
+      slot.age += dt;
+      if (slot.age >= slot.maxAge) {
+        slot.mesh.visible = false;
+        continue;
+      }
+      const fadeStart = slot.maxAge * 0.62;
+      if (slot.age > fadeStart) {
+        const t = 1 - (slot.age - fadeStart) / (slot.maxAge - fadeStart);
+        (slot.mesh.material as THREE.MeshStandardMaterial).opacity = slot.baseOpacity * t;
+      }
+    }
   }
 
   spawnTireTrack(x: number, y: number, z: number, yaw: number, surface: 'snow' | 'mud' | 'soil'): void {
@@ -531,6 +703,10 @@ export class WorldDecalManager {
     for (const b of this.bloodPool) {
       b.mesh.visible = false;
     }
+    for (const imp of this.impactPool) {
+      imp.mesh.visible = false;
+      imp.age = 0;
+    }
     for (const f of this.footprintPool) {
       f.mesh.visible = false;
       f.age = 0;
@@ -542,6 +718,7 @@ export class WorldDecalManager {
 
   dispose(): void {
     this.bloodGeo.dispose();
+    this.impactGeo.dispose();
     this.footprintGeo.dispose();
     this.tireTrackGeo.dispose();
     this.wallGeo.dispose();
@@ -549,9 +726,14 @@ export class WorldDecalManager {
     this.pawPrintTex.dispose();
     this.tireTrackTex.dispose();
     for (const t of this.bloodTextures) t.dispose();
+    for (const t of this.bulletDecalTextures) t.dispose();
+    for (const t of this.meleeDecalTextures) t.dispose();
     for (const t of Object.values(this.wallTextures)) t.dispose();
     for (const b of this.bloodPool) {
       (b.mesh.material as THREE.Material).dispose();
+    }
+    for (const imp of this.impactPool) {
+      (imp.mesh.material as THREE.Material).dispose();
     }
     for (const f of this.footprintPool) {
       (f.mesh.material as THREE.Material).dispose();

@@ -47,7 +47,9 @@ function makePixelMat(baseHex: number, stripeHex: number, roughness = 0.78, meta
 export class FurnitureRenderer {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<string, THREE.Group>();
+  private readonly containerChunkKeys = new Map<string, string>();
   private readonly mats: Record<string, THREE.MeshStandardMaterial>;
+  private readonly boxGeoCache = new Map<string, THREE.BoxGeometry>();
 
   constructor() {
     this.mats = {
@@ -71,10 +73,20 @@ export class FurnitureRenderer {
     };
   }
 
+  private getBoxGeo(w: number, h: number, d: number): THREE.BoxGeometry {
+    const key = `${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}`;
+    let geo = this.boxGeoCache.get(key);
+    if (!geo) {
+      geo = applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d);
+      this.boxGeoCache.set(key, geo);
+    }
+    return geo;
+  }
+
   private buildMesh(c: WorldContainer): THREE.Group {
     const root = new THREE.Group();
     const box = (w: number, h: number, d: number, y: number, mat: THREE.Material, x = 0, z = 0) => {
-      const m = new THREE.Mesh(applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d), mat);
+      const m = new THREE.Mesh(this.getBoxGeo(w, h, d), mat);
       m.position.set(x, y, z);
       m.castShadow = true;
       m.receiveShadow = true;
@@ -153,7 +165,7 @@ export class FurnitureRenderer {
     return root;
   }
 
-  sync(containers: WorldContainer[]): void {
+  sync(containers: WorldContainer[], isSubchunkReady?: (cx: number, cy: number, cz: number) => boolean): void {
     const alive = new Set<string>();
     for (const c of containers) {
       alive.add(c.id);
@@ -164,16 +176,44 @@ export class FurnitureRenderer {
         this.group.add(g);
       }
       g.position.set(c.x, c.y, c.z);
+      const cx = Math.floor(c.x / 8);
+      const cy = Math.floor(c.y / 8);
+      const cz = Math.floor(c.z / 8);
+      this.containerChunkKeys.set(c.id, `${cx},${cy},${cz}`);
+      if (isSubchunkReady) {
+        g.visible = isSubchunkReady(cx, cy, cz);
+      }
     }
     for (const [id, g] of this.meshes) {
       if (!alive.has(id)) {
         this.group.remove(g);
         this.meshes.delete(id);
+        this.containerChunkKeys.delete(id);
       }
     }
   }
 
+  /** Fast visibility pass when subchunks finish meshing or get evicted (eliminates floating furniture). */
+  updateVisibility(isSubchunkReady: (cx: number, cy: number, cz: number) => boolean): void {
+    for (const [id, g] of this.meshes) {
+      const ck = this.containerChunkKeys.get(id);
+      if (!ck) continue;
+      const parts = ck.split(',');
+      const cx = Number(parts[0]);
+      const cy = Number(parts[1]);
+      const cz = Number(parts[2]);
+      g.visible = isSubchunkReady(cx, cy, cz);
+    }
+  }
+
   dispose(): void {
-    for (const m of Object.values(this.mats)) m.dispose();
+    for (const g of this.boxGeoCache.values()) g.dispose();
+    this.boxGeoCache.clear();
+    for (const m of Object.values(this.mats)) {
+      if (m.map) m.map.dispose();
+      m.dispose();
+    }
+    this.meshes.clear();
+    this.containerChunkKeys.clear();
   }
 }

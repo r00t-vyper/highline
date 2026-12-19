@@ -161,6 +161,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             />
           </div>
 
+          <div>
+            <div className="mb-1 text-[10px] text-[#9aa6b0]">Graphics Preset</div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['performance', 'balanced', 'high'] as const).map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onUpdateSettings({ graphicsPreset: preset })}
+                  className={`border py-1 text-[10px] font-bold uppercase cursor-pointer ${
+                    (settings.graphicsPreset ?? 'high') === preset
+                      ? 'border-[#d4a259] bg-[#2a2216] text-[#f3dca8]'
+                      : 'border-[#384149] bg-[#141a20] text-[#8d98a1] hover:border-[#626d77]'
+                  }`}
+                >
+                  {preset === 'performance' ? 'Perf' : preset}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"

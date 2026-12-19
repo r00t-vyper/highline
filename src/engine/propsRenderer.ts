@@ -54,7 +54,7 @@ function makePropMat(hex: number, accentHex: number, roughness = 0.72, metalness
     const ab = accentHex & 255;
     for (let y = 0; y < 16; y++) {
       for (let x = 0; x < 16; x++) {
-        const rust = (((x * 41 + y * 29) & 31) > 25) || x === 0 || y === 15;
+        const rust = (((x * 41 + y * 29) & 31) > 28) || (x === 0 && (y & 3) === 0);
         const n = (((x * 19 + y * 53) & 15) - 7) * 2;
         const cr = Math.max(0, Math.min(255, (rust ? ar : r) + n));
         const cg = Math.max(0, Math.min(255, (rust ? ag : g) + n));
@@ -75,11 +75,103 @@ function makePropMat(hex: number, accentHex: number, roughness = 0.72, metalness
   return new THREE.MeshStandardMaterial({ map: tex, roughness, metalness });
 }
 
+/** Clean weathered automotive paint texture without noisy tile-border rust grids. */
+function makeAutoPaintMat(
+  baseHex: number,
+  grimeHex: number,
+  roughness = 0.56,
+  metalness = 0.34,
+): THREE.MeshStandardMaterial {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const r = (baseHex >> 16) & 255;
+    const g = (baseHex >> 8) & 255;
+    const b = baseHex & 255;
+    const gr = (grimeHex >> 16) & 255;
+    const gg = (grimeHex >> 8) & 255;
+    const gb = grimeHex & 255;
+    for (let y = 0; y < 16; y++) {
+      // Subtle vertical weathering near lower body edge
+      const dustMix = y > 12 ? 0.28 : y > 10 ? 0.12 : 0;
+      for (let x = 0; x < 16; x++) {
+        const micro = (((x * 17 + y * 31) ^ (x * 7)) & 7) - 3;
+        const flake = ((x * 53 + y * 97) & 63) === 0 ? 0.22 : 0;
+        const m = Math.max(dustMix, flake);
+        const cr = Math.max(0, Math.min(255, Math.round(r * (1 - m) + gr * m) + micro * 2));
+        const cg = Math.max(0, Math.min(255, Math.round(g * (1 - m) + gg * m) + micro * 2));
+        const cb = Math.max(0, Math.min(255, Math.round(b * (1 - m) + gb * m) + micro * 2));
+        ctx.fillStyle = `rgb(${cr},${cg},${cb})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = 4;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness, metalness });
+}
+
+function makeTireMat(): THREE.MeshStandardMaterial {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const tread = (x % 4 === 0) || ((y + Math.floor(x / 4)) % 3 === 0);
+        const v = tread ? 28 : 42;
+        const n = ((x * 13 + y * 23) & 3) - 1;
+        ctx.fillStyle = `rgb(${v + n},${v + n},${v + n + 2})`;
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.94, metalness: 0.04 });
+}
+
+function makeGrilleMat(): THREE.MeshStandardMaterial {
+  const c = document.createElement('canvas');
+  c.width = 16;
+  c.height = 16;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    for (let y = 0; y < 16; y++) {
+      for (let x = 0; x < 16; x++) {
+        const bar = y % 4 === 0 || x === 0 || x === 15 || x === 7 || x === 8;
+        ctx.fillStyle = bar ? 'rgb(138,144,148)' : 'rgb(28,30,33)';
+        ctx.fillRect(x, y, 1, 1);
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestMipmapLinearFilter;
+  return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.65 });
+}
+
 export class WorldPropsRenderer {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<string, THREE.Group>();
+  private readonly propChunkKeys = new Map<string, string>();
   private readonly campfireMeshes = new Map<string, { root: THREE.Group; flames: THREE.Mesh[] }>();
   private readonly mats: Record<string, THREE.Material>;
+  private readonly boxGeoCache = new Map<string, THREE.BoxGeometry>();
   private readonly fireflies: THREE.Points;
   private readonly fireflyPos: Float32Array;
   private readonly fireflyCol: Float32Array;
@@ -101,24 +193,43 @@ export class WorldPropsRenderer {
   private smokeOrigin = new THREE.Vector3();
   private hasCrashPlane = false;
 
+  private getBoxGeo(w: number, h: number, d: number): THREE.BoxGeometry {
+    const key = `${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}`;
+    let geo = this.boxGeoCache.get(key);
+    if (!geo) {
+      geo = applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d);
+      this.boxGeoCache.set(key, geo);
+    }
+    return geo;
+  }
+
   constructor() {
     this.mats = {
-      aluminum: makePropMat(0x9ca4a8, 0x71787c, 0.48, 0.52),
-      planeStripe: makePropMat(0x8e332a, 0x67241d, 0.58, 0.22),
+      aluminum: makeAutoPaintMat(0xa5adb0, 0x73797d, 0.46, 0.52),
+      planeStripe: makeAutoPaintMat(0x963228, 0x62211b, 0.56, 0.22),
       bone: makePropMat(0xd6cdb8, 0xa89e88, 0.88, 0.02),
       boneAged: makePropMat(0xb7ac96, 0x897e69, 0.91, 0.02),
       boneDark: new THREE.MeshStandardMaterial({ color: 0x241f1a, roughness: 0.95, metalness: 0.0 }),
       pilotCloth: makePropMat(0x473b2c, 0x2a2319, 0.92, 0.04),
       goggleBrass: makePropMat(0x8e6b32, 0x4f3918, 0.44, 0.65),
-      pickup: makePropMat(0x4c6654, 0x6b3a26, 0.66, 0.3),
-      sedan: makePropMat(0x525e6c, 0x6b3a26, 0.64, 0.32),
-      ambulanceWhite: makePropMat(0xd9dbd6, 0x7a7e78, 0.52, 0.22),
-      ambulanceRed: makePropMat(0xa82e26, 0x6b1e1a, 0.54, 0.18),
-      tire: makePropMat(0x1f2123, 0x141618, 0.92, 0.04),
-      glass: new THREE.MeshStandardMaterial({ color: 0x324652, roughness: 0.22, metalness: 0.35 }),
-      signYellow: makePropMat(0xc4a438, 0x6b3a26, 0.62, 0.35),
+      pickup: makeAutoPaintMat(0x436052, 0x5c4738, 0.58, 0.32),
+      pickupBed: makeAutoPaintMat(0x2e3432, 0x4a3b30, 0.86, 0.18),
+      pickupRust: makeAutoPaintMat(0x6e442f, 0x472c1e, 0.84, 0.16),
+      sedan: makeAutoPaintMat(0x4d5f73, 0x5a4c40, 0.52, 0.38),
+      ambulanceWhite: makeAutoPaintMat(0xdcded8, 0x8a877d, 0.48, 0.22),
+      ambulanceRed: makeAutoPaintMat(0xb02e26, 0x6b1e1a, 0.50, 0.20),
+      ambulanceBlue: new THREE.MeshStandardMaterial({ color: 0x2a5ea8, emissive: 0x1a3c70, emissiveIntensity: 0.45, roughness: 0.28, metalness: 0.2 }),
+      chrome: new THREE.MeshStandardMaterial({ color: 0x9aa2a8, roughness: 0.30, metalness: 0.82 }),
+      chassisDark: new THREE.MeshStandardMaterial({ color: 0x222528, roughness: 0.82, metalness: 0.42 }),
+      tire: makeTireMat(),
+      rim: new THREE.MeshStandardMaterial({ color: 0x7c848a, roughness: 0.38, metalness: 0.72 }),
+      headlight: new THREE.MeshStandardMaterial({ color: 0xdfd8b8, emissive: 0x554c2e, emissiveIntensity: 0.25, roughness: 0.22, metalness: 0.15 }),
+      taillight: new THREE.MeshStandardMaterial({ color: 0xa82820, emissive: 0x4a100c, emissiveIntensity: 0.3, roughness: 0.32, metalness: 0.12 }),
+      grille: makeGrilleMat(),
+      glass: new THREE.MeshStandardMaterial({ color: 0x2d4350, roughness: 0.16, metalness: 0.48 }),
+      signYellow: makeAutoPaintMat(0xc4a438, 0x72562d, 0.58, 0.32),
       smoke: new THREE.MeshBasicMaterial({ color: 0x3b3835, transparent: true, opacity: 0.22, depthWrite: false }),
-      lampIron: makePropMat(0x282d30, 0x3f3329, 0.46, 0.72),
+      lampIron: makeAutoPaintMat(0x282d30, 0x3d332a, 0.46, 0.72),
       lampGlow: new THREE.MeshStandardMaterial({
         color: 0xffd996,
         emissive: 0xffaa44,
@@ -127,8 +238,8 @@ export class WorldPropsRenderer {
       }),
       riverStone: makePropMat(0x6d6c68, 0x44423e, 0.9, 0.06),
       firewood: makePropMat(0x543822, 0x261a11, 0.88, 0.03),
-      tentCanvas: makePropMat(0x5a684e, 0x424d39, 0.92, 0.02),
-      tentTrim: makePropMat(0x8c7b5c, 0x645740, 0.9, 0.02),
+      tentCanvas: makeAutoPaintMat(0x5a684e, 0x424d39, 0.92, 0.02),
+      tentTrim: makeAutoPaintMat(0x8c7b5c, 0x645740, 0.9, 0.02),
       tentPole: makePropMat(0x684b32, 0x463221, 0.86, 0.05),
       emberBed: new THREE.MeshStandardMaterial({
         color: 0x5c1808,
@@ -211,13 +322,28 @@ export class WorldPropsRenderer {
       rz = 0,
       parent: THREE.Object3D = root,
     ) => {
-      const m = new THREE.Mesh(applyWorldBoxUVs(new THREE.BoxGeometry(w, h, d), w, h, d), mat);
+      const m = new THREE.Mesh(this.getBoxGeo(w, h, d), mat);
       m.position.set(x, y, z);
       m.rotation.set(rx, ry, rz);
       m.castShadow = true;
       m.receiveShadow = true;
       parent.add(m);
       return m;
+    };
+
+    const addWheel = (wx: number, wz: number, radius: number, width: number) => {
+      const s = radius * 1.414;
+      const sideSign = wz >= 0 ? 1 : -1;
+      // Grounded dual-box octagonal voxel tire (bottom strictly at y = 0)
+      box(s, s, width, wx, radius, wz, this.mats.tire, 0, 0, 0);
+      box(s * 0.92, s * 0.92, width * 0.96, wx, radius, wz, this.mats.tire, 0, 0, Math.PI * 0.25);
+      // Steel rim & center hubcap
+      box(radius * 0.92, radius * 0.92, width + 0.03, wx, radius, wz, this.mats.rim, 0, 0, 0);
+      box(radius * 0.36, radius * 0.36, width + 0.06, wx, radius, wz + sideSign * 0.005, this.mats.chrome, 0, 0, 0);
+    };
+
+    const addAxle = (wx: number, radius: number, spanZ: number) => {
+      box(0.14, 0.14, spanZ, wx, radius, 0, this.mats.chassisDark);
     };
 
     if (p.kind === 'crashed_plane') {
@@ -376,30 +502,140 @@ export class WorldPropsRenderer {
       box(0.18, 1.48, 0.14, 0.96, 0.74, 1.26, this.mats.tentTrim, 0, 0, 0.22);
       box(2.14, 0.04, 2.52, 0, 0.02, 0, this.mats.tentTrim);
     } else if (p.kind === 'broken_ambulance') {
-      // White & crimson county ambulance box van
-      box(4.2, 0.85, 1.95, 0, 0.72, 0, this.mats.ambulanceWhite);
-      box(2.55, 1.25, 1.98, -0.78, 1.56, 0, this.mats.ambulanceWhite);
-      box(2.6, 0.26, 2.02, -0.78, 1.38, 0, this.mats.ambulanceRed);
-      box(1.3, 0.85, 1.78, 1.1, 1.36, 0, this.mats.ambulanceWhite);
-      box(0.12, 0.56, 1.52, 1.72, 1.44, 0, this.mats.glass);
-      box(0.4, 0.16, 0.9, 1.1, 1.88, 0, this.mats.ambulanceRed);
-      for (const [wx, wz] of [[-1.35, -0.95], [-1.35, 0.95], [1.35, -0.95], [1.35, 0.95]]) {
-        box(0.62, 0.62, 0.28, wx, 0.32, wz, this.mats.tire);
+      const wRad = 0.34;
+      const trackZ = 0.90;
+      // Solid undercarriage frame & connected axles
+      box(4.25, 0.18, 1.56, 0.0, 0.42, 0, this.mats.chassisDark);
+      addAxle(-1.32, wRad, trackZ * 2);
+      addAxle(1.36, wRad, trackZ * 2);
+      // Grounded dual-rear & front wheels
+      addWheel(-1.32, -trackZ, wRad, 0.32);
+      addWheel(-1.32, trackZ, wRad, 0.32);
+      addWheel(1.36, -trackZ, wRad, 0.26);
+      addWheel(1.36, trackZ, wRad, 0.26);
+      // Lower skirt & rear step bumper
+      box(2.68, 0.22, 1.94, -0.78, 0.62, 0, this.mats.chassisDark);
+      box(0.24, 0.16, 1.98, -2.20, 0.48, 0, this.mats.chrome);
+      // Patient module box
+      box(2.64, 1.48, 1.98, -0.78, 1.46, 0, this.mats.ambulanceWhite);
+      // Crisp crimson emergency side stripes & rear band
+      box(2.68, 0.22, 2.02, -0.78, 1.24, 0, this.mats.ambulanceRed);
+      box(2.68, 0.08, 2.01, -0.78, 1.42, 0, this.mats.ambulanceRed);
+      // Red cross emblems on both sides
+      for (const sz of [-1.01, 1.01]) {
+        box(0.48, 0.16, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed);
+        box(0.16, 0.48, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed);
       }
+      // Rear double-door frame seam & taillights
+      box(0.05, 1.26, 0.04, -2.11, 1.38, 0, this.mats.chassisDark);
+      box(0.06, 0.30, 0.20, -2.11, 0.90, -0.82, this.mats.taillight);
+      box(0.06, 0.30, 0.20, -2.11, 0.90, 0.82, this.mats.taillight);
+      box(0.06, 0.26, 0.46, -2.11, 1.76, -0.44, this.mats.glass);
+      box(0.06, 0.26, 0.46, -2.11, 1.76, 0.44, this.mats.glass);
+      // Cab lower body, engine hood & grille
+      box(1.52, 0.56, 1.78, 1.24, 0.78, 0, this.mats.ambulanceWhite);
+      box(0.84, 0.28, 1.74, 1.62, 1.12, 0, this.mats.ambulanceWhite);
+      box(0.08, 0.38, 1.02, 2.02, 0.84, 0, this.mats.grille);
+      box(0.22, 0.18, 1.88, 2.06, 0.52, 0, this.mats.chrome);
+      // Headlights
+      box(0.06, 0.20, 0.28, 2.03, 0.88, -0.72, this.mats.headlight);
+      box(0.06, 0.20, 0.28, 2.03, 0.88, 0.72, this.mats.headlight);
+      // Cab greenhouse, windshield & roof lightbar
+      box(0.82, 0.58, 1.66, 0.90, 1.38, 0, this.mats.glass);
+      box(0.88, 0.12, 1.72, 0.90, 1.72, 0, this.mats.ambulanceWhite);
+      box(0.10, 0.62, 0.10, 1.26, 1.40, -0.79, this.mats.ambulanceWhite, 0, 0, 0.16);
+      box(0.10, 0.62, 0.10, 1.26, 1.40, 0.79, this.mats.ambulanceWhite, 0, 0, 0.16);
+      // Side mirrors
+      box(0.08, 0.22, 0.12, 1.08, 1.32, -0.96, this.mats.chassisDark);
+      box(0.08, 0.22, 0.12, 1.08, 1.32, 0.96, this.mats.chassisDark);
+      // Roof emergency lightbar
+      box(0.26, 0.14, 0.44, 0.64, 2.26, -0.44, this.mats.ambulanceRed);
+      box(0.26, 0.14, 0.28, 0.64, 2.26, 0, this.mats.chrome);
+      box(0.26, 0.14, 0.44, 0.64, 2.26, 0.44, this.mats.ambulanceBlue);
     } else if (p.kind === 'broken_pickup') {
-      box(3.9, 0.72, 1.75, 0, 0.66, 0, this.mats.pickup);
-      box(1.35, 0.78, 1.65, 0.25, 1.34, 0, this.mats.pickup);
-      box(0.1, 0.56, 1.45, 0.9, 1.36, 0, this.mats.glass);
-      for (const [wx, wz] of [[-1.25, -0.88], [-1.25, 0.88], [1.2, -0.88], [1.2, 0.88]]) {
-        box(0.58, 0.58, 0.26, wx, 0.3, wz, this.mats.tire);
+      const wRad = 0.33;
+      const trackZ = 0.86;
+      // Solid steel chassis frame & connected front/rear axles
+      box(3.92, 0.18, 1.46, 0.0, 0.40, 0, this.mats.chassisDark);
+      addAxle(-1.26, wRad, trackZ * 2);
+      addAxle(1.24, wRad, trackZ * 2);
+      // 4 grounded octagonal treaded tires with steel rims
+      addWheel(-1.26, -trackZ, wRad, 0.28);
+      addWheel(-1.26, trackZ, wRad, 0.28);
+      addWheel(1.24, -trackZ, wRad, 0.28);
+      addWheel(1.24, trackZ, wRad, 0.28);
+      // Wheel-arch fender flares connecting cleanly into lower body
+      for (const [fx, fz] of [[-1.26, -0.84], [-1.26, 0.84], [1.24, -0.84], [1.24, 0.84]]) {
+        box(0.92, 0.14, 0.24, fx, 0.72, fz, this.mats.pickupRust);
       }
+      // Front & rear chrome bumpers
+      box(0.18, 0.18, 1.88, 2.02, 0.50, 0, this.mats.chrome);
+      box(0.18, 0.18, 1.88, -2.02, 0.50, 0, this.mats.chrome);
+      // Recessed rear pickup cargo bed (solid floor + left/right walls + tailgate)
+      box(1.76, 0.14, 1.72, -1.04, 0.56, 0, this.mats.pickupBed);
+      box(1.80, 0.44, 0.16, -1.04, 0.82, -0.82, this.mats.pickup);
+      box(1.80, 0.44, 0.16, -1.04, 0.82, 0.82, this.mats.pickup);
+      box(0.16, 0.44, 1.68, -1.86, 0.82, 0, this.mats.pickup);
+      // Bed cap rails
+      box(1.82, 0.06, 0.18, -1.04, 1.06, -0.82, this.mats.chassisDark);
+      box(1.82, 0.06, 0.18, -1.04, 1.06, 0.82, this.mats.chassisDark);
+      // Rear red taillights
+      box(0.06, 0.24, 0.18, -1.96, 0.84, -0.74, this.mats.taillight);
+      box(0.06, 0.24, 0.18, -1.96, 0.84, 0.74, this.mats.taillight);
+      // Cab lower body & long Wyoming pickup hood
+      box(1.16, 0.54, 1.76, 0.40, 0.76, 0, this.mats.pickup);
+      box(1.02, 0.50, 1.72, 1.44, 0.74, 0, this.mats.pickup);
+      box(1.00, 0.09, 1.56, 1.42, 1.02, 0, this.mats.pickup);
+      // Front grille & twin headlights
+      box(0.08, 0.32, 0.96, 1.96, 0.78, 0, this.mats.grille);
+      box(0.06, 0.18, 0.26, 1.97, 0.80, -0.68, this.mats.headlight);
+      box(0.06, 0.18, 0.26, 1.97, 0.80, 0.68, this.mats.headlight);
+      // Cab interior bulkhead, windshield, side windows, roof & pillars
+      box(0.14, 0.62, 1.62, -0.10, 1.32, 0, this.mats.pickup);
+      box(0.96, 0.54, 1.56, 0.40, 1.32, 0, this.mats.glass);
+      box(1.18, 0.12, 1.68, 0.38, 1.64, 0, this.mats.pickup);
+      // A-pillars & B-pillars
+      box(0.10, 0.60, 0.10, 0.90, 1.34, -0.76, this.mats.pickup, 0, 0, 0.22);
+      box(0.10, 0.60, 0.10, 0.90, 1.34, 0.76, this.mats.pickup, 0, 0, 0.22);
+      box(0.10, 0.58, 0.10, -0.12, 1.32, -0.77, this.mats.pickup);
+      box(0.10, 0.58, 0.10, -0.12, 1.32, 0.77, this.mats.pickup);
+      // Side mirrors & subtle weathering patch
+      box(0.08, 0.18, 0.16, 0.78, 1.24, -0.94, this.mats.chassisDark);
+      box(0.08, 0.18, 0.16, 0.78, 1.24, 0.94, this.mats.chassisDark);
     } else if (p.kind === 'broken_sedan') {
-      box(3.7, 0.64, 1.68, 0, 0.58, 0, this.mats.sedan);
-      box(1.7, 0.64, 1.52, -0.1, 1.18, 0, this.mats.sedan);
-      box(1.76, 0.42, 1.34, -0.1, 1.2, 0, this.mats.glass);
-      for (const [wx, wz] of [[-1.18, -0.84], [-1.18, 0.84], [1.18, -0.84], [1.18, 0.84]]) {
-        box(0.54, 0.54, 0.24, wx, 0.28, wz, this.mats.tire);
+      const wRad = 0.29;
+      const trackZ = 0.82;
+      // Undercarriage & connected axles
+      box(3.72, 0.16, 1.44, 0, 0.34, 0, this.mats.chassisDark);
+      addAxle(-1.18, wRad, trackZ * 2);
+      addAxle(1.18, wRad, trackZ * 2);
+      addWheel(-1.18, -trackZ, wRad, 0.24);
+      addWheel(-1.18, trackZ, wRad, 0.24);
+      addWheel(1.18, -trackZ, wRad, 0.24);
+      addWheel(1.18, trackZ, wRad, 0.24);
+      // Bumpers
+      box(0.16, 0.16, 1.76, 1.90, 0.44, 0, this.mats.chrome);
+      box(0.16, 0.16, 1.76, -1.90, 0.44, 0, this.mats.chrome);
+      // Main sedan beltline body, trunk & sloping hood
+      box(3.72, 0.48, 1.68, 0, 0.64, 0, this.mats.sedan);
+      box(0.92, 0.08, 1.56, 1.34, 0.90, 0, this.mats.sedan, 0, 0, -0.06);
+      box(0.84, 0.08, 1.56, -1.36, 0.90, 0, this.mats.sedan, 0, 0, 0.05);
+      // Lights & grille
+      box(0.08, 0.22, 0.84, 1.88, 0.66, 0, this.mats.grille);
+      box(0.06, 0.16, 0.26, 1.89, 0.66, -0.62, this.mats.headlight);
+      box(0.06, 0.16, 0.26, 1.89, 0.66, 0.62, this.mats.headlight);
+      box(0.06, 0.18, 0.30, -1.89, 0.68, -0.62, this.mats.taillight);
+      box(0.06, 0.18, 0.30, -1.89, 0.68, 0.62, this.mats.taillight);
+      // Greenhouse glass, roof & A/B/C pillars
+      box(1.66, 0.46, 1.48, -0.06, 1.12, 0, this.mats.glass);
+      box(1.48, 0.10, 1.52, -0.08, 1.38, 0, this.mats.sedan);
+      for (const sz of [-0.72, 0.72]) {
+        box(0.09, 0.50, 0.09, 0.72, 1.12, sz, this.mats.sedan, 0, 0, 0.34);
+        box(0.09, 0.48, 0.09, -0.10, 1.12, sz, this.mats.sedan);
+        box(0.10, 0.50, 0.09, -0.84, 1.12, sz, this.mats.sedan, 0, 0, -0.34);
       }
+      box(0.08, 0.14, 0.14, 0.56, 1.00, -0.86, this.mats.chassisDark);
+      box(0.08, 0.14, 0.14, 0.56, 1.00, 0.86, this.mats.chassisDark);
     } else if (p.kind === 'street_sign') {
       box(0.1, 2.35, 0.1, 0, 1.175, 0, this.mats.aluminum, 0, 0, 0.06);
       box(0.95, 0.36, 0.06, 0, 2.18, 0, this.mats.signYellow, 0, 0, -0.05);
@@ -422,12 +658,10 @@ export class WorldPropsRenderer {
     root.position.set(x, y, z);
 
     // Ring of 8 river cobble stones at exact 32 texels/m world pixel density
+    const stoneGeo = this.getBoxGeo(0.15, 0.11, 0.13);
     for (let i = 0; i < 8; i++) {
       const ang = (i / 8) * Math.PI * 2;
-      const st = new THREE.Mesh(
-        applyWorldBoxUVs(new THREE.BoxGeometry(0.15, 0.11, 0.13), 0.15, 0.11, 0.13),
-        this.mats.riverStone,
-      );
+      const st = new THREE.Mesh(stoneGeo, this.mats.riverStone);
       st.position.set(Math.cos(ang) * 0.23, 0.055, Math.sin(ang) * 0.23);
       st.rotation.y = -ang + 0.2;
       st.castShadow = true;
@@ -436,19 +670,14 @@ export class WorldPropsRenderer {
     }
 
     // Glowing coal ember bed
-    const embers = new THREE.Mesh(
-      applyWorldBoxUVs(new THREE.BoxGeometry(0.28, 0.05, 0.28), 0.28, 0.05, 0.28),
-      this.mats.emberBed,
-    );
+    const embers = new THREE.Mesh(this.getBoxGeo(0.28, 0.05, 0.28), this.mats.emberBed);
     embers.position.set(0, 0.035, 0);
     root.add(embers);
 
     // 3 crossed split pine firewood logs matched to world pixel scale
+    const logGeo = this.getBoxGeo(0.42, 0.08, 0.085);
     for (let i = 0; i < 3; i++) {
-      const log = new THREE.Mesh(
-        applyWorldBoxUVs(new THREE.BoxGeometry(0.42, 0.08, 0.085), 0.42, 0.08, 0.085),
-        this.mats.firewood,
-      );
+      const log = new THREE.Mesh(logGeo, this.mats.firewood);
       log.position.set(0, 0.105 + i * 0.015, 0);
       log.rotation.set(0.22, (i / 3) * Math.PI + 0.25, 0.16);
       log.castShadow = true;
@@ -463,7 +692,7 @@ export class WorldPropsRenderer {
       [-0.035, 0.27, 0.085, this.mats.flameInner],
     ];
     for (const [fx, fy, sz, mat] of specs) {
-      const fl = new THREE.Mesh(new THREE.BoxGeometry(sz, sz * 2.2, sz), mat);
+      const fl = new THREE.Mesh(this.getBoxGeo(sz, sz * 2.2, sz), mat);
       fl.position.set(fx, fy, (fx - 0.01) * 0.6);
       fl.userData.baseY = fy;
       fl.userData.baseScale = 1.0;
@@ -502,7 +731,7 @@ export class WorldPropsRenderer {
     }
   }
 
-  sync(props: WorldPropPlacement[]): void {
+  sync(props: WorldPropPlacement[], isSubchunkReady?: (cx: number, cy: number, cz: number) => boolean): void {
     const alive = new Set<string>();
     for (const p of props) {
       alive.add(p.id);
@@ -513,12 +742,30 @@ export class WorldPropsRenderer {
         this.group.add(g);
       }
       g.position.set(p.x, p.y, p.z);
+      const cx = Math.floor(p.x / 8);
+      const cy = Math.floor(p.y / 8);
+      const cz = Math.floor(p.z / 8);
+      this.propChunkKeys.set(p.id, `${cx},${cy},${cz}`);
+      if (isSubchunkReady && p.kind !== 'crashed_plane') {
+        g.visible = isSubchunkReady(cx, cy, cz);
+      }
     }
     for (const [id, g] of this.meshes) {
       if (!alive.has(id)) {
         this.group.remove(g);
         this.meshes.delete(id);
+        this.propChunkKeys.delete(id);
       }
+    }
+  }
+
+  updateVisibility(isSubchunkReady: (cx: number, cy: number, cz: number) => boolean): void {
+    for (const [id, g] of this.meshes) {
+      const ck = this.propChunkKeys.get(id);
+      if (!ck) continue;
+      if (g.userData.alwaysVisible) continue;
+      const parts = ck.split(',');
+      g.visible = isSubchunkReady(Number(parts[0]), Number(parts[1]), Number(parts[2]));
     }
   }
 
@@ -604,9 +851,16 @@ export class WorldPropsRenderer {
   }
 
   dispose(): void {
-    for (const m of Object.values(this.mats)) m.dispose();
+    for (const g of this.boxGeoCache.values()) g.dispose();
+    this.boxGeoCache.clear();
+    for (const m of Object.values(this.mats)) {
+      if ((m as THREE.MeshStandardMaterial).map) (m as THREE.MeshStandardMaterial).map!.dispose();
+      m.dispose();
+    }
     this.fireflies.geometry.dispose();
     this.fireflyMat.dispose();
     this.fireflyTex.dispose();
+    this.meshes.clear();
+    this.propChunkKeys.clear();
   }
 }

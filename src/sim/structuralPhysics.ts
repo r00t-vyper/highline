@@ -70,17 +70,31 @@ function isAnchorBlock(world: HalfVoxelWorld, vx: number, vy: number, vz: number
  * Evaluates structural connectivity, lateral cantilever shear budget, and compressive load
  * across non-bedrock architectural islands adjacent to modified/destroyed voxels.
  */
+const _visitedGlobal = new Set<number>();
+const _islandSet = new Set<number>();
+const _keyToIdx = new Map<number, number>();
+const _startCandidates: Array<[number, number, number]> = [];
+const _islandNodes: Array<{ vx: number; vy: number; vz: number; blockId: number }> = [];
+const _queue: Array<[number, number, number]> = [];
+const _anchoredNodes: number[] = [];
+const _relaxQueue: number[] = [];
+const _detachedIndices: number[] = [];
+let _supportBuf = new Float32Array(768);
+let _loadBuf = new Float32Array(768);
+
 export function solveStructuralCollapse(
   world: HalfVoxelWorld,
   dirtySeeds: Array<{ vx: number; vy: number; vz: number }>,
   maxIslandNodes = 700,
 ): CollapseResult {
-  const visitedGlobal = new Set<number>();
+  _visitedGlobal.clear();
+  const visitedGlobal = _visitedGlobal;
   const detachedBodies: DetachedCompoundBody[] = [];
   let fracturedVoxels = 0;
 
   // Gather candidate non-anchor solid neighbors around each dirty seed
-  const startCandidates: Array<[number, number, number]> = [];
+  _startCandidates.length = 0;
+  const startCandidates = _startCandidates;
   for (const s of dirtySeeds) {
     for (const [dx, dy, dz] of DIRS) {
       const nx = s.vx + dx;
@@ -100,14 +114,19 @@ export function solveStructuralCollapse(
     if (visitedGlobal.has(sk)) continue;
 
     // Collect local structural island bounded by terrain/bedrock anchors
-    const islandNodes: Array<{ vx: number; vy: number; vz: number; blockId: number }> = [];
-    const islandSet = new Set<number>();
-    const queue: Array<[number, number, number]> = [[sx, sy, sz]];
+    _islandNodes.length = 0;
+    const islandNodes = _islandNodes;
+    _islandSet.clear();
+    const islandSet = _islandSet;
+    _queue.length = 0;
+    const queue = _queue;
+    queue.push([sx, sy, sz]);
     islandSet.add(sk);
     visitedGlobal.add(sk);
 
     // Track anchor-contact nodes (blocks resting directly on bedrock/terrain or side-anchored)
-    const anchoredNodes: number[] = [];
+    _anchoredNodes.length = 0;
+    const anchoredNodes = _anchoredNodes;
 
     let qHead = 0;
     let capped = false;
@@ -150,17 +169,22 @@ export function solveStructuralCollapse(
     if (capped || islandNodes.length === 0) continue;
 
     // Map coordinate key -> node index
-    const keyToIdx = new Map<number, number>();
+    _keyToIdx.clear();
+    const keyToIdx = _keyToIdx;
     for (let i = 0; i < islandNodes.length; i++) {
       const n = islandNodes[i];
       keyToIdx.set(key3(n.vx, n.vy, n.vz), i);
     }
 
     // Pass 1 & 2: Compute structural support integrity (vertical + cantilever lateral decay)
-    // Vertical upward transfer = 1.0 (column compression); lateral cantilever transfer drops by
-    // (1 - tensileTransferRatio), so steel cantilevers far while pine/stone snap past span limits!
-    const support = new Float32Array(islandNodes.length);
-    const relaxQueue: number[] = [];
+    if (_supportBuf.length < islandNodes.length) {
+      _supportBuf = new Float32Array(islandNodes.length * 2);
+      _loadBuf = new Float32Array(islandNodes.length * 2);
+    }
+    const support = _supportBuf.subarray(0, islandNodes.length);
+    support.fill(0);
+    _relaxQueue.length = 0;
+    const relaxQueue = _relaxQueue;
     for (const aIdx of anchoredNodes) {
       if (support[aIdx] < 1.0) {
         support[aIdx] = 1.0;
@@ -194,7 +218,8 @@ export function solveStructuralCollapse(
     const sortedTopDown = islandNodes
       .map((n, i) => ({ i, y: n.vy }))
       .sort((a, b) => b.y - a.y);
-    const loadN = new Float32Array(islandNodes.length);
+    const loadN = _loadBuf.subarray(0, islandNodes.length);
+    loadN.fill(0);
     for (const { i } of sortedTopDown) {
       const n = islandNodes[i];
       const tr = getBlockTrait(n.blockId);
@@ -207,7 +232,8 @@ export function solveStructuralCollapse(
     }
 
     // Pass 3: Collect unsupported or compressively crushed nodes into detached compound rigid body
-    const detachedIndices: number[] = [];
+    _detachedIndices.length = 0;
+    const detachedIndices = _detachedIndices;
     for (let i = 0; i < islandNodes.length; i++) {
       const n = islandNodes[i];
       const tr = getBlockTrait(n.blockId);
@@ -312,7 +338,10 @@ export function stepDetachedBodies(
           world.setBlock(vx, gy, vz, BLOCK_IDS.RUBBLE_DEBRIS, true);
         }
       }
-      bodies.splice(i, 1);
+      // O(1) swap-remove avoids shifting array elements every physics tick
+      const last = bodies.length - 1;
+      if (i !== last) bodies[i] = bodies[last];
+      bodies.pop();
     }
   }
 }

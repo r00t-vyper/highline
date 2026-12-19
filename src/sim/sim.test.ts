@@ -56,6 +56,12 @@ import {
 } from './progression';
 import { VoxelPropagationSystem } from './propagation';
 import { notifyRaidersOfGunshot, spawnRaidersAtCamps, stepRaidersAI } from './raiders';
+import {
+  MATERIAL_IMPACT_SPECS,
+  classifyBlockMaterial,
+  computeRelativeBearingDeg,
+  detectBulletNearMiss,
+} from './materialImpact';
 import { spawnFrontierTownNpcs, stepTownNpcsCombat } from './npcs';
 import { createBicycle, spawnWorldBicycles, stepBicycle } from './bicycles';
 import { stampCampsite } from './structures';
@@ -1144,6 +1150,40 @@ test('Overhaul: Minecraft fluid water, crash isolation, outdoor bikes, Creative 
     const items = grid.filter((s) => s !== null);
     assert.ok(items.length >= 2, `Vehicle loot tier "${tier}" should populate >= 2 salvage items (got ${items.length})`);
   }
+});
+
+test('Material impact classifier, bullet near-miss detector & clockwise attack bearing math', () => {
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.HIGH_PLAINS_LOAM), 'dirt');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.RED_DESERT_SAND), 'sand');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.WET_BENTONITE_CLAY), 'mud');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.SNOW_DRIFT), 'snow');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.MEADOW_SOD), 'grass');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.PINE_LUMBER_WALL), 'wood');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.WIND_RIVER_GRANITE), 'stone');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.POURED_CONCRETE), 'concrete');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.VAULT_STEEL_WALL), 'metal');
+  assert.equal(classifyBlockMaterial(BLOCK_IDS.GLASS_CLEAR), 'glass');
+
+  for (const [kind, spec] of Object.entries(MATERIAL_IMPACT_SPECS)) {
+    assert.ok(spec.bulletParticleCount >= 3, `${kind} should spawn visible bullet debris`);
+    assert.ok(spec.decalScale > 0 && spec.meleeDecalScale > 0, `${kind} should define decal scales`);
+  }
+  assert.equal(MATERIAL_IMPACT_SPECS.metal.hasSparks, true);
+
+  // Near miss passing 1.1m to the right of player
+  const nm = detectBulletNearMiss(0, 1.6, -15, 0, 1.6, 10, 1.1, 1.6, 0, 3.4);
+  assert.equal(nm.nearMiss, true);
+  assert.ok(Math.abs(nm.closestDistM - 1.1) < 0.05);
+
+  // Far miss passing 8m away must NOT trigger whiz
+  const fm = detectBulletNearMiss(0, 1.6, -15, 0, 1.6, 10, 8.0, 1.6, 0, 3.4);
+  assert.equal(fm.nearMiss, false);
+
+  // Clockwise relative bearing matching SVG rotate() & StereoPanner (+90 = right, -90 = left, 0 = ahead)
+  assert.ok(Math.abs(computeRelativeBearingDeg(0, -10, 0, 0, 0) - 0) < 0.01);
+  assert.ok(Math.abs(computeRelativeBearingDeg(10, 0, 0, 0, 0) - 90) < 0.01);
+  assert.ok(Math.abs(computeRelativeBearingDeg(-10, 0, 0, 0, 0) - -90) < 0.01);
+  assert.ok(Math.abs(Math.abs(computeRelativeBearingDeg(0, 10, 0, 0, 0)) - 180) < 0.01);
 });
 
 

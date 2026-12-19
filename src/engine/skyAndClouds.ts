@@ -14,15 +14,31 @@ import { ClimateState } from '../sim/worldGen';
 
 const _skyScratchColor = new THREE.Color();
 
+interface CloudPuff {
+  ox: number;
+  oy: number;
+  oz: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  isTop: boolean;
+}
+
 interface CloudCluster {
-  group: THREE.Group;
   x: number;
   y: number;
   z: number;
   speedMult: number;
-  topMeshes: THREE.Mesh[];
-  baseMeshes: THREE.Mesh[];
+  topPuffs: CloudPuff[];
+  basePuffs: CloudPuff[];
 }
+
+const _cloudMat4 = new THREE.Matrix4();
+const _cloudPos = new THREE.Vector3();
+const _cloudScale = new THREE.Vector3();
+const _cloudQuat = new THREE.Quaternion();
+
+export type CloudQuality = 'off' | 'low' | 'medium' | 'high';
 
 export class WyomingSkyAndClouds {
   readonly skyMesh: THREE.Mesh;
@@ -43,7 +59,10 @@ export class WyomingSkyAndClouds {
   private readonly clouds: CloudCluster[] = [];
   private readonly cloudTopMat: THREE.MeshStandardMaterial;
   private readonly cloudBaseMat: THREE.MeshStandardMaterial;
+  private readonly cloudTopInst: THREE.InstancedMesh;
+  private readonly cloudBaseInst: THREE.InstancedMesh;
   private readonly unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+  private cloudQuality: CloudQuality = 'high';
   private hasInitialized = false;
   private skyElapsed = 0;
 
@@ -200,10 +219,11 @@ export class WyomingSkyAndClouds {
     });
 
     const cloudCount = 24;
+    let totalTop = 0;
+    let totalBase = 0;
     for (let i = 0; i < cloudCount; i++) {
-      const grp = new THREE.Group();
-      const topMeshes: THREE.Mesh[] = [];
-      const baseMeshes: THREE.Mesh[] = [];
+      const topPuffs: CloudPuff[] = [];
+      const basePuffs: CloudPuff[] = [];
 
       const s1 = Math.sin(i * 12.9898) * 43758.5453;
       const r1 = s1 - Math.floor(s1);
@@ -226,41 +246,72 @@ export class WyomingSkyAndClouds {
         const d = (p === 0 ? 7.0 : 4.2 + ((p + 1) % 3) * 1.8) * (0.85 + r3 * 0.35);
         const hBase = 1.6 + (p % 2) * 0.7;
 
-        const baseMesh = new THREE.Mesh(this.unitBoxGeo, this.cloudBaseMat);
-        baseMesh.scale.set(w, hBase, d);
-        baseMesh.position.set(px, 0, pz);
-        grp.add(baseMesh);
-        baseMeshes.push(baseMesh);
-
-        const midMesh = new THREE.Mesh(this.unitBoxGeo, this.cloudTopMat);
-        midMesh.scale.set(w * 0.82, hBase * 1.35, d * 0.82);
-        midMesh.position.set(px * 0.85, hBase * 0.95, pz * 0.85);
-        grp.add(midMesh);
-        topMeshes.push(midMesh);
-
+        basePuffs.push({ ox: px, oy: 0, oz: pz, sx: w, sy: hBase, sz: d, isTop: false });
+        totalBase++;
+        topPuffs.push({ ox: px * 0.85, oy: hBase * 0.95, oz: pz * 0.85, sx: w * 0.82, sy: hBase * 1.35, sz: d * 0.82, isTop: true });
+        totalTop++;
         if (p < 3) {
-          const crown = new THREE.Mesh(this.unitBoxGeo, this.cloudTopMat);
-          crown.scale.set(w * 0.52, hBase * 1.25, d * 0.54);
-          crown.position.set(px * 0.65, hBase * 2.0, pz * 0.65);
-          grp.add(crown);
-          topMeshes.push(crown);
+          topPuffs.push({ ox: px * 0.65, oy: hBase * 2.0, oz: pz * 0.65, sx: w * 0.52, sy: hBase * 1.25, sz: d * 0.54, isTop: true });
+          totalTop++;
         }
       }
 
-      grp.position.set(cx, cy, cz);
-      this.cloudGroup.add(grp);
       this.clouds.push({
-        group: grp,
         x: cx,
         y: cy,
         z: cz,
         speedMult: 0.65 + r3 * 0.75,
-        topMeshes,
-        baseMeshes,
+        topPuffs,
+        basePuffs,
       });
     }
 
+    this.cloudBaseInst = new THREE.InstancedMesh(this.unitBoxGeo, this.cloudBaseMat, totalBase);
+    this.cloudTopInst = new THREE.InstancedMesh(this.unitBoxGeo, this.cloudTopMat, totalTop);
+    this.cloudBaseInst.frustumCulled = false;
+    this.cloudTopInst.frustumCulled = false;
+    this.cloudBaseInst.castShadow = false;
+    this.cloudTopInst.castShadow = false;
+    this.cloudBaseInst.receiveShadow = false;
+    this.cloudTopInst.receiveShadow = false;
+    this.cloudGroup.add(this.cloudBaseInst, this.cloudTopInst);
+    this.flushCloudInstances();
+
     scene.add(this.cloudGroup);
+  }
+
+  setCloudQuality(quality: CloudQuality): void {
+    this.cloudQuality = quality;
+    this.cloudGroup.visible = quality !== 'off';
+    this.flushCloudInstances();
+  }
+
+  private flushCloudInstances(): void {
+    const stride = this.cloudQuality === 'low' ? 3 : this.cloudQuality === 'medium' ? 2 : 1;
+    let ti = 0;
+    let bi = 0;
+    for (let ci = 0; ci < this.clouds.length; ci++) {
+      if (ci % stride !== 0) continue;
+      const c = this.clouds[ci];
+      for (let i = 0; i < c.basePuffs.length; i++) {
+        const p = c.basePuffs[i];
+        _cloudPos.set(c.x + p.ox, c.y + p.oy, c.z + p.oz);
+        _cloudScale.set(p.sx, p.sy, p.sz);
+        _cloudMat4.compose(_cloudPos, _cloudQuat, _cloudScale);
+        this.cloudBaseInst.setMatrixAt(bi++, _cloudMat4);
+      }
+      for (let i = 0; i < c.topPuffs.length; i++) {
+        const p = c.topPuffs[i];
+        _cloudPos.set(c.x + p.ox, c.y + p.oy, c.z + p.oz);
+        _cloudScale.set(p.sx, p.sy, p.sz);
+        _cloudMat4.compose(_cloudPos, _cloudQuat, _cloudScale);
+        this.cloudTopInst.setMatrixAt(ti++, _cloudMat4);
+      }
+    }
+    this.cloudBaseInst.count = bi;
+    this.cloudTopInst.count = ti;
+    this.cloudBaseInst.instanceMatrix.needsUpdate = true;
+    this.cloudTopInst.instanceMatrix.needsUpdate = true;
   }
 
   getSunDirection(): THREE.Vector3 {
@@ -497,18 +548,20 @@ export class WyomingSkyAndClouds {
     this.cloudBaseMat.color.lerp(tmpCol.setHex(baseHex), lerpRate);
     this.cloudTopMat.opacity = isSquall || isBlizz || isFog ? 0.94 : 0.86;
 
-    const windX = climate.windX * 0.24 + 0.65;
-    const windZ = climate.windZ * 0.24 + 0.2;
-    const wrapHalf = 145;
-    const wrapSpan = wrapHalf * 2;
-    for (const c of this.clouds) {
-      c.x += windX * c.speedMult * dt;
-      c.z += windZ * c.speedMult * dt;
-      while (c.x - cameraPos.x > wrapHalf) c.x -= wrapSpan;
-      while (c.x - cameraPos.x < -wrapHalf) c.x += wrapSpan;
-      while (c.z - cameraPos.z > wrapHalf) c.z -= wrapSpan;
-      while (c.z - cameraPos.z < -wrapHalf) c.z += wrapSpan;
-      c.group.position.set(c.x, c.y, c.z);
+    if (this.cloudQuality !== 'off') {
+      const windX = climate.windX * 0.24 + 0.65;
+      const windZ = climate.windZ * 0.24 + 0.2;
+      const wrapHalf = 145;
+      const wrapSpan = wrapHalf * 2;
+      for (const c of this.clouds) {
+        c.x += windX * c.speedMult * dt;
+        c.z += windZ * c.speedMult * dt;
+        while (c.x - cameraPos.x > wrapHalf) c.x -= wrapSpan;
+        while (c.x - cameraPos.x < -wrapHalf) c.x += wrapSpan;
+        while (c.z - cameraPos.z > wrapHalf) c.z -= wrapSpan;
+        while (c.z - cameraPos.z < -wrapHalf) c.z += wrapSpan;
+      }
+      this.flushCloudInstances();
     }
   }
 
@@ -516,6 +569,8 @@ export class WyomingSkyAndClouds {
     this.skyMesh.geometry.dispose();
     (this.skyMesh.material as THREE.Material).dispose();
     this.unitBoxGeo.dispose();
+    this.cloudBaseInst.dispose();
+    this.cloudTopInst.dispose();
     this.cloudTopMat.dispose();
     this.cloudBaseMat.dispose();
   }

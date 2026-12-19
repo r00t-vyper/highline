@@ -15,9 +15,12 @@ export type GameMode = 'title' | 'playing' | 'paused' | 'dead';
 export type PlayMode = 'survival' | 'creative';
 export type DifficultyMode = 'scavenger' | 'frontier' | 'hardcore';
 
+export type GraphicsPreset = 'performance' | 'balanced' | 'high';
+
 export interface GameSettings {
   fov: number; // 65..105
   renderDistanceChunks: number; // 4..10 active LOD0 chunks (LOD rings radiate beyond!)
+  graphicsPreset: GraphicsPreset;
   mouseSensitivity: number; // 0.35..2.4
   masterVolume: number; // 0..1
   shadowsEnabled: boolean;
@@ -28,6 +31,7 @@ export interface GameSettings {
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
   fov: 76,
   renderDistanceChunks: 6,
+  graphicsPreset: 'high',
   mouseSensitivity: 1.0,
   masterVolume: 0.88,
   shadowsEnabled: true,
@@ -107,6 +111,13 @@ export interface RaiderChatterSubtitle {
   alpha: number; // 0..1 fade
 }
 
+export interface AttackIndicator {
+  id: number;
+  bearingDeg: number; // clockwise relative to player forward (0 = ahead, +90 = right, -90 = left, 180 = behind)
+  alpha: number; // 0..1 fade
+  isNearMiss: boolean; // pale amber for bullet whiz near-miss, red-amber for hit
+}
+
 export interface HudSnapshot {
   mode: GameMode;
   playMode: PlayMode;
@@ -160,6 +171,7 @@ export interface HudSnapshot {
   raiderDetection: number; // 0..1 stealth meter when spotted by raiders
   raiderAlerted: boolean;
   detectionArcs: DirectionalDetectionArc[];
+  attackIndicators: AttackIndicator[];
   chatterLines: RaiderChatterSubtitle[];
   inCave: boolean;
   sleepFadeAlpha: number;

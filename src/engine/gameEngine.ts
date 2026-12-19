@@ -144,6 +144,13 @@ import {
   stepDetachedBodies,
 } from '../sim/structuralPhysics';
 import {
+  MATERIAL_IMPACT_SPECS,
+  classifyBlockMaterial,
+  computeRelativeBearingDeg,
+  detectBulletNearMiss,
+} from '../sim/materialImpact';
+import {
+  AttackIndicator,
   DEFAULT_GAME_SETTINGS,
   DifficultyMode,
   DirectionalDetectionArc,
@@ -365,6 +372,8 @@ const MAX_FALLING_LEAVES = 96;
 const SETTINGS_STORAGE_KEY = 'highline_settings_v2';
 
 const _v1 = new THREE.Vector3();
+const _fwd = new THREE.Vector3();
+const _eye = new THREE.Vector3();
 const _m4 = new THREE.Matrix4();
 const _q = new THREE.Quaternion();
 const _euler = new THREE.Euler();
@@ -594,6 +603,8 @@ export class HighlineGameEngine {
   private raiderDetection = 0;
   private raiderAlerted = false;
   private detectionArcs: DirectionalDetectionArc[] = [];
+  private attackIndicators: Array<AttackIndicator & { ttl: number; maxTtl: number }> = [];
+  private nextAttackIndicatorId = 1;
   private chatterLines: Array<RaiderChatterSubtitle & { ttl: number; maxTtl: number }> = [];
   private bicycles: BicycleEntity[] = [];
   private mountedBikeId: number | null = null;
@@ -634,6 +645,13 @@ export class HighlineGameEngine {
   private geigerAccum = 0;
   private scentAccum = 0;
   private hudAccum = 0;
+  private lastHudSig = '';
+  private simAccum = 0;
+  private shadowUpdateAccum = 0;
+  private lastShadowPx = Number.NaN;
+  private lastShadowPz = Number.NaN;
+  private dirtyShadow = true;
+  private propsVisDirty = false;
   private fpsAvg = 60;
   private simTime = 0;
   private psilocybinPermanentBonus = 0;
@@ -674,15 +692,18 @@ export class HighlineGameEngine {
     this.loadSavedSettings();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && this.settings.graphicsPreset !== 'performance',
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    const presetPrCap = this.settings.graphicsPreset === 'performance' ? 1.0 : this.settings.graphicsPreset === 'balanced' ? 1.25 : 1.5;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, presetPrCap));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.tabIndex = 0;
     this.renderer.domElement.style.outline = 'none';
@@ -727,8 +748,10 @@ export class HighlineGameEngine {
 
     this.sunLight = new THREE.DirectionalLight(0xf2ead9, 2.55);
     this.sunLight.position.set(110, 42, -48);
-    this.sunLight.castShadow = !this.isSoftwareGl && this.settings.shadowsEnabled;
-    this.sunLight.shadow.mapSize.set(2048, 2048);
+    const initShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
+    this.sunLight.castShadow = initShadows;
+    const initShadowRes = this.settings.graphicsPreset === 'balanced' ? 1024 : 2048;
+    this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 195;
     this.sunLight.shadow.camera.left = -48;
@@ -742,6 +765,9 @@ export class HighlineGameEngine {
     this.scene.add(this.sunLight.target);
 
     this.skyAndClouds = new WyomingSkyAndClouds(this.scene);
+    this.skyAndClouds.setCloudQuality(
+      this.isSoftwareGl ? 'low' : this.settings.graphicsPreset === 'performance' ? 'low' : this.settings.graphicsPreset === 'balanced' ? 'medium' : 'high',
+    );
 
     // 112-tile .wytex RGBA texture atlas + icon previews
     const bin = buildWyomingWytexBinary();
@@ -882,16 +908,51 @@ export class HighlineGameEngine {
     return { ...this.settings, fullscreen: Boolean(document.fullscreenElement) };
   }
 
+  private isSubchunkReadyForProps = (cx: number, cy: number, cz: number): boolean => {
+    const k = `${cx},${cy},${cz}`;
+    const kBelow = `${cx},${Math.max(0, cy - 1)},${cz}`;
+    if (this.world.dirtyKeys.has(k) || this.world.dirtyKeys.has(kBelow)) return false;
+    return this.subchunkMeshes.has(k) || this.subchunkMeshes.has(kBelow);
+  };
+
   updateSettings(patch: Partial<GameSettings>): void {
     const prevRenderDist = this.settings.renderDistanceChunks;
+    const prevPreset = this.settings.graphicsPreset;
     this.settings = { ...this.settings, ...patch };
+    if (patch.graphicsPreset && patch.graphicsPreset !== prevPreset) {
+      if (patch.graphicsPreset === 'performance') {
+        this.settings.shadowsEnabled = false;
+        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 4;
+      } else if (patch.graphicsPreset === 'balanced') {
+        this.settings.shadowsEnabled = true;
+        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 5;
+      } else {
+        this.settings.shadowsEnabled = true;
+        if (typeof patch.renderDistanceChunks !== 'number') this.settings.renderDistanceChunks = 6;
+      }
+    }
     if (typeof patch.renderDistanceChunks === 'number') {
       this.settings.renderDistanceChunks = Math.max(4, Math.min(10, Math.round(patch.renderDistanceChunks)));
     }
+    const presetPrCap = this.settings.graphicsPreset === 'performance' ? 1.0 : this.settings.graphicsPreset === 'balanced' ? 1.25 : 1.5;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, presetPrCap));
+    this.skyAndClouds.setCloudQuality(
+      this.isSoftwareGl ? 'low' : this.settings.graphicsPreset === 'performance' ? 'low' : this.settings.graphicsPreset === 'balanced' ? 'medium' : 'high',
+    );
     this.audio.setMasterVolume(this.settings.masterVolume);
-    const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled;
+    const useShadows = !this.isSoftwareGl && this.settings.shadowsEnabled && this.settings.graphicsPreset !== 'performance';
     this.renderer.shadowMap.enabled = useShadows;
     this.sunLight.castShadow = useShadows;
+    const targetShadowRes = this.settings.graphicsPreset === 'balanced' ? 1024 : 2048;
+    if (this.sunLight.shadow.mapSize.x !== targetShadowRes) {
+      this.sunLight.shadow.mapSize.set(targetShadowRes, targetShadowRes);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    this.dirtyShadow = true;
+    this.renderer.shadowMap.needsUpdate = useShadows;
     if (this.genWorld && this.settings.renderDistanceChunks !== prevRenderDist) {
       const r = this.settings.renderDistanceChunks ?? 6;
       const cx = this.mode === 'title' ? this.genWorld.crashBeacon.x : this.player.x;
@@ -901,6 +962,8 @@ export class HighlineGameEngine {
         this.removeSubchunkMeshes(evicted);
       }
       this.remeshAllDirtySubchunks();
+      this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
+      this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
       this.lastLodVx = Number.NaN;
       this.updateDistantLodRings(true, cx, cz);
     }
@@ -1213,8 +1276,8 @@ export class HighlineGameEngine {
     this.infectedRenderer.sync(this.infected);
     this.wildlifeRenderer.sync(this.wildlife, this.birds);
     this.lootRenderer.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
-    this.furnitureRenderer.sync(this.containers);
-    this.propsRenderer.sync(this.props);
+    this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
+    this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
     this.syncCampfireMeshes();
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, 1.0);
     this.raiderRenderer.sync(this.raiders);
@@ -1300,6 +1363,7 @@ export class HighlineGameEngine {
     this.mouseRightDown = false;
     this.mountedBikeId = null;
     this.inCave = false;
+    this.attackIndicators = [];
     this.audio.setCaveAcoustics(false);
     this.keys.clear();
     if (document.pointerLockElement === this.renderer.domElement) {
@@ -1683,7 +1747,7 @@ export class HighlineGameEngine {
         opened: false,
         slots: null,
       });
-      this.furnitureRenderer.sync(this.containers);
+      this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
       item.quantity -= 1;
       if (item.quantity <= 0) this.inventory.slots[slotIdx] = null;
       this.audio.playGatherChime();
@@ -2470,8 +2534,10 @@ export class HighlineGameEngine {
       muzzleVelocityMs: cat.firearm.muzzleVelocityMs * drawFactor,
       spreadRad: cat.firearm.spreadRad * (1.5 - drawFactor * 0.9),
     };
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eyePos = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const fwd = _fwd;
+    const eyePos = _eye;
     const bloom = getAccuracyBloomFactor(this.player);
     const spawned = spawnFirearmProjectiles(
       arrowTrait,
@@ -2523,8 +2589,10 @@ export class HighlineGameEngine {
     this.viewmodel.triggerFire(Math.min(1.6, 0.55 + recoil.pitchKickRad * 8), firearm.suppressed);
 
     const ac = computeShotAcoustics(firearm, this.climate.ambientTempC);
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eyePos = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const fwd = _fwd;
+    const eyePos = _eye;
 
     const bloom = getAccuracyBloomFactor(this.player);
     const adsFactor = this.mouseRightDown ? 0.25 : 1.0;
@@ -2589,8 +2657,10 @@ export class HighlineGameEngine {
     this.viewmodel.triggerSwing();
     this.audio.playMeleeCleave();
 
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const fwd = _fwd;
+    const eye = _eye;
 
     const reach = spec.reachM + (heavyCleave ? 0.35 : 0);
     const maxHits = heavyCleave ? spec.maxTargets : 1;
@@ -2664,7 +2734,7 @@ export class HighlineGameEngine {
       }
     }
 
-    // 4. Voxel hit (explosive barrel or instant fragile glass/foliage break)
+    // 4. Voxel hit (explosive barrel, instant fragile break, OR HL2-style melee impact decal/sparks/SFX on any solid block!)
     const vox = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, reach + 0.4, true, false);
     if (vox && hitCount === 0) {
       if (vox.blockId === BLOCK_IDS.EXPLOSIVE_FUEL_BARREL) {
@@ -2673,6 +2743,11 @@ export class HighlineGameEngine {
         const tr = getBlockTrait(vox.blockId);
         if (tr && (tr.isFoliage || tr.isGlass || tr.isCrop || tr.isPickupNode)) {
           this.breakVoxelAndCollect(vox.vx, vox.vy, vox.vz, vox.blockId, toolId);
+        } else {
+          const matKind = classifyBlockMaterial(vox.blockId);
+          this.decalManager.spawnImpactDecal(vox.hitX, vox.hitY, vox.hitZ, vox.nx, vox.ny, vox.nz, matKind, true);
+          this.spawnMaterialBurst(vox.hitX, vox.hitY, vox.hitZ, matKind, 'melee');
+          this.audio.playMaterialImpact(matKind, 'melee');
         }
       }
     }
@@ -2688,9 +2763,9 @@ export class HighlineGameEngine {
       return;
     }
 
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
-    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 3.8, true, true);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(_eye.x, _eye.y, _eye.z, _fwd.x, _fwd.y, _fwd.z, 3.8, true, true);
     if (!hit) {
       this.miningTargetKey = null;
       this.miningElapsed = 0;
@@ -2723,8 +2798,9 @@ export class HighlineGameEngine {
       this.miningAudioAccum -= dt;
       if (this.miningAudioAccum <= 0) {
         this.miningAudioAccum = 0.28;
-        this.audio.playMiningChip();
-        this.spawnParticles(hit.hitX, hit.hitY, hit.hitZ, 3, 0xb5a488, 2.0, 0.045);
+        const matKind = classifyBlockMaterial(hit.blockId);
+        this.audio.playMaterialImpact(matKind, 'melee');
+        this.spawnMaterialBurst(hit.hitX, hit.hitY, hit.hitZ, matKind, 'melee');
       }
     }
 
@@ -2877,10 +2953,12 @@ export class HighlineGameEngine {
       this.spawnDebrisMeshes(res.detachedBodies);
     }
 
+    const breakMat = classifyBlockMaterial(blockId);
+    this.spawnMaterialBurst((vx + 0.5) * VOXEL_SIZE, (vy + 0.5) * VOXEL_SIZE, (vz + 0.5) * VOXEL_SIZE, breakMat, 'break');
     if (tr?.isGlass) {
       this.audio.playGlassShatter();
     } else {
-      this.audio.playImpact(tr?.isTreeLog ? 'wood' : 'stone');
+      this.audio.playMaterialImpact(breakMat, 'break');
     }
     this.rebuildHotbarWheel();
     this.remeshAllDirtySubchunks();
@@ -2950,9 +3028,9 @@ export class HighlineGameEngine {
       return;
     }
 
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
-    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, false, false);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(_eye.x, _eye.y, _eye.z, _fwd.x, _fwd.y, _fwd.z, 5.2, false, false);
     if (!hit) return;
 
     const px = hit.vx + hit.nx;
@@ -2988,7 +3066,9 @@ export class HighlineGameEngine {
       if (this.playMode !== 'creative') {
         removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
       }
-      this.audio.playImpact(doorFamily === 'pine' ? 'wood' : 'stone');
+      const doorMat = classifyBlockMaterial(placement.placedId);
+      this.spawnMaterialBurst((px + 0.5) * VOXEL_SIZE, (py + 0.5) * VOXEL_SIZE, (pz + 0.5) * VOXEL_SIZE, doorMat, 'place');
+      this.audio.playMaterialImpact(doorMat, 'place');
       const cat = getBlockCatalogItem(placement.placedId);
       this.pushFeed(`Installed full ${cat?.name ?? 'Door'} (${placement.voxels.length} panels).`);
       this.rebuildHotbarWheel();
@@ -3010,16 +3090,18 @@ export class HighlineGameEngine {
     if (this.playMode !== 'creative') {
       removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
     }
-    this.audio.playImpact('wood');
+    const placeMat = classifyBlockMaterial(blockId);
+    this.spawnMaterialBurst(wx, wy + VOXEL_SIZE * 0.5, wz, placeMat, 'place');
+    this.audio.playMaterialImpact(placeMat, 'place');
     this.rebuildHotbarWheel();
     this.remeshAllDirtySubchunks();
     this.emitHud();
   }
 
   private tryTerraformWithShovel(): void {
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const eye = new THREE.Vector3(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
-    const hit = this.world.raycast(eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z, 5.2, true, false);
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _eye.set(this.player.x, this.player.y + this.player.eyeHeight, this.player.z);
+    const hit = this.world.raycast(_eye.x, _eye.y, _eye.z, _fwd.x, _fwd.y, _fwd.z, 5.2, true, false);
     if (!hit) return;
 
     const lowering = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
@@ -3278,7 +3360,8 @@ export class HighlineGameEngine {
     const eyeX = this.player.x;
     const eyeY = this.player.y + this.player.eyeHeight;
     const eyeZ = this.player.z;
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const fwd = _fwd;
     let bestIdx = -1;
     let bestDist = Infinity;
     for (let i = 0; i < this.containers.length; i++) {
@@ -3303,7 +3386,7 @@ export class HighlineGameEngine {
       return true;
     }
     this.containers.splice(bestIdx, 1);
-    this.furnitureRenderer.sync(this.containers);
+    this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
     this.audio.playGatherChime();
     this.pushFeed(`Packed up ${picked.label} into backpack (use from Inventory to deploy).`);
     this.emitHud();
@@ -3321,7 +3404,8 @@ export class HighlineGameEngine {
     const eyeX = this.player.x;
     const eyeY = this.player.y + this.player.eyeHeight;
     const eyeZ = this.player.z;
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const fwd = _fwd;
 
     const voxHit = this.world.raycast(eyeX, eyeY, eyeZ, fwd.x, fwd.y, fwd.z, 3.8, true, true);
     const maxOcclusionDist = voxHit ? voxHit.distanceM + 0.22 : 3.8;
@@ -3830,8 +3914,38 @@ export class HighlineGameEngine {
 
     if (this.mode === 'title') {
       this.stepTitleOrbit(dt);
+      this.dirtyShadow = true;
     } else if (this.mode === 'playing') {
-      this.stepPlaying(dt);
+      // Fixed-timestep simulation accumulator (60 Hz step, max 2 substeps per frame to prevent spiral-of-death)
+      const FIXED_DT = 1 / 60;
+      this.simAccum = Math.min(this.simAccum + dt, FIXED_DT * 2.5);
+      let steps = 0;
+      while (this.simAccum >= FIXED_DT && steps < 2) {
+        this.stepPlaying(FIXED_DT);
+        this.simAccum -= FIXED_DT;
+        steps++;
+      }
+      if (steps === 0) {
+        this.stepPlaying(dt);
+        this.simAccum = 0;
+      }
+    }
+
+    // Throttled shadow-map updates: only re-render shadow pass when geometry, player, or light changes
+    if (this.renderer.shadowMap.enabled) {
+      this.shadowUpdateAccum += dt;
+      const movedShadow =
+        this.player &&
+        (Math.abs(this.player.x - this.lastShadowPx) > 0.35 || Math.abs(this.player.z - this.lastShadowPz) > 0.35);
+      if (this.dirtyShadow || movedShadow || this.shadowUpdateAccum >= 0.085) {
+        this.renderer.shadowMap.needsUpdate = true;
+        this.dirtyShadow = false;
+        this.shadowUpdateAccum = 0;
+        if (this.player) {
+          this.lastShadowPx = this.player.x;
+          this.lastShadowPz = this.player.z;
+        }
+      }
     }
 
     this.renderer.render(this.scene, this.camera);
@@ -3908,9 +4022,11 @@ export class HighlineGameEngine {
       const streamRes = this.genWorld.streamAround(this.player.x, this.player.z, loadR, loadR + 5, 2, lookDirX, lookDirZ);
       for (const evicted of streamRes.evictedChunkKeys) {
         this.removeSubchunkMeshes(evicted);
+        this.propsVisDirty = true;
       }
       if (streamRes.generatedCols > 0 || streamRes.evictedChunkKeys.length > 0) {
         this.updateDistantLodRings(true);
+        this.dirtyShadow = true;
       }
       if (streamRes.newWallDecals.length > 0) {
         this.decalManager.loadWallDecals(this.genWorld.wallDecals);
@@ -3921,11 +4037,11 @@ export class HighlineGameEngine {
       }
       if (streamRes.newContainers.length > 0) {
         this.containers.push(...streamRes.newContainers);
-        this.furnitureRenderer.sync(this.containers);
+        this.furnitureRenderer.sync(this.containers, this.isSubchunkReadyForProps);
       }
       if (streamRes.newProps.length > 0) {
         this.props.push(...streamRes.newProps);
-        this.propsRenderer.sync(this.props);
+        this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
       }
       maintainInfiniteInfected(this.infected, this.world, this.player.x, this.player.z);
       maintainInfiniteWildlife(this.wildlife, this.birds, this.world, this.player.x, this.player.z);
@@ -4251,8 +4367,13 @@ export class HighlineGameEngine {
       this.spawnParticles(dl.x, dl.y, dl.z, 2, dl.colorHex, 1.2, 0.07);
     }
     if (waterMoved > 0 || decayedLeaves.length > 0 || this.world.dirtyKeys.size > 0) {
-      // Nearest-first time-budgeted remeshing prevents frame-time spikes while exploring
-      this.remeshDirtySubchunksBudgeted(6, 7.5);
+      // Strict nearest-first 3.2 ms budget keeps frame times silky during heavy exploration
+      this.remeshDirtySubchunksBudgeted(3, 3.2);
+    }
+    if (this.propsVisDirty) {
+      this.propsVisDirty = false;
+      this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
+      this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
     }
 
     // Periodic scent node for blood tracking
@@ -4324,9 +4445,15 @@ export class HighlineGameEngine {
         if (ev.blockId === BLOCK_IDS.EXPLOSIVE_FUEL_BARREL && ev.brokenVoxel) {
           this.triggerBarrelExplosion(ev.brokenVoxel.vx, ev.brokenVoxel.vy, ev.brokenVoxel.vz);
         } else {
-          this.spawnParticles(ev.x, ev.y, ev.z, 5, ev.type === 'ricochet' ? 0xf2c96d : 0xa39580, 3.5, 0.045);
-          if (ev.type === 'ricochet') this.audio.playArmorClang();
-          else this.audio.playImpact('stone');
+          const matKind = classifyBlockMaterial(ev.blockId);
+          this.decalManager.spawnImpactDecal(ev.x, ev.y, ev.z, ev.nx, ev.ny, ev.nz, matKind, false);
+          this.spawnMaterialBurst(ev.x, ev.y, ev.z, matKind, 'bullet');
+          if (ev.type === 'ricochet') {
+            this.spawnParticles(ev.x, ev.y, ev.z, 5, 0xffe073, 4.9, 0.036);
+            this.audio.playMaterialImpact('metal', 'bullet');
+          } else {
+            this.audio.playMaterialImpact(matKind, 'bullet');
+          }
         }
       }
     }
@@ -4414,16 +4541,46 @@ export class HighlineGameEngine {
     for (const sh of raiderRes.shots) {
       this.audio.playGunshot(false, true, false, 'semi');
       this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2b55c, 2.8, 0.05);
+      const bearingDeg = computeRelativeBearingDeg(sh.fromX, sh.fromZ, this.player.x, this.player.z, this.player.yaw);
       if (sh.hitPlayer) {
         this.damageFlashTimer = 0.4;
         this.trauma = Math.min(1, this.trauma + 0.34);
-      } else if (sh.hitInfectedId !== undefined) {
-        this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
-        this.audio.playImpact('flesh');
-        if (sh.killedInfectedId !== undefined) {
-          const deadInf = this.infected.find((x) => x.id === sh.killedInfectedId);
-          if (deadInf) this.pushFeed(`${sh.raiderName} dropped an infected nearby.`);
+        this.pushAttackIndicator(bearingDeg, false);
+      } else {
+        // Bullet whiz-by Doppler sound & subtle directional near-miss arrow when raider shots pass close!
+        const nm = detectBulletNearMiss(
+          sh.fromX,
+          sh.fromY,
+          sh.fromZ,
+          sh.toX,
+          sh.toY,
+          sh.toZ,
+          this.player.x,
+          this.player.y + this.player.eyeHeight,
+          this.player.z,
+          3.4,
+        );
+        if (nm.nearMiss) {
+          this.audio.playBulletWhiz(nm.closestDistM, bearingDeg);
+          this.pushAttackIndicator(bearingDeg, true);
         }
+        if (sh.hitInfectedId !== undefined) {
+          this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
+          this.audio.playImpact('flesh');
+          if (sh.killedInfectedId !== undefined) {
+            const deadInf = this.infected.find((x) => x.id === sh.killedInfectedId);
+            if (deadInf) this.pushFeed(`${sh.raiderName} dropped an infected nearby.`);
+          }
+        }
+      }
+    }
+    for (let i = this.attackIndicators.length - 1; i >= 0; i--) {
+      this.attackIndicators[i].ttl -= dt;
+      if (this.attackIndicators[i].ttl <= 0) {
+        this.attackIndicators.splice(i, 1);
+      } else {
+        const ind = this.attackIndicators[i];
+        ind.alpha = Math.max(0, Math.min(ind.isNearMiss ? 0.65 : 0.85, (ind.ttl / ind.maxTtl) * 1.35));
       }
     }
 
@@ -4623,7 +4780,8 @@ export class HighlineGameEngine {
     this.camera.quaternion.setFromEuler(_euler);
 
     // Measure muzzle wall distance for viewmodel cover tuck
-    const fwdCam = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    _fwd.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const fwdCam = _fwd;
     const wallHit = this.world.raycast(this.camera.position.x, this.camera.position.y, this.camera.position.z, fwdCam.x, fwdCam.y, fwdCam.z, 1.5, false, false);
     this.lastWallDist = wallHit ? wallHit.distanceM : 5;
 
@@ -4797,11 +4955,15 @@ export class HighlineGameEngine {
     if (this.hitMarkerTimer > 0) this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     if (this.damageFlashTimer > 0) this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
 
-    // Emit React HUD Snapshot at ~16 Hz
+    // Throttle React HUD updates to ~10 Hz and skip unchanged snapshots
     this.hudAccum += dt;
-    if (this.hudAccum >= 0.06) {
+    if (this.hudAccum >= 0.10) {
       this.hudAccum = 0;
-      this.emitHud();
+      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''}`;
+      if (sig !== this.lastHudSig) {
+        this.lastHudSig = sig;
+        this.emitHud();
+      }
     }
   }
 
@@ -4997,6 +5159,8 @@ export class HighlineGameEngine {
     this.subchunkMeshes.set(k, bundle);
     sc.dirty = false;
     this.world.dirtyKeys.delete(k);
+    this.dirtyShadow = true;
+    this.propsVisDirty = true;
   }
 
   private remeshDirtySubchunksBudgeted(maxCount = 2, maxMs = 4.2): void {
@@ -5149,6 +5313,47 @@ export class HighlineGameEngine {
       grp.position.set(b.cx, b.cy, b.cz);
       this.debrisGroup.add(grp);
       this.debrisMeshes.set(b.id, grp);
+    }
+  }
+
+  private pushAttackIndicator(bearingDeg: number, isNearMiss: boolean): void {
+    const maxTtl = isNearMiss ? 1.15 : 1.55;
+    this.attackIndicators.push({
+      id: this.nextAttackIndicatorId++,
+      bearingDeg,
+      alpha: isNearMiss ? 0.65 : 0.85,
+      isNearMiss,
+      ttl: maxTtl,
+      maxTtl,
+    });
+    if (this.attackIndicators.length > 6) this.attackIndicators.shift();
+  }
+
+  private spawnMaterialBurst(
+    x: number,
+    y: number,
+    z: number,
+    kind: keyof typeof MATERIAL_IMPACT_SPECS,
+    mode: 'bullet' | 'melee' | 'break' | 'place',
+  ): void {
+    const spec = MATERIAL_IMPACT_SPECS[kind];
+    const count =
+      mode === 'break'
+        ? spec.breakParticleCount
+        : mode === 'melee'
+          ? spec.meleeParticleCount
+          : mode === 'place'
+            ? spec.placeParticleCount
+            : spec.bulletParticleCount;
+    const speed = mode === 'break' ? spec.particleSpeed * 1.18 : mode === 'place' ? spec.particleSpeed * 0.5 : spec.particleSpeed;
+    const size = mode === 'break' ? spec.particleSize * 1.3 : mode === 'place' ? spec.particleSize * 0.85 : spec.particleSize;
+    const half = Math.ceil(count * 0.6);
+    this.spawnParticles(x, y, z, half, spec.primaryColor, speed, size);
+    if (count - half > 0) {
+      this.spawnParticles(x, y, z, count - half, spec.secondaryColor, speed * 0.85, size * 0.82);
+    }
+    if (spec.hasSparks && spec.sparkColor !== undefined && (mode === 'bullet' || mode === 'melee')) {
+      this.spawnParticles(x, y, z, spec.sparkCount, spec.sparkColor, speed * 1.38, 0.032);
     }
   }
 
@@ -5415,6 +5620,12 @@ export class HighlineGameEngine {
       raiderDetection: this.raiderDetection,
       raiderAlerted: this.raiderAlerted,
       detectionArcs: this.detectionArcs,
+      attackIndicators: this.attackIndicators.map((a) => ({
+        id: a.id,
+        bearingDeg: a.bearingDeg,
+        alpha: a.alpha,
+        isNearMiss: a.isNearMiss,
+      })),
       chatterLines: this.chatterLines.map((c) => ({
         id: c.id,
         speaker: c.speaker,
