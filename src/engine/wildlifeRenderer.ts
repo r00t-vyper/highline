@@ -18,7 +18,9 @@ interface AnimalNode {
   legs: THREE.Group[];
   meshes: THREE.Mesh[];
   geometries: THREE.BufferGeometry[];
+  ownedMaterials: THREE.Material[];
   shadowMesh: THREE.Mesh;
+  lastFlash: boolean;
 }
 
 interface BirdNode {
@@ -27,6 +29,7 @@ interface BirdNode {
   rightWing: THREE.Group;
   meshes: THREE.Mesh[];
   geometries: THREE.BufferGeometry[];
+  ownedMaterials: THREE.Material[];
 }
 
 function makeSoftShadowTex(): THREE.CanvasTexture {
@@ -99,6 +102,8 @@ export class WildlifeSceneRenderer {
   private readonly parentGroup = new THREE.Group();
   private readonly animalNodes = new Map<number, AnimalNode>();
   private readonly birdNodes = new Map<number, BirdNode>();
+  private readonly activeAnimalIds = new Set<number>();
+  private readonly activeBirdIds = new Set<number>();
   private readonly furTexCache = new Map<string, THREE.CanvasTexture>();
   private readonly unitBox = new THREE.BoxGeometry(1, 1, 1);
   private readonly shadowGeo = new THREE.PlaneGeometry(1, 1);
@@ -133,6 +138,7 @@ export class WildlifeSceneRenderer {
     const coatMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0.02 });
     const darkMat = new THREE.MeshStandardMaterial({ map: accentTex, roughness: 0.88, metalness: 0.02 });
     const antlerMat = new THREE.MeshStandardMaterial({ color: 0xcabaa0, roughness: 0.78, metalness: 0.05 });
+    const ownedMaterials: THREE.Material[] = [coatMat, darkMat, antlerMat];
 
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
@@ -155,6 +161,7 @@ export class WildlifeSceneRenderer {
       a.species === 'dragonfly'
     ) {
       const chitinMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.45, metalness: 0.22 });
+      ownedMaterials.push(chitinMat);
       const neckPivot = new THREE.Group();
       const legs: THREE.Group[] = [];
 
@@ -166,6 +173,7 @@ export class WildlifeSceneRenderer {
           emissiveIntensity: 0.4,
           roughness: 0.35,
         });
+        ownedMaterials.push(eyeMat);
         const ceph = new THREE.Mesh(this.unitBox, chitinMat);
         ceph.scale.set(0.36, 0.22, 0.34);
         ceph.position.set(0, 0.24, 0.14);
@@ -279,6 +287,7 @@ export class WildlifeSceneRenderer {
           opacity: 0.55,
           side: THREE.DoubleSide,
         });
+        ownedMaterials.push(wingMat);
         const thorax = new THREE.Mesh(this.unitBox, chitinMat);
         thorax.scale.set(0.04, 0.04, 0.07);
         thorax.position.set(0, 0.55, 0.02);
@@ -307,7 +316,7 @@ export class WildlifeSceneRenderer {
       shadowMesh.scale.set(0.32, 1, 0.34);
       root.add(shadowMesh);
       this.parentGroup.add(root);
-      return { root, bodyGroup, neckPivot, legs, meshes, geometries, shadowMesh };
+      return { root, bodyGroup, neckPivot, legs, meshes, geometries, ownedMaterials, shadowMesh, lastFlash: false };
     }
 
     const isRabbit = a.species === 'rabbit' || a.species === 'snowshoe_hare';
@@ -358,13 +367,14 @@ export class WildlifeSceneRenderer {
         legs.push(p);
       }
 
-      for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
+      for (const m of meshes) { m.castShadow = false; m.receiveShadow = true; }
+      body.castShadow = true;
       const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
       shadowMesh.position.set(0, 0.025, 0);
       shadowMesh.scale.set(0.28, 1, 0.38);
       root.add(shadowMesh);
       this.parentGroup.add(root);
-      return { root, bodyGroup, neckPivot, legs, meshes, geometries, shadowMesh };
+      return { root, bodyGroup, neckPivot, legs, meshes, geometries, ownedMaterials, shadowMesh, lastFlash: false };
     }
 
     // Dedicated blocky 3D Cottontail Rabbit & Snowshoe Hare with tall ears & fluffy white cottontail!
@@ -412,13 +422,14 @@ export class WildlifeSceneRenderer {
         legs.push(p);
       }
 
-      for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
+      for (const m of meshes) { m.castShadow = false; m.receiveShadow = true; }
+      torso.castShadow = true;
       const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
       shadowMesh.position.set(0, 0.018, 0);
       shadowMesh.scale.set(0.32, 1, 0.40);
       root.add(shadowMesh);
       this.parentGroup.add(root);
-      return { root, bodyGroup, neckPivot, legs, meshes, geometries, shadowMesh };
+      return { root, bodyGroup, neckPivot, legs, meshes, geometries, ownedMaterials, shadowMesh, lastFlash: false };
     }
 
     // Dedicated Authentic Wyoming Timber Wolf & Prairie Coyote Model:
@@ -435,6 +446,7 @@ export class WildlifeSceneRenderer {
         emissiveIntensity: 0.45,
         roughness: 0.3,
       });
+      ownedMaterials.push(bellyMat, noseMat, eyeMat);
 
       const legH = 0.46 * s;
       // Muscular front chest & thick timber shoulder ruff
@@ -545,13 +557,14 @@ export class WildlifeSceneRenderer {
         legs.push(pivot);
       }
 
-      for (const m of meshes) { m.castShadow = true; m.receiveShadow = true; }
+      for (const m of meshes) { m.castShadow = false; m.receiveShadow = true; }
+      chest.castShadow = true;
       const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
       shadowMesh.position.set(0, 0.018, 0);
       shadowMesh.scale.set(0.54 * s, 1, 1.08 * s);
       root.add(shadowMesh);
       this.parentGroup.add(root);
-      return { root, bodyGroup, neckPivot, legs, meshes, geometries, shadowMesh };
+      return { root, bodyGroup, neckPivot, legs, meshes, geometries, ownedMaterials, shadowMesh, lastFlash: false };
     }
 
     const legH = spec.bodyHeight * 0.52;
@@ -653,9 +666,10 @@ export class WildlifeSceneRenderer {
     }
 
     for (const m of meshes) {
-      m.castShadow = true;
+      m.castShadow = false;
       m.receiveShadow = true;
     }
+    torso.castShadow = true;
 
     const shadowMesh = new THREE.Mesh(this.shadowGeo, this.shadowMat);
     shadowMesh.position.set(0, 0.03, 0);
@@ -663,7 +677,7 @@ export class WildlifeSceneRenderer {
     root.add(shadowMesh);
 
     this.parentGroup.add(root);
-    return { root, bodyGroup, neckPivot, legs, meshes, geometries, shadowMesh };
+    return { root, bodyGroup, neckPivot, legs, meshes, geometries, ownedMaterials, shadowMesh, lastFlash: false };
   }
 
   private buildBirdNode(b: SkyBirdEntity): BirdNode {
@@ -671,6 +685,7 @@ export class WildlifeSceneRenderer {
     const tex = this.getFurTex(`bird_${b.species}`, spec.plumageColor, spec.accentColor, b.species.length * 29);
     const bodyMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85, metalness: 0.02 });
     const beakMat = new THREE.MeshStandardMaterial({ color: 0xd4a448, roughness: 0.6 });
+    const ownedMaterials: THREE.Material[] = [bodyMat, beakMat];
 
     const root = new THREE.Group();
     const meshes: THREE.Mesh[] = [];
@@ -718,14 +733,24 @@ export class WildlifeSceneRenderer {
     meshes.push(rwMesh);
 
     this.parentGroup.add(root);
-    return { root, leftWing, rightWing, meshes, geometries: [] };
+    return { root, leftWing, rightWing, meshes, geometries: [], ownedMaterials };
+  }
+
+  private applyEmissiveFlash(raw: THREE.Material, flash: boolean): void {
+    if ('emissive' in raw && raw.emissive && typeof (raw.emissive as THREE.Color).setHex === 'function') {
+      const mat = raw as THREE.MeshStandardMaterial;
+      const baseHex = typeof mat.userData.baseEmissive === 'number' ? mat.userData.baseEmissive : 0x000000;
+      const baseInt = typeof mat.userData.baseEmissiveInt === 'number' ? mat.userData.baseEmissiveInt : 0;
+      mat.emissive.setHex(flash ? 0xe0d2c0 : baseHex);
+      mat.emissiveIntensity = flash ? 0.65 : baseInt;
+    }
   }
 
   sync(animals: WildlifeEntity[], birds: SkyBirdEntity[], _sunDir?: THREE.Vector3): void {
-    const activeAnimals = new Set<number>();
+    this.activeAnimalIds.clear();
     for (const a of animals) {
       if (a.harvested) continue;
-      activeAnimals.add(a.id);
+      this.activeAnimalIds.add(a.id);
       let node = this.animalNodes.get(a.id);
       if (!node) {
         node = this.buildAnimalNode(a);
@@ -744,15 +769,13 @@ export class WildlifeSceneRenderer {
       node.shadowMesh.position.set(0, 0.018, 0);
 
       const flash = a.hitFlashTimer > 0;
-      for (const m of node.meshes) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
-        for (const raw of mats) {
-          if ('emissive' in raw && raw.emissive && typeof (raw.emissive as THREE.Color).setHex === 'function') {
-            const mat = raw as THREE.MeshStandardMaterial;
-            const baseHex = typeof mat.userData.baseEmissive === 'number' ? mat.userData.baseEmissive : 0x000000;
-            const baseInt = typeof mat.userData.baseEmissiveInt === 'number' ? mat.userData.baseEmissiveInt : 0;
-            mat.emissive.setHex(flash ? 0xe0d2c0 : baseHex);
-            mat.emissiveIntensity = flash ? 0.65 : baseInt;
+      if (flash !== node.lastFlash) {
+        node.lastFlash = flash;
+        for (const m of node.meshes) {
+          if (Array.isArray(m.material)) {
+            for (const raw of m.material) this.applyEmissiveFlash(raw, flash);
+          } else {
+            this.applyEmissiveFlash(m.material, flash);
           }
         }
       }
@@ -786,17 +809,20 @@ export class WildlifeSceneRenderer {
     }
 
     for (const [id, node] of this.animalNodes.entries()) {
-      if (!activeAnimals.has(id)) {
+      if (!this.activeAnimalIds.has(id)) {
         this.parentGroup.remove(node.root);
         for (const g of node.geometries) g.dispose();
+        for (const mat of node.ownedMaterials) mat.dispose();
+        node.geometries.length = 0;
+        node.ownedMaterials.length = 0;
         this.animalNodes.delete(id);
       }
     }
 
-    const activeBirds = new Set<number>();
+    this.activeBirdIds.clear();
     for (const b of birds) {
       if (b.harvested) continue;
-      activeBirds.add(b.id);
+      this.activeBirdIds.add(b.id);
       let node = this.birdNodes.get(b.id);
       if (!node) {
         node = this.buildBirdNode(b);
@@ -822,8 +848,10 @@ export class WildlifeSceneRenderer {
     }
 
     for (const [id, node] of this.birdNodes.entries()) {
-      if (!activeBirds.has(id)) {
+      if (!this.activeBirdIds.has(id)) {
         this.parentGroup.remove(node.root);
+        for (const mat of node.ownedMaterials) mat.dispose();
+        node.ownedMaterials.length = 0;
         this.birdNodes.delete(id);
       }
     }
@@ -837,14 +865,22 @@ export class WildlifeSceneRenderer {
     for (const t of this.furTexCache.values()) t.dispose();
     this.furTexCache.clear();
     for (const n of this.animalNodes.values()) {
+      this.parentGroup.remove(n.root);
       for (const g of n.geometries) g.dispose();
-      for (const m of n.meshes) (m.material as THREE.Material).dispose();
+      for (const mat of n.ownedMaterials) mat.dispose();
+      n.geometries.length = 0;
+      n.ownedMaterials.length = 0;
     }
     for (const n of this.birdNodes.values()) {
+      this.parentGroup.remove(n.root);
       for (const g of n.geometries) g.dispose();
-      for (const m of n.meshes) (m.material as THREE.Material).dispose();
+      for (const mat of n.ownedMaterials) mat.dispose();
+      n.geometries.length = 0;
+      n.ownedMaterials.length = 0;
     }
     this.animalNodes.clear();
     this.birdNodes.clear();
+    this.activeAnimalIds.clear();
+    this.activeBirdIds.clear();
   }
 }

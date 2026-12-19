@@ -361,6 +361,8 @@ export class WorldDecalManager {
   private readonly meleeDecalTextures: THREE.CanvasTexture[];
   private readonly footprintTex: THREE.CanvasTexture;
   private readonly wallTextures: Record<WallDecalPlacement['kind'], THREE.CanvasTexture>;
+  private readonly wallMats: Record<WallDecalPlacement['kind'], THREE.MeshStandardMaterial>;
+  private readonly seenWallKeys = new Set<string>();
   private readonly bloodGeo = new THREE.PlaneGeometry(0.46, 0.46);
   private readonly impactGeo = new THREE.PlaneGeometry(1, 1);
   private readonly footprintGeo = new THREE.PlaneGeometry(0.24, 0.34);
@@ -415,33 +417,44 @@ export class WorldDecalManager {
       map: buildWallDecalTexture('map'),
       warning: buildWallDecalTexture('warning'),
     };
+    const makeWallMat = (kind: WallDecalPlacement['kind']): THREE.MeshStandardMaterial =>
+      new THREE.MeshStandardMaterial({
+        map: this.wallTextures[kind],
+        transparent: true,
+        alphaTest: 0.25,
+        roughness: kind === 'warning' ? 0.55 : 0.88,
+        metalness: kind === 'warning' ? 0.25 : 0.02,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+    this.wallMats = {
+      note: makeWallMat('note'),
+      painting: makeWallMat('painting'),
+      poster: makeWallMat('poster'),
+      map: makeWallMat('map'),
+      warning: makeWallMat('warning'),
+    };
     this.group.add(this.wallGroup);
     this.group.add(this.bloodGroup);
     scene.add(this.group);
   }
 
   loadWallDecals(placements: WallDecalPlacement[]): void {
-    // Clear existing wall decals
+    // Clear existing wall decals (shared wallMats stay alive until dispose())
     while (this.wallGroup.children.length > 0) {
-      const child = this.wallGroup.children[0] as THREE.Mesh;
-      this.wallGroup.remove(child);
-      (child.material as THREE.Material).dispose();
+      this.wallGroup.remove(this.wallGroup.children[0]);
     }
+    this.seenWallKeys.clear();
     this.appendWallDecals(placements);
   }
 
   appendWallDecals(placements: WallDecalPlacement[]): void {
     for (const p of placements) {
-      const mat = new THREE.MeshStandardMaterial({
-        map: this.wallTextures[p.kind],
-        transparent: true,
-        alphaTest: 0.25,
-        roughness: p.kind === 'warning' ? 0.55 : 0.88,
-        metalness: p.kind === 'warning' ? 0.25 : 0.02,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      });
-      const mesh = new THREE.Mesh(this.wallGeo, mat);
+      const key = `${p.kind}:${Math.round(p.x * 10)},${Math.round(p.y * 10)},${Math.round(p.z * 10)}`;
+      if (this.seenWallKeys.has(key)) continue;
+      this.seenWallKeys.add(key);
+
+      const mesh = new THREE.Mesh(this.wallGeo, this.wallMats[p.kind]);
       const scale = p.kind === 'painting' || p.kind === 'map' ? 1.25 : p.kind === 'note' ? 0.72 : 0.96;
       mesh.scale.set(scale, scale, 1);
       mesh.position.set(p.x + p.nx * 0.015, p.y, p.z + p.nz * 0.015);
@@ -728,6 +741,7 @@ export class WorldDecalManager {
     for (const t of this.bloodTextures) t.dispose();
     for (const t of this.bulletDecalTextures) t.dispose();
     for (const t of this.meleeDecalTextures) t.dispose();
+    for (const m of Object.values(this.wallMats)) m.dispose();
     for (const t of Object.values(this.wallTextures)) t.dispose();
     for (const b of this.bloodPool) {
       (b.mesh.material as THREE.Material).dispose();
@@ -742,9 +756,8 @@ export class WorldDecalManager {
       (t.material as THREE.Material).dispose();
     }
     while (this.wallGroup.children.length > 0) {
-      const c = this.wallGroup.children[0] as THREE.Mesh;
-      this.wallGroup.remove(c);
-      (c.material as THREE.Material).dispose();
+      this.wallGroup.remove(this.wallGroup.children[0]);
     }
+    this.seenWallKeys.clear();
   }
 }

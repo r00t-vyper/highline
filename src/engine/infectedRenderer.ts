@@ -38,8 +38,10 @@ interface InfectedVisualNode {
   rightHip: THREE.Group;
   rightKnee: THREE.Group;
   hitMeshes: THREE.Mesh[];
+  ownedMaterials: THREE.Material[];
   shadowDisc: THREE.Mesh;
   limpSide: number;
+  lastEmissiveState: number;
 }
 
 function hexToRgb(hex: number): [number, number, number] {
@@ -215,6 +217,7 @@ function buildArchetypeTextures(arch: InfectedArchetypeId, outfitId: ZombieOutfi
 
 export class InfectedSceneRenderer {
   private readonly nodes = new Map<number, InfectedVisualNode>();
+  private readonly activeIds = new Set<number>();
   private readonly parentGroup = new THREE.Group();
   private readonly textureCache = new Map<string, InfectedTextures>();
 
@@ -272,6 +275,7 @@ export class InfectedSceneRenderer {
       roughness: spec.hasHelmet ? 0.42 : 0.74,
       metalness: spec.hasHelmet === 'ballistic' ? 0.34 : 0.1,
     });
+    const ownedMaterials: THREE.Material[] = [skinMat, faceMat, shirtMat, pantsMat, gearMat];
 
     // Multi-face head materials so +Z front displays detailed zombie face texture!
     const headMats = [skinMat, skinMat, skinMat, skinMat, faceMat, skinMat];
@@ -282,7 +286,7 @@ export class InfectedSceneRenderer {
     bodyGroup.add(pelvis);
 
     const pelvisMesh = new THREE.Mesh(this.pelvisGeo, pantsMat);
-    pelvisMesh.castShadow = true;
+    pelvisMesh.castShadow = false;
     pelvis.add(pelvisMesh);
 
     // Torso pivots cleanly from waist
@@ -328,7 +332,7 @@ export class InfectedSceneRenderer {
     torsoPivot.add(leftShoulder);
     const lUpper = new THREE.Mesh(this.upperArmGeo, shirtMat);
     lUpper.position.set(0, -0.14, 0);
-    lUpper.castShadow = true;
+    lUpper.castShadow = false;
     leftShoulder.add(lUpper);
 
     const leftElbow = new THREE.Group();
@@ -336,7 +340,7 @@ export class InfectedSceneRenderer {
     leftShoulder.add(leftElbow);
     const lFore = new THREE.Mesh(this.forearmGeo, skinMat);
     lFore.position.set(0, -0.13, 0);
-    lFore.castShadow = true;
+    lFore.castShadow = false;
     leftElbow.add(lFore);
     hitMeshes.push(lUpper, lFore);
 
@@ -346,7 +350,7 @@ export class InfectedSceneRenderer {
     torsoPivot.add(rightShoulder);
     const rUpper = new THREE.Mesh(this.upperArmGeo, shirtMat);
     rUpper.position.set(0, -0.14, 0);
-    rUpper.castShadow = true;
+    rUpper.castShadow = false;
     rightShoulder.add(rUpper);
 
     const rightElbow = new THREE.Group();
@@ -354,7 +358,7 @@ export class InfectedSceneRenderer {
     rightShoulder.add(rightElbow);
     const rFore = new THREE.Mesh(this.forearmGeo, skinMat);
     rFore.position.set(0, -0.13, 0);
-    rFore.castShadow = true;
+    rFore.castShadow = false;
     rightElbow.add(rFore);
     hitMeshes.push(rUpper, rFore);
 
@@ -364,7 +368,7 @@ export class InfectedSceneRenderer {
     pelvis.add(leftHip);
     const lThigh = new THREE.Mesh(this.thighGeo, pantsMat);
     lThigh.position.set(0, -0.17, 0);
-    lThigh.castShadow = true;
+    lThigh.castShadow = false;
     leftHip.add(lThigh);
 
     const leftKnee = new THREE.Group();
@@ -372,7 +376,7 @@ export class InfectedSceneRenderer {
     leftHip.add(leftKnee);
     const lShin = new THREE.Mesh(this.shinGeo, pantsMat);
     lShin.position.set(0, -0.18, 0);
-    lShin.castShadow = true;
+    lShin.castShadow = false;
     leftKnee.add(lShin);
     hitMeshes.push(lThigh, lShin);
 
@@ -382,7 +386,7 @@ export class InfectedSceneRenderer {
     pelvis.add(rightHip);
     const rThigh = new THREE.Mesh(this.thighGeo, pantsMat);
     rThigh.position.set(0, -0.17, 0);
-    rThigh.castShadow = true;
+    rThigh.castShadow = false;
     rightHip.add(rThigh);
 
     const rightKnee = new THREE.Group();
@@ -390,7 +394,7 @@ export class InfectedSceneRenderer {
     rightHip.add(rightKnee);
     const rShin = new THREE.Mesh(this.shinGeo, pantsMat);
     rShin.position.set(0, -0.18, 0);
-    rShin.castShadow = true;
+    rShin.castShadow = false;
     rightKnee.add(rShin);
     hitMeshes.push(rThigh, rShin);
 
@@ -415,16 +419,18 @@ export class InfectedSceneRenderer {
       rightHip,
       rightKnee,
       hitMeshes,
+      ownedMaterials,
       shadowDisc,
       limpSide: (inf.id & 1) === 0 ? 1 : -1,
+      lastEmissiveState: 0,
     };
   }
 
   sync(infectedList: InfectedEntity[], _sunDir?: THREE.Vector3): void {
-    const activeIds = new Set<number>();
+    this.activeIds.clear();
 
     for (const inf of infectedList) {
-      activeIds.add(inf.id);
+      this.activeIds.add(inf.id);
       let node = this.nodes.get(inf.id);
       if (!node) {
         node = this.buildNode(inf);
@@ -436,25 +442,29 @@ export class InfectedSceneRenderer {
 
       const flash = inf.hitFlashTimer > 0;
       const windup = inf.alive && inf.state === 'windup';
-      for (const m of node.hitMeshes) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
-        for (const rawMat of mats) {
-          if (!('emissive' in rawMat) || !rawMat.emissive || typeof (rawMat.emissive as THREE.Color).setHex !== 'function') {
-            continue;
-          }
-          const mat = rawMat as THREE.MeshStandardMaterial;
-          if (flash) {
-            mat.emissive.setHex(0xe8dfd0);
-            mat.emissiveIntensity = 0.65;
-          } else if (windup) {
-            mat.emissive.setHex(0x7c1d16);
-            mat.emissiveIntensity = 0.42;
-          } else if (inf.archetype === 'uranium_ghoul' && inf.alive) {
-            mat.emissive.setHex(0x3a8c2c);
-            mat.emissiveIntensity = 0.32;
-          } else {
-            mat.emissive.setHex(0x000000);
-            mat.emissiveIntensity = 0;
+      const emissiveState = flash ? 1 : windup ? 2 : inf.archetype === 'uranium_ghoul' && inf.alive ? 3 : 0;
+      if (emissiveState !== node.lastEmissiveState) {
+        node.lastEmissiveState = emissiveState;
+        for (const m of node.hitMeshes) {
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const rawMat of mats) {
+            if (!('emissive' in rawMat) || !rawMat.emissive || typeof (rawMat.emissive as THREE.Color).setHex !== 'function') {
+              continue;
+            }
+            const mat = rawMat as THREE.MeshStandardMaterial;
+            if (emissiveState === 1) {
+              mat.emissive.setHex(0xe8dfd0);
+              mat.emissiveIntensity = 0.65;
+            } else if (emissiveState === 2) {
+              mat.emissive.setHex(0x7c1d16);
+              mat.emissiveIntensity = 0.42;
+            } else if (emissiveState === 3) {
+              mat.emissive.setHex(0x3a8c2c);
+              mat.emissiveIntensity = 0.32;
+            } else {
+              mat.emissive.setHex(0x000000);
+              mat.emissiveIntensity = 0;
+            }
           }
         }
       }
@@ -570,8 +580,10 @@ export class InfectedSceneRenderer {
 
     // Remove nodes from reset worlds
     for (const [id, node] of this.nodes.entries()) {
-      if (!activeIds.has(id)) {
+      if (!this.activeIds.has(id)) {
         this.parentGroup.remove(node.root);
+        for (const mat of node.ownedMaterials) mat.dispose();
+        node.ownedMaterials.length = 0;
         this.nodes.delete(id);
       }
     }
@@ -598,11 +610,11 @@ export class InfectedSceneRenderer {
     }
     this.textureCache.clear();
     for (const n of this.nodes.values()) {
-      for (const m of n.hitMeshes) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
-        for (const mat of mats) mat.dispose();
-      }
+      this.parentGroup.remove(n.root);
+      for (const mat of n.ownedMaterials) mat.dispose();
+      n.ownedMaterials.length = 0;
     }
     this.nodes.clear();
+    this.activeIds.clear();
   }
 }

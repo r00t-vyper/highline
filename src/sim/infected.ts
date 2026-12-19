@@ -472,6 +472,12 @@ export interface InfectedEntity {
 
 let nextInfectedId = 1;
 let nextHordeId = 1;
+let infectedAiTick = 0;
+const lastLosRaider = new Map<number, boolean>();
+const lastLosRaiderId = new Map<number, number>();
+const lastLosNpc = new Map<number, boolean>();
+const lastLosNpcId = new Map<number, string>();
+const lastLosPlayer = new Map<number, boolean>();
 
 function isNaturalGroundBlock(id: number): boolean {
   if (id === BLOCK_IDS.AIR || id === BLOCK_IDS.SNOWMELT_WATER) return false;
@@ -875,7 +881,9 @@ export function alertInfectedOnAttack(
   if (allInfected) {
     for (const peer of allInfected) {
       if (!peer.alive || peer.id === inf.id) continue;
-      if (Math.hypot(peer.x - inf.x, peer.z - inf.z) <= 11.5) {
+      const pdx = peer.x - inf.x;
+      const pdz = peer.z - inf.z;
+      if (pdx * pdx + pdz * pdz <= 132.25) {
         peer.state = 'chase';
         peer.targetX = attackerX;
         peer.targetZ = attackerZ;
@@ -1018,6 +1026,7 @@ export function stepInfectedAI(
   eatingTriggered: boolean;
   woodBreached?: { vx: number; vy: number; vz: number };
 } {
+  infectedAiTick = (infectedAiTick + 1) | 0;
   let playerHit: { zone: HitZoneId; damage: number; attackerLabel: string } | undefined;
   let raiderKilledId: number | undefined;
   let wildlifeKilledId: number | undefined;
@@ -1040,6 +1049,13 @@ export function stepInfectedAI(
 
     if (!inf.alive) {
       if (inf.koTimer < 1.0) inf.koTimer = Math.min(1.0, inf.koTimer + dt * 2.2);
+      if (lastLosPlayer.has(inf.id) || lastLosRaiderId.has(inf.id) || lastLosNpcId.has(inf.id)) {
+        lastLosPlayer.delete(inf.id);
+        lastLosRaider.delete(inf.id);
+        lastLosRaiderId.delete(inf.id);
+        lastLosNpc.delete(inf.id);
+        lastLosNpcId.delete(inf.id);
+      }
       continue;
     }
 
@@ -1051,13 +1067,15 @@ export function stepInfectedAI(
     // Pick nearest alive player target when multiple players exist (retargets cleanly on death/disconnect)
     let activePlayer = player;
     if (allCandidatePlayers.length > 1) {
-      let bestPScore = Infinity;
+      let bestPScore2 = Infinity;
       for (const cp of allCandidatePlayers) {
         if (!cp.bio.alive) continue;
-        const dp = Math.hypot(cp.x - inf.x, cp.z - inf.z);
-        const eff = dp / Math.max(0.4, cp.stealthVisibility || 1);
-        if (eff < bestPScore) {
-          bestPScore = eff;
+        const cdx = cp.x - inf.x;
+        const cdz = cp.z - inf.z;
+        const invVis = 1 / Math.max(0.4, cp.stealthVisibility || 1);
+        const eff2 = (cdx * cdx + cdz * cdz) * invVis * invVis;
+        if (eff2 < bestPScore2) {
+          bestPScore2 = eff2;
           activePlayer = cp;
         }
       }
@@ -1096,27 +1114,35 @@ export function stepInfectedAI(
 
     // Find nearest living hostile non-player targets (Raider, Frontier NPC, or Wildlife prey)
     let nearestFoeRaider: InfectedFoeRaider | null = null;
-    let nearestFoeDist = Infinity;
+    let nearestFoeDist2 = 484; // 22m^2
     for (const r of raiders) {
       if (!r.alive) continue;
-      const d = Math.hypot(r.x - inf.x, r.z - inf.z);
-      if (d < 22 && d < nearestFoeDist) {
-        nearestFoeDist = d;
+      const rdx = r.x - inf.x;
+      const rdz = r.z - inf.z;
+      const d2 = rdx * rdx + rdz * rdz;
+      if (d2 < nearestFoeDist2) {
+        nearestFoeDist2 = d2;
         nearestFoeRaider = r;
       }
     }
+    const nearestFoeDist = nearestFoeRaider ? Math.sqrt(nearestFoeDist2) : Infinity;
+
     let nearestNpc: InfectedFoeNpc | null = null;
-    let nearestNpcDist = Infinity;
+    let nearestNpcDist2 = 324; // 18m^2
     for (const n of npcs) {
       if (n.alive === false) continue;
-      const d = Math.hypot(n.x - inf.x, n.z - inf.z);
-      if (d < 18 && d < nearestNpcDist) {
-        nearestNpcDist = d;
+      const ndx = n.x - inf.x;
+      const ndz = n.z - inf.z;
+      const d2 = ndx * ndx + ndz * ndz;
+      if (d2 < nearestNpcDist2) {
+        nearestNpcDist2 = d2;
         nearestNpc = n;
       }
     }
+    const nearestNpcDist = nearestNpc ? Math.sqrt(nearestNpcDist2) : Infinity;
+
     let nearestWildlife: InfectedFoeWildlife | null = null;
-    let nearestWildDist = Infinity;
+    let nearestWildDist2 = 256; // 16m^2
     for (const w of wildlife) {
       if (!w.alive) continue;
       if (
@@ -1127,12 +1153,15 @@ export function stepInfectedAI(
       ) {
         continue;
       }
-      const d = Math.hypot(w.x - inf.x, w.z - inf.z);
-      if (d < 16 && Math.abs(w.y - inf.y) < 4.0 && d < nearestWildDist) {
-        nearestWildDist = d;
+      const wdx = w.x - inf.x;
+      const wdz = w.z - inf.z;
+      const d2 = wdx * wdx + wdz * wdz;
+      if (d2 < nearestWildDist2 && Math.abs(w.y - inf.y) < 4.0) {
+        nearestWildDist2 = d2;
         nearestWildlife = w;
       }
     }
+    const nearestWildDist = nearestWildlife ? Math.sqrt(nearestWildDist2) : Infinity;
 
     // 1. Strictly Physical Sensory Perception (Directional FOV Vision Cone + Occluded Sound + Blood Scent)
     let perceived = false;
@@ -1141,12 +1170,24 @@ export function stepInfectedAI(
     // Prioritize Raiders / NPCs if closer than player
     const infEyeY = inf.y + (inf.archetype === 'crawler' ? 0.36 : 1.55);
     if (nearestFoeRaider && (!playerVulnerable || nearestFoeDist < distP * 0.9 || distP > 26)) {
-      const dxR = nearestFoeRaider.x - inf.x;
-      const dzR = nearestFoeRaider.z - inf.z;
-      const dyR = nearestFoeRaider.y + 1.4 - infEyeY;
-      const lenR = Math.hypot(dxR, dyR, dzR) || 1;
-      const losR = world.raycast(inf.x, infEyeY, inf.z, dxR / lenR, dyR / lenR, dzR / lenR, Math.max(0.2, nearestFoeDist - 0.35), true);
-      if (!losR || nearestFoeDist < 10) {
+      const needCastR =
+        ((inf.id + infectedAiTick) & 3) === 0 ||
+        nearestFoeDist < 8 ||
+        lastLosRaiderId.get(inf.id) !== nearestFoeRaider.id;
+      let hasLosR: boolean;
+      if (needCastR) {
+        const dxR = nearestFoeRaider.x - inf.x;
+        const dzR = nearestFoeRaider.z - inf.z;
+        const dyR = nearestFoeRaider.y + 1.4 - infEyeY;
+        const lenR = Math.sqrt(dxR * dxR + dyR * dyR + dzR * dzR) || 1;
+        const losR = world.raycast(inf.x, infEyeY, inf.z, dxR / lenR, dyR / lenR, dzR / lenR, Math.max(0.2, nearestFoeDist - 0.35), true);
+        hasLosR = !losR;
+        lastLosRaiderId.set(inf.id, nearestFoeRaider.id);
+        lastLosRaider.set(inf.id, hasLosR);
+      } else {
+        hasLosR = lastLosRaider.get(inf.id) ?? false;
+      }
+      if (hasLosR || nearestFoeDist < 10) {
         perceived = true;
         chaseTargetKind = 'raider';
         inf.targetX = nearestFoeRaider.x;
@@ -1157,12 +1198,24 @@ export function stepInfectedAI(
     }
 
     if (!perceived && nearestNpc && (!playerVulnerable || nearestNpcDist < distP * 0.85)) {
-      const dxN = nearestNpc.x - inf.x;
-      const dzN = nearestNpc.z - inf.z;
-      const dyN = nearestNpc.y + 1.4 - infEyeY;
-      const lenN = Math.hypot(dxN, dyN, dzN) || 1;
-      const losN = world.raycast(inf.x, infEyeY, inf.z, dxN / lenN, dyN / lenN, dzN / lenN, Math.max(0.2, nearestNpcDist - 0.35), true);
-      if (!losN) {
+      const needCastN =
+        ((inf.id + infectedAiTick) & 3) === 0 ||
+        nearestNpcDist < 8 ||
+        lastLosNpcId.get(inf.id) !== nearestNpc.id;
+      let hasLosN: boolean;
+      if (needCastN) {
+        const dxN = nearestNpc.x - inf.x;
+        const dzN = nearestNpc.z - inf.z;
+        const dyN = nearestNpc.y + 1.4 - infEyeY;
+        const lenN = Math.sqrt(dxN * dxN + dyN * dyN + dzN * dzN) || 1;
+        const losN = world.raycast(inf.x, infEyeY, inf.z, dxN / lenN, dyN / lenN, dzN / lenN, Math.max(0.2, nearestNpcDist - 0.35), true);
+        hasLosN = !losN;
+        lastLosNpcId.set(inf.id, nearestNpc.id);
+        lastLosNpc.set(inf.id, hasLosN);
+      } else {
+        hasLosN = lastLosNpc.get(inf.id) ?? false;
+      }
+      if (hasLosN) {
         perceived = true;
         chaseTargetKind = 'npc';
         inf.targetX = nearestNpc.x;
@@ -1195,18 +1248,31 @@ export function stepInfectedAI(
           : Math.max(2.2, Math.min(climate.visibilityM * 0.42, baseVis * activePlayer.stealthVisibility * fovMult));
 
       if (visRange > 0 && distP < visRange) {
-        const dirLen = Math.hypot(dxP, pEyeY - infEyeY, dzP) || 1;
-        const losHit = world.raycast(
-          inf.x,
-          infEyeY,
-          inf.z,
-          dxP / dirLen,
-          (pEyeY - infEyeY) / dirLen,
-          dzP / dirLen,
-          distP - 0.35,
-          true,
-        );
-        if (!losHit) {
+        const needCastP =
+          ((inf.id + infectedAiTick) & 3) === 0 ||
+          distP < 8 ||
+          (inf.state === 'chase' && ((inf.id + infectedAiTick) & 1) === 0) ||
+          !lastLosPlayer.has(inf.id);
+        let hasLosP: boolean;
+        if (needCastP) {
+          const dyP = pEyeY - infEyeY;
+          const dirLen = Math.sqrt(dxP * dxP + dyP * dyP + dzP * dzP) || 1;
+          const losHit = world.raycast(
+            inf.x,
+            infEyeY,
+            inf.z,
+            dxP / dirLen,
+            dyP / dirLen,
+            dzP / dirLen,
+            Math.max(0.2, distP - 0.35),
+            true,
+          );
+          hasLosP = !losHit;
+          lastLosPlayer.set(inf.id, hasLosP);
+        } else {
+          hasLosP = lastLosPlayer.get(inf.id) ?? false;
+        }
+        if (hasLosP) {
           perceived = true;
           chaseTargetKind = 'player';
           inf.targetX = activePlayer.x;
@@ -1216,10 +1282,12 @@ export function stepInfectedAI(
             inf.state = 'chase';
             // Cohesive horde & nearby peer alert spread
             for (const peer of infectedList) {
-              if (!peer.alive || peer.id === inf.id || peer.state === 'eat') continue;
+              if (!peer.alive || peer.id === inf.id || peer.state === 'eat' || peer.state !== 'idle') continue;
               const sameHorde = inf.hordeId !== undefined && peer.hordeId === inf.hordeId;
               const alertRange = sameHorde ? 16.5 : 8.5;
-              if (peer.state === 'idle' && Math.hypot(peer.x - inf.x, peer.z - inf.z) < alertRange) {
+              const pdx = peer.x - inf.x;
+              const pdz = peer.z - inf.z;
+              if (pdx * pdx + pdz * pdz < alertRange * alertRange) {
                 peer.state = sameHorde ? 'chase' : 'investigate';
                 peer.targetX = activePlayer.x;
                 peer.targetZ = activePlayer.z;
@@ -1256,8 +1324,9 @@ export function stepInfectedAI(
 
       if (!perceived && inf.state === 'idle') {
         for (const sc of scents) {
-          const dScent = Math.hypot(sc.x - inf.x, sc.z - inf.z);
-          if (dScent < 9 && sc.intensity > 0.15) {
+          const sdx = sc.x - inf.x;
+          const sdz = sc.z - inf.z;
+          if (sdx * sdx + sdz * sdz < 81 && sc.intensity > 0.15) {
             inf.targetX = sc.x;
             inf.targetZ = sc.z;
             inf.alertTimer = 4.5;
@@ -1313,7 +1382,7 @@ export function stepInfectedAI(
       inf.yaw = Math.atan2(strikeX - inf.x, strikeZ - inf.z);
       if (inf.attackWindupTimer <= 0) {
         let enteredEat = false;
-        if (nearestFoeRaider && Math.hypot(nearestFoeRaider.x - inf.x, nearestFoeRaider.z - inf.z) < 2.15) {
+        if (nearestFoeRaider && (nearestFoeRaider.x - inf.x) * (nearestFoeRaider.x - inf.x) + (nearestFoeRaider.z - inf.z) * (nearestFoeRaider.z - inf.z) < 4.6225) {
           nearestFoeRaider.hp = Math.max(0, nearestFoeRaider.hp - spec.meleeDamage);
           nearestFoeRaider.hitFlashTimer = 0.14;
           nearestFoeRaider.detectionMeter = 1.0;
@@ -1335,7 +1404,7 @@ export function stepInfectedAI(
         } else if (
           nearestNpc &&
           nearestNpc.alive !== false &&
-          Math.hypot(nearestNpc.x - inf.x, nearestNpc.z - inf.z) < 2.05
+          (nearestNpc.x - inf.x) * (nearestNpc.x - inf.x) + (nearestNpc.z - inf.z) * (nearestNpc.z - inf.z) < 4.2025
         ) {
           const prevHp = nearestNpc.hp ?? 120;
           nearestNpc.hp = Math.max(0, prevHp - spec.meleeDamage);
@@ -1355,7 +1424,7 @@ export function stepInfectedAI(
         } else if (
           nearestWildlife &&
           nearestWildlife.alive &&
-          Math.hypot(nearestWildlife.x - inf.x, nearestWildlife.z - inf.z) < 2.1
+          (nearestWildlife.x - inf.x) * (nearestWildlife.x - inf.x) + (nearestWildlife.z - inf.z) * (nearestWildlife.z - inf.z) < 4.41
         ) {
           nearestWildlife.hp = Math.max(0, nearestWildlife.hp - spec.meleeDamage * 1.45);
           nearestWildlife.hitFlashTimer = 0.16;
@@ -1492,8 +1561,9 @@ export function stepInfectedAI(
       if (other.id === inf.id || !other.alive) continue;
       const sx = inf.x - other.x;
       const sz = inf.z - other.z;
-      const sd = Math.hypot(sx, sz);
-      if (sd > 0.01 && sd < 1.15) {
+      const sd2 = sx * sx + sz * sz;
+      if (sd2 > 0.0001 && sd2 < 1.3225) {
+        const sd = Math.sqrt(sd2);
         const push = (1.15 - sd) / 1.15;
         sepX += (sx / sd) * push * 0.85;
         sepZ += (sz / sd) * push * 0.85;

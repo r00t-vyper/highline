@@ -20,6 +20,10 @@ interface RaiderVisualNode {
   hitMeshes: THREE.Mesh[];
   alertPip: THREE.Mesh;
   muzzleFlash: THREE.Mesh;
+  ownedTextures: THREE.CanvasTexture[];
+  ownedMaterials: THREE.Material[];
+  ownedGeos: THREE.BufferGeometry[];
+  lastFlash: boolean;
 }
 
 function createSeededRng(seed: number): () => number {
@@ -30,7 +34,14 @@ function createSeededRng(seed: number): () => number {
   };
 }
 
-function makeWorldBox(w: number, h: number, d: number, mat: THREE.Material | THREE.Material[]): THREE.Mesh {
+function makeWorldBox(
+  w: number,
+  h: number,
+  d: number,
+  mat: THREE.Material | THREE.Material[],
+  castShadow = false,
+  geoOut?: THREE.BufferGeometry[],
+): THREE.Mesh {
   const geo = new THREE.BoxGeometry(w, h, d);
   const uv = geo.attributes.uv as THREE.BufferAttribute;
   const scales: Array<[number, number]> = [
@@ -49,8 +60,9 @@ function makeWorldBox(w: number, h: number, d: number, mat: THREE.Material | THR
     }
   }
   uv.needsUpdate = true;
+  if (geoOut) geoOut.push(geo);
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true;
+  mesh.castShadow = castShadow;
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -170,23 +182,34 @@ function makeRaiderFaceTex(variant: number, seed: number): THREE.CanvasTexture {
 export class RaiderSceneRenderer {
   private readonly parentGroup = new THREE.Group();
   private readonly nodes = new Map<number, RaiderVisualNode>();
-  private readonly createdTextures: THREE.CanvasTexture[] = [];
-  private readonly createdMaterials: THREE.Material[] = [];
-  private readonly createdGeos: THREE.BufferGeometry[] = [];
+  private readonly activeIds = new Set<number>();
 
   constructor(scene: THREE.Scene) {
     scene.add(this.parentGroup);
   }
 
-  private trackMat<T extends THREE.Material>(m: T): T {
-    this.createdMaterials.push(m);
-    return m;
+  private disposeNode(node: RaiderVisualNode): void {
+    this.parentGroup.remove(node.root);
+    for (const t of node.ownedTextures) t.dispose();
+    for (const m of node.ownedMaterials) m.dispose();
+    for (const g of node.ownedGeos) g.dispose();
+    node.ownedTextures.length = 0;
+    node.ownedMaterials.length = 0;
+    node.ownedGeos.length = 0;
   }
 
   private buildNode(raiderId: number): RaiderVisualNode {
     const root = new THREE.Group();
     const bodyGroup = new THREE.Group();
     root.add(bodyGroup);
+
+    const ownedTextures: THREE.CanvasTexture[] = [];
+    const ownedMaterials: THREE.Material[] = [];
+    const ownedGeos: THREE.BufferGeometry[] = [];
+    const trackMat = <T extends THREE.Material>(m: T): T => {
+      ownedMaterials.push(m);
+      return m;
+    };
 
     const variant = Math.abs(raiderId) % 3;
     const seed = raiderId * 79 + 13;
@@ -204,48 +227,48 @@ export class RaiderSceneRenderer {
     const hoodTex = makeRaiderClothTex(variant === 1 ? 0x3a4234 : 0x2d2825, 0x1d1a18, seed + 6, 'canvas');
     const gunTex = makeRaiderClothTex(0x262a2e, 0x181a1c, seed + 7, 'canvas');
     const woodTex = makeRaiderClothTex(0x6e472a, 0x4a2e1a, seed + 8, 'leather');
-    this.createdTextures.push(coatTex, rigTex, pantsTex, bootTex, faceTex, hoodTex, gunTex, woodTex);
+    ownedTextures.push(coatTex, rigTex, pantsTex, bootTex, faceTex, hoodTex, gunTex, woodTex);
 
-    const coatMat = this.trackMat(new THREE.MeshStandardMaterial({ map: coatTex, roughness: 0.86 }));
-    const rigMat = this.trackMat(new THREE.MeshStandardMaterial({ map: rigTex, roughness: 0.8 }));
-    const pantsMat = this.trackMat(new THREE.MeshStandardMaterial({ map: pantsTex, roughness: 0.9 }));
-    const bootMat = this.trackMat(new THREE.MeshStandardMaterial({ map: bootTex, roughness: 0.88 }));
-    const faceMat = this.trackMat(new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.84 }));
-    const hoodMat = this.trackMat(new THREE.MeshStandardMaterial({ map: hoodTex, roughness: 0.9 }));
-    const gloveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0x2b2826, roughness: 0.88 }));
-    const gunMat = this.trackMat(new THREE.MeshStandardMaterial({ map: gunTex, roughness: 0.44, metalness: 0.65 }));
-    const woodMat = this.trackMat(new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.82 }));
-    const brassMat = this.trackMat(new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.4, metalness: 0.72 }));
+    const coatMat = trackMat(new THREE.MeshStandardMaterial({ map: coatTex, roughness: 0.86 }));
+    const rigMat = trackMat(new THREE.MeshStandardMaterial({ map: rigTex, roughness: 0.8 }));
+    const pantsMat = trackMat(new THREE.MeshStandardMaterial({ map: pantsTex, roughness: 0.9 }));
+    const bootMat = trackMat(new THREE.MeshStandardMaterial({ map: bootTex, roughness: 0.88 }));
+    const faceMat = trackMat(new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.84 }));
+    const hoodMat = trackMat(new THREE.MeshStandardMaterial({ map: hoodTex, roughness: 0.9 }));
+    const gloveMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2b2826, roughness: 0.88 }));
+    const gunMat = trackMat(new THREE.MeshStandardMaterial({ map: gunTex, roughness: 0.44, metalness: 0.65 }));
+    const woodMat = trackMat(new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.82 }));
+    const brassMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.4, metalness: 0.72 }));
 
     const hitMeshes: THREE.Mesh[] = [];
 
     // Torso + layered ballistic chest rig + mag pouches + belt + backpack!
-    const torso = makeWorldBox(0.42, 0.56, 0.24, coatMat);
+    const torso = makeWorldBox(0.42, 0.56, 0.24, coatMat, true, ownedGeos);
     torso.position.set(0, 1.07, 0);
     bodyGroup.add(torso);
     hitMeshes.push(torso);
 
-    const plateRig = makeWorldBox(0.36, 0.36, 0.28, rigMat);
+    const plateRig = makeWorldBox(0.36, 0.36, 0.28, rigMat, false, ownedGeos);
     plateRig.position.set(0, 1.12, 0.005);
     bodyGroup.add(plateRig);
 
     for (let p = -1; p <= 1; p++) {
-      const pouch = makeWorldBox(0.085, 0.13, 0.055, rigMat);
+      const pouch = makeWorldBox(0.085, 0.13, 0.055, rigMat, false, ownedGeos);
       pouch.position.set(p * 0.105, 1.01, 0.155);
       bodyGroup.add(pouch);
     }
 
-    const pack = makeWorldBox(0.30, 0.38, 0.15, rigMat);
+    const pack = makeWorldBox(0.30, 0.38, 0.15, rigMat, false, ownedGeos);
     pack.position.set(0, 1.12, -0.18);
     bodyGroup.add(pack);
 
-    const belt = makeWorldBox(0.44, 0.075, 0.265, bootMat);
+    const belt = makeWorldBox(0.44, 0.075, 0.265, bootMat, false, ownedGeos);
     belt.position.set(0, 0.81, 0);
     bodyGroup.add(belt);
 
     // Head with masked portrait + optional combat helmet or beanie cuff
     const headGeo = new THREE.BoxGeometry(0.25, 0.27, 0.25);
-    this.createdGeos.push(headGeo);
+    ownedGeos.push(headGeo);
     const head = new THREE.Mesh(headGeo, [hoodMat, hoodMat, hoodMat, hoodMat, faceMat, hoodMat]);
     head.position.set(0, 1.50, 0);
     head.castShadow = true;
@@ -254,12 +277,12 @@ export class RaiderSceneRenderer {
     hitMeshes.push(head);
 
     if (variant === 1) {
-      const helmet = makeWorldBox(0.29, 0.13, 0.29, hoodMat);
+      const helmet = makeWorldBox(0.29, 0.13, 0.29, hoodMat, false, ownedGeos);
       helmet.position.set(0, 1.61, -0.01);
       bodyGroup.add(helmet);
     } else if (variant === 2) {
       // Scavenger armored shoulder pauldron
-      const pauldron = makeWorldBox(0.18, 0.12, 0.19, rigMat);
+      const pauldron = makeWorldBox(0.18, 0.12, 0.19, rigMat, false, ownedGeos);
       pauldron.position.set(-0.29, 1.32, 0);
       bodyGroup.add(pauldron);
     }
@@ -267,9 +290,9 @@ export class RaiderSceneRenderer {
     // Articulated arms with tactical fingerless gloves
     const leftArm = new THREE.Group();
     leftArm.position.set(-0.28, 1.28, 0);
-    const lArmM = makeWorldBox(0.135, 0.42, 0.135, coatMat);
+    const lArmM = makeWorldBox(0.135, 0.42, 0.135, coatMat, false, ownedGeos);
     lArmM.position.set(0, -0.18, 0);
-    const lGlove = makeWorldBox(0.115, 0.12, 0.115, gloveMat);
+    const lGlove = makeWorldBox(0.115, 0.12, 0.115, gloveMat, false, ownedGeos);
     lGlove.position.set(0, -0.43, 0);
     leftArm.add(lArmM, lGlove);
     bodyGroup.add(leftArm);
@@ -277,30 +300,30 @@ export class RaiderSceneRenderer {
 
     const rightArm = new THREE.Group();
     rightArm.position.set(0.28, 1.28, 0);
-    const rArmM = makeWorldBox(0.135, 0.42, 0.135, coatMat);
+    const rArmM = makeWorldBox(0.135, 0.42, 0.135, coatMat, false, ownedGeos);
     rArmM.position.set(0, -0.18, 0);
-    const rGlove = makeWorldBox(0.115, 0.12, 0.115, gloveMat);
+    const rGlove = makeWorldBox(0.115, 0.12, 0.115, gloveMat, false, ownedGeos);
     rGlove.position.set(0, -0.43, 0);
     rightArm.add(rArmM, rGlove);
 
     // Detailed AKM / Frontier Rifle with curved mag, wooden furniture & muzzle flash
-    const receiver = makeWorldBox(0.056, 0.085, 0.24, gunMat);
+    const receiver = makeWorldBox(0.056, 0.085, 0.24, gunMat, false, ownedGeos);
     receiver.position.set(-0.04, -0.35, 0.10);
-    const barrel = makeWorldBox(0.036, 0.04, 0.48, gunMat);
+    const barrel = makeWorldBox(0.036, 0.04, 0.48, gunMat, false, ownedGeos);
     barrel.position.set(-0.04, -0.34, 0.44);
-    const handguard = makeWorldBox(0.05, 0.06, 0.22, woodMat);
+    const handguard = makeWorldBox(0.05, 0.06, 0.22, woodMat, false, ownedGeos);
     handguard.position.set(-0.04, -0.355, 0.30);
-    const mag = makeWorldBox(0.038, 0.16, 0.065, gunMat);
+    const mag = makeWorldBox(0.038, 0.16, 0.065, gunMat, false, ownedGeos);
     mag.position.set(-0.04, -0.45, 0.16);
     mag.rotation.x = 0.22;
-    const stock = makeWorldBox(0.052, 0.10, 0.25, woodMat);
+    const stock = makeWorldBox(0.052, 0.10, 0.25, woodMat, false, ownedGeos);
     stock.position.set(-0.04, -0.38, -0.12);
-    const slingRing = makeWorldBox(0.02, 0.02, 0.04, brassMat);
+    const slingRing = makeWorldBox(0.02, 0.02, 0.04, brassMat, false, ownedGeos);
     slingRing.position.set(-0.04, -0.39, 0.0);
     rightArm.add(receiver, barrel, handguard, mag, stock, slingRing);
 
-    const flashMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xffd27a }));
-    const muzzleFlash = makeWorldBox(0.12, 0.12, 0.18, flashMat);
+    const flashMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xffd27a }));
+    const muzzleFlash = makeWorldBox(0.12, 0.12, 0.18, flashMat, false, ownedGeos);
     muzzleFlash.position.set(-0.04, -0.34, 0.72);
     muzzleFlash.visible = false;
     rightArm.add(muzzleFlash);
@@ -311,11 +334,11 @@ export class RaiderSceneRenderer {
     const buildLeg = (sideX: number) => {
       const leg = new THREE.Group();
       leg.position.set(sideX, 0.78, 0);
-      const pants = makeWorldBox(0.165, 0.56, 0.165, pantsMat);
+      const pants = makeWorldBox(0.165, 0.56, 0.165, pantsMat, false, ownedGeos);
       pants.position.set(0, -0.28, 0);
-      const kneePad = makeWorldBox(0.175, 0.11, 0.06, rigMat);
+      const kneePad = makeWorldBox(0.175, 0.11, 0.06, rigMat, false, ownedGeos);
       kneePad.position.set(0, -0.34, 0.075);
-      const boot = makeWorldBox(0.175, 0.22, 0.22, bootMat);
+      const boot = makeWorldBox(0.175, 0.22, 0.22, bootMat, false, ownedGeos);
       boot.position.set(0, -0.67, 0.02);
       leg.add(pants, kneePad, boot);
       hitMeshes.push(pants);
@@ -327,10 +350,10 @@ export class RaiderSceneRenderer {
 
     // Soft grounded contact shadow disc beneath boots with polygonOffset (zero Z-fighting!)
     const shadowGeo = new THREE.CircleGeometry(0.28, 14);
-    this.createdGeos.push(shadowGeo);
+    ownedGeos.push(shadowGeo);
     const shadow = new THREE.Mesh(
       shadowGeo,
-      this.trackMat(
+      trackMat(
         new THREE.MeshBasicMaterial({
           color: 0x090b0d,
           transparent: true,
@@ -342,24 +365,39 @@ export class RaiderSceneRenderer {
         }),
       ),
     );
+    shadow.castShadow = false;
     shadow.rotation.x = -Math.PI * 0.5;
     shadow.position.set(0, 0.016, 0);
     root.add(shadow);
 
-    const pipMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xe6a23c }));
-    const alertPip = makeWorldBox(0.09, 0.24, 0.09, pipMat);
+    const pipMat = trackMat(new THREE.MeshBasicMaterial({ color: 0xe6a23c }));
+    const alertPip = makeWorldBox(0.09, 0.24, 0.09, pipMat, false, ownedGeos);
     alertPip.position.set(0, 1.96, 0);
     alertPip.visible = false;
     root.add(alertPip);
 
     this.parentGroup.add(root);
-    return { root, bodyGroup, leftArm, rightArm, leftLeg, rightLeg, hitMeshes, alertPip, muzzleFlash };
+    return {
+      root,
+      bodyGroup,
+      leftArm,
+      rightArm,
+      leftLeg,
+      rightLeg,
+      hitMeshes,
+      alertPip,
+      muzzleFlash,
+      ownedTextures,
+      ownedMaterials,
+      ownedGeos,
+      lastFlash: false,
+    };
   }
 
   sync(raiders: RaiderEntity[]): void {
-    const active = new Set<number>();
+    this.activeIds.clear();
     for (const r of raiders) {
-      active.add(r.id);
+      this.activeIds.add(r.id);
       let node = this.nodes.get(r.id);
       if (!node) {
         node = this.buildNode(r.id);
@@ -369,13 +407,16 @@ export class RaiderSceneRenderer {
       node.root.rotation.y = r.yaw;
 
       const flash = r.hitFlashTimer > 0;
-      for (const m of node.hitMeshes) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
-        for (const raw of mats) {
-          if ('emissive' in raw && raw.emissive && typeof (raw.emissive as THREE.Color).setHex === 'function') {
-            const mat = raw as THREE.MeshStandardMaterial;
-            mat.emissive.setHex(flash ? 0xf2e4d0 : 0x000000);
-            mat.emissiveIntensity = flash ? 0.65 : 0;
+      if (flash !== node.lastFlash) {
+        node.lastFlash = flash;
+        for (const m of node.hitMeshes) {
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const raw of mats) {
+            if ('emissive' in raw && raw.emissive && typeof (raw.emissive as THREE.Color).setHex === 'function') {
+              const mat = raw as THREE.MeshStandardMaterial;
+              mat.emissive.setHex(flash ? 0xf2e4d0 : 0x000000);
+              mat.emissiveIntensity = flash ? 0.65 : 0;
+            }
           }
         }
       }
@@ -397,7 +438,7 @@ export class RaiderSceneRenderer {
       node.bodyGroup.rotation.z = r.stumbleZone === 'limbs' ? stumble * 1.3 : 0;
       node.bodyGroup.position.y = inCover ? -0.32 : 0;
 
-      const spd = Math.hypot(r.vx, r.vz);
+      const spd = Math.sqrt(r.vx * r.vx + r.vz * r.vz);
       const s = Math.sin(r.stridePhase) * Math.min(1, spd / 1.9);
       node.leftLeg.rotation.x = (inCover ? -0.65 : 0) + s * 0.55;
       node.rightLeg.rotation.x = (inCover ? -0.55 : 0) - s * 0.55;
@@ -417,20 +458,18 @@ export class RaiderSceneRenderer {
     }
 
     for (const [id, node] of this.nodes.entries()) {
-      if (!active.has(id)) {
-        this.parentGroup.remove(node.root);
+      if (!this.activeIds.has(id)) {
+        this.disposeNode(node);
         this.nodes.delete(id);
       }
     }
   }
 
   dispose(): void {
-    for (const t of this.createdTextures) t.dispose();
-    for (const m of this.createdMaterials) m.dispose();
-    for (const g of this.createdGeos) g.dispose();
-    this.createdTextures.length = 0;
-    this.createdMaterials.length = 0;
-    this.createdGeos.length = 0;
+    for (const node of this.nodes.values()) {
+      this.disposeNode(node);
+    }
     this.nodes.clear();
+    this.activeIds.clear();
   }
 }

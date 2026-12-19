@@ -12,6 +12,9 @@ import { HalfVoxelWorld, SUBCHUNK_SIZE, VOXEL_SIZE } from '../sim/voxelWorld';
 
 interface DoorLeafNode {
   key: string;
+  vx: number;
+  vy: number;
+  vz: number;
   pivot: THREE.Group;
   style: 'pine' | 'iron' | 'vault';
   closedAngle: number;
@@ -64,6 +67,10 @@ function makeDoorTex(baseHex: number, trimHex: number, accentHex: number): THREE
 export class DoorSceneRenderer {
   readonly group = new THREE.Group();
   private readonly leaves = new Map<string, DoorLeafNode>();
+  private readonly activeIds = new Set<string>();
+  private scanTimer = 0;
+  private lastPlayerCx = NaN;
+  private lastPlayerCz = NaN;
   private readonly mats: Record<'pine' | 'iron' | 'vault', THREE.MeshStandardMaterial>;
   private readonly handleMat = new THREE.MeshStandardMaterial({ color: 0xcfa44e, roughness: 0.35, metalness: 0.72 });
   private readonly vaultWheelMat = new THREE.MeshStandardMaterial({ color: 0xb87638, roughness: 0.38, metalness: 0.78 });
@@ -108,169 +115,191 @@ export class DoorSceneRenderer {
    * Synchronizes hinged door leaves near loaded subchunks and smoothly animates open/close swing.
    */
   syncAndAnimate(world: HalfVoxelWorld, playerX: number, playerZ: number, dt: number): void {
-    const active = new Set<string>();
     const pCx = Math.floor(playerX / (SUBCHUNK_SIZE * VOXEL_SIZE));
     const pCz = Math.floor(playerZ / (SUBCHUNK_SIZE * VOXEL_SIZE));
     const scanChunkRadius = 4;
 
-    const isWallJamb = (vx: number, vy: number, vz: number): boolean => {
-      const id = world.getBlock(vx, vy, vz);
-      if (id === BLOCK_IDS.AIR) return false;
-      const tr = getBlockTrait(id);
-      return Boolean(tr && tr.isSolid && !tr.isDoor);
-    };
-    const isVaultDoorId = (id: number): boolean =>
-      id === BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED || id === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN;
+    this.scanTimer -= dt;
+    const shouldScan =
+      pCx !== this.lastPlayerCx ||
+      pCz !== this.lastPlayerCz ||
+      this.scanTimer <= 0 ||
+      dt <= 0;
 
-    // Scan columns around the player for door blocks (group vertical spans in each (vx, vz) column)
-    for (let cz = pCz - scanChunkRadius; cz <= pCz + scanChunkRadius; cz++) {
-      for (let cx = pCx - scanChunkRadius; cx <= pCx + scanChunkRadius; cx++) {
-        if (!world.isColumnGenerated(cx, cz)) continue;
-        for (let cy = 0; cy < 4; cy++) {
-          const sc = world.getSubchunk(cx, cy, cz);
-          if (!sc) continue;
-          for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
-            for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
-              for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
-                const id = sc.getBlock(lx, ly, lz);
-                if (id === BLOCK_IDS.AIR) continue;
-                const tr = getBlockTrait(id);
-                if (!tr?.isDoor) continue;
+    if (shouldScan) {
+      this.lastPlayerCx = pCx;
+      this.lastPlayerCz = pCz;
+      this.scanTimer = 1.0;
+      this.activeIds.clear();
 
-                const vx = cx * SUBCHUNK_SIZE + lx;
-                const vy = cy * SUBCHUNK_SIZE + ly;
-                const vz = cz * SUBCHUNK_SIZE + lz;
+      const isWallJamb = (vx: number, vy: number, vz: number): boolean => {
+        const id = world.getBlock(vx, vy, vz);
+        if (id === BLOCK_IDS.AIR) return false;
+        const tr = getBlockTrait(id);
+        return Boolean(tr && tr.isSolid && !tr.isDoor);
+      };
+      const isVaultDoorId = (id: number): boolean =>
+        id === BLOCK_IDS.VAULT_BLAST_DOOR_CLOSED || id === BLOCK_IDS.VAULT_BLAST_DOOR_OPEN;
 
-                // Only start a leaf assembly from the lowest door voxel in a contiguous column
-                if (vy > 0 && getBlockTrait(world.getBlock(vx, vy - 1, vz))?.isDoor) continue;
+      // Scan columns around the player for door blocks (group vertical spans in each (vx, vz) column)
+      for (let cz = pCz - scanChunkRadius; cz <= pCz + scanChunkRadius; cz++) {
+        for (let cx = pCx - scanChunkRadius; cx <= pCx + scanChunkRadius; cx++) {
+          if (!world.isColumnGenerated(cx, cz)) continue;
+          for (let cy = 0; cy < 4; cy++) {
+            const sc = world.getSubchunk(cx, cy, cz);
+            if (!sc) continue;
+            for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
+              for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
+                for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
+                  const id = sc.getBlock(lx, ly, lz);
+                  if (id === BLOCK_IDS.AIR) continue;
+                  const tr = getBlockTrait(id);
+                  if (!tr?.isDoor) continue;
 
-                let topVy = vy;
-                while (topVy + 1 < world.sizeY && getBlockTrait(world.getBlock(vx, topVy + 1, vz))?.isDoor) {
-                  topVy++;
-                }
+                  const vx = cx * SUBCHUNK_SIZE + lx;
+                  const vy = cy * SUBCHUNK_SIZE + ly;
+                  const vz = cz * SUBCHUNK_SIZE + lz;
 
-                const heightM = (topVy - vy + 1) * VOXEL_SIZE;
-                const style: 'pine' | 'iron' | 'vault' = isVaultDoorId(id)
-                  ? 'vault'
-                  : id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN
-                    ? 'iron'
-                    : 'pine';
-                const isOpen = Boolean(tr.doorOpen);
+                  // Only start a leaf assembly from the lowest door voxel in a contiguous column
+                  if (vy > 0 && getBlockTrait(world.getBlock(vx, vy - 1, vz))?.isDoor) continue;
 
-                const midVy = vy + Math.floor((topVy - vy) * 0.5);
-                // Detect 3-block wide vault blast doorway: skip center voxel and make 2 symmetrical 1.5-voxel leaves!
-                let leafWidthM = VOXEL_SIZE;
-                if (style === 'vault') {
-                  const vW = isVaultDoorId(world.getBlock(vx - 1, midVy, vz));
-                  const vE = isVaultDoorId(world.getBlock(vx + 1, midVy, vz));
-                  const vN = isVaultDoorId(world.getBlock(vx, midVy, vz - 1));
-                  const vS = isVaultDoorId(world.getBlock(vx, midVy, vz + 1));
-                  // Skip middle column when sandwiched by two vault door columns
-                  if ((vW && vE) || (vN && vS)) continue;
-                  // Outer column of a 3-wide vault blast door -> widen leaf to 1.5 voxels so twin leaves meet cleanly
-                  if (
-                    (vE && isVaultDoorId(world.getBlock(vx + 2, midVy, vz))) ||
-                    (vW && isVaultDoorId(world.getBlock(vx - 2, midVy, vz))) ||
-                    (vS && isVaultDoorId(world.getBlock(vx, midVy, vz + 2))) ||
-                    (vN && isVaultDoorId(world.getBlock(vx, midVy, vz - 2)))
-                  ) {
-                    leafWidthM = VOXEL_SIZE * 1.5;
+                  let topVy = vy;
+                  while (topVy + 1 < world.sizeY && getBlockTrait(world.getBlock(vx, topVy + 1, vz))?.isDoor) {
+                    topVy++;
                   }
-                }
 
-                // Determine jamb hinge orientation cleanly across mid-door height
-                const wallW = isWallJamb(vx - 1, midVy, vz);
-                const wallE = isWallJamb(vx + 1, midVy, vz);
-                const wallN = isWallJamb(vx, midVy, vz - 1);
-                const wallS = isWallJamb(vx, midVy, vz + 1);
+                  const heightM = (topVy - vy + 1) * VOXEL_SIZE;
+                  const style: 'pine' | 'iron' | 'vault' = isVaultDoorId(id)
+                    ? 'vault'
+                    : id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN
+                      ? 'iron'
+                      : 'pine';
+                  const isOpen = Boolean(tr.doorOpen);
 
-                let hingeX = vx * VOXEL_SIZE;
-                const hingeY = vy * VOXEL_SIZE;
-                let hingeZ = (vz + 0.5) * VOXEL_SIZE;
-                let closedAngle = 0;
-                let swingSign = -1; // -1 or +1 * ~88 degrees
+                  const midVy = vy + Math.floor((topVy - vy) * 0.5);
+                  // Detect 3-block wide vault blast doorway: skip center voxel and make 2 symmetrical 1.5-voxel leaves!
+                  let leafWidthM = VOXEL_SIZE;
+                  if (style === 'vault') {
+                    const vW = isVaultDoorId(world.getBlock(vx - 1, midVy, vz));
+                    const vE = isVaultDoorId(world.getBlock(vx + 1, midVy, vz));
+                    const vN = isVaultDoorId(world.getBlock(vx, midVy, vz - 1));
+                    const vS = isVaultDoorId(world.getBlock(vx, midVy, vz + 1));
+                    // Skip middle column when sandwiched by two vault door columns
+                    if ((vW && vE) || (vN && vS)) continue;
+                    // Outer column of a 3-wide vault blast door -> widen leaf to 1.5 voxels so twin leaves meet cleanly
+                    if (
+                      (vE && isVaultDoorId(world.getBlock(vx + 2, midVy, vz))) ||
+                      (vW && isVaultDoorId(world.getBlock(vx - 2, midVy, vz))) ||
+                      (vS && isVaultDoorId(world.getBlock(vx, midVy, vz + 2))) ||
+                      (vN && isVaultDoorId(world.getBlock(vx, midVy, vz - 2)))
+                    ) {
+                      leafWidthM = VOXEL_SIZE * 1.5;
+                    }
+                  }
 
-                if (wallE && !wallW) {
-                  // Right-hand leaf: hinge on EAST jamb, leaf extends -X (angle = Math.PI) when closed
-                  hingeX = (vx + 1) * VOXEL_SIZE;
-                  hingeZ = (vz + 0.5) * VOXEL_SIZE;
-                  closedAngle = Math.PI;
-                  swingSign = -1;
-                } else if (wallW && !wallE) {
-                  // Left-hand leaf: hinge on WEST jamb, leaf extends +X (angle = 0) when closed
-                  hingeX = vx * VOXEL_SIZE;
-                  hingeZ = (vz + 0.5) * VOXEL_SIZE;
-                  closedAngle = 0;
-                  swingSign = 1;
-                } else if (wallS && !wallN) {
-                  // South jamb on E/W doorway: hinge on SOUTH jamb, leaf extends -Z (angle = Math.PI/2)
-                  hingeX = (vx + 0.5) * VOXEL_SIZE;
-                  hingeZ = (vz + 1) * VOXEL_SIZE;
-                  closedAngle = Math.PI * 0.5;
-                  swingSign = 1;
-                } else if (wallN && !wallS) {
-                  // North jamb on E/W doorway: hinge on NORTH jamb, leaf extends +Z (angle = -Math.PI/2)
-                  hingeX = (vx + 0.5) * VOXEL_SIZE;
-                  hingeZ = vz * VOXEL_SIZE;
-                  closedAngle = -Math.PI * 0.5;
-                  swingSign = -1;
-                } else {
-                  const doorW = Boolean(getBlockTrait(world.getBlock(vx - 1, midVy, vz))?.isDoor);
-                  const doorE = Boolean(getBlockTrait(world.getBlock(vx + 1, midVy, vz))?.isDoor);
-                  const doorN = Boolean(getBlockTrait(world.getBlock(vx, midVy, vz - 1))?.isDoor);
-                  const doorS = Boolean(getBlockTrait(world.getBlock(vx, midVy, vz + 1))?.isDoor);
-                  if (doorN || doorS) {
-                    hingeX = (vx + 0.5) * VOXEL_SIZE;
-                    hingeZ = doorS ? vz * VOXEL_SIZE : (vz + 1) * VOXEL_SIZE;
-                    closedAngle = doorS ? -Math.PI * 0.5 : Math.PI * 0.5;
-                    swingSign = doorS ? -1 : 1;
-                  } else {
-                    hingeX = doorE ? vx * VOXEL_SIZE : (vx + 1) * VOXEL_SIZE;
+                  // Determine jamb hinge orientation cleanly across mid-door height
+                  const wallW = isWallJamb(vx - 1, midVy, vz);
+                  const wallE = isWallJamb(vx + 1, midVy, vz);
+                  const wallN = isWallJamb(vx, midVy, vz - 1);
+                  const wallS = isWallJamb(vx, midVy, vz + 1);
+
+                  let hingeX = vx * VOXEL_SIZE;
+                  const hingeY = vy * VOXEL_SIZE;
+                  let hingeZ = (vz + 0.5) * VOXEL_SIZE;
+                  let closedAngle = 0;
+                  let swingSign = -1; // -1 or +1 * ~88 degrees
+
+                  if (wallE && !wallW) {
+                    // Right-hand leaf: hinge on EAST jamb, leaf extends -X (angle = Math.PI) when closed
+                    hingeX = (vx + 1) * VOXEL_SIZE;
                     hingeZ = (vz + 0.5) * VOXEL_SIZE;
-                    closedAngle = doorE ? 0 : Math.PI;
-                    swingSign = doorE ? 1 : -1;
+                    closedAngle = Math.PI;
+                    swingSign = -1;
+                  } else if (wallW && !wallE) {
+                    // Left-hand leaf: hinge on WEST jamb, leaf extends +X (angle = 0) when closed
+                    hingeX = vx * VOXEL_SIZE;
+                    hingeZ = (vz + 0.5) * VOXEL_SIZE;
+                    closedAngle = 0;
+                    swingSign = 1;
+                  } else if (wallS && !wallN) {
+                    // South jamb on E/W doorway: hinge on SOUTH jamb, leaf extends -Z (angle = Math.PI/2)
+                    hingeX = (vx + 0.5) * VOXEL_SIZE;
+                    hingeZ = (vz + 1) * VOXEL_SIZE;
+                    closedAngle = Math.PI * 0.5;
+                    swingSign = 1;
+                  } else if (wallN && !wallS) {
+                    // North jamb on E/W doorway: hinge on NORTH jamb, leaf extends +Z (angle = -Math.PI/2)
+                    hingeX = (vx + 0.5) * VOXEL_SIZE;
+                    hingeZ = vz * VOXEL_SIZE;
+                    closedAngle = -Math.PI * 0.5;
+                    swingSign = -1;
+                  } else {
+                    const doorW = Boolean(getBlockTrait(world.getBlock(vx - 1, midVy, vz))?.isDoor);
+                    const doorE = Boolean(getBlockTrait(world.getBlock(vx + 1, midVy, vz))?.isDoor);
+                    const doorN = Boolean(getBlockTrait(world.getBlock(vx, midVy, vz - 1))?.isDoor);
+                    const doorS = Boolean(getBlockTrait(world.getBlock(vx, midVy, vz + 1))?.isDoor);
+                    if (doorN || doorS) {
+                      hingeX = (vx + 0.5) * VOXEL_SIZE;
+                      hingeZ = doorS ? vz * VOXEL_SIZE : (vz + 1) * VOXEL_SIZE;
+                      closedAngle = doorS ? -Math.PI * 0.5 : Math.PI * 0.5;
+                      swingSign = doorS ? -1 : 1;
+                    } else {
+                      hingeX = doorE ? vx * VOXEL_SIZE : (vx + 1) * VOXEL_SIZE;
+                      hingeZ = (vz + 0.5) * VOXEL_SIZE;
+                      closedAngle = doorE ? 0 : Math.PI;
+                      swingSign = doorE ? 1 : -1;
+                    }
                   }
-                }
 
-                const openAngle = closedAngle + swingSign * (Math.PI * 0.48);
-                const key = `${vx},${vy},${vz}:${style}:${topVy - vy + 1}:${Math.round(leafWidthM * 100)}`;
-                active.add(key);
+                  const openAngle = closedAngle + swingSign * (Math.PI * 0.48);
+                  const key = `${vx},${vy},${vz}:${style}:${topVy - vy + 1}:${Math.round(leafWidthM * 100)}`;
+                  this.activeIds.add(key);
 
-                let node = this.leaves.get(key);
-                if (!node) {
-                  const pivot = this.createLeafMesh(style, heightM, leafWidthM);
-                  pivot.position.set(hingeX, hingeY, hingeZ);
-                  pivot.rotation.y = isOpen ? openAngle : closedAngle;
-                  this.group.add(pivot);
-                  node = {
-                    key,
-                    pivot,
-                    style,
-                    closedAngle,
-                    openAngle,
-                    currentAngle: isOpen ? openAngle : closedAngle,
-                    targetOpen: isOpen,
-                  };
-                  this.leaves.set(key, node);
-                } else {
-                  node.pivot.position.set(hingeX, hingeY, hingeZ);
-                  node.closedAngle = closedAngle;
-                  node.openAngle = openAngle;
-                  node.targetOpen = isOpen;
+                  let node = this.leaves.get(key);
+                  if (!node) {
+                    const pivot = this.createLeafMesh(style, heightM, leafWidthM);
+                    pivot.position.set(hingeX, hingeY, hingeZ);
+                    pivot.rotation.y = isOpen ? openAngle : closedAngle;
+                    this.group.add(pivot);
+                    node = {
+                      key,
+                      vx,
+                      vy,
+                      vz,
+                      pivot,
+                      style,
+                      closedAngle,
+                      openAngle,
+                      currentAngle: isOpen ? openAngle : closedAngle,
+                      targetOpen: isOpen,
+                    };
+                    this.leaves.set(key, node);
+                  } else {
+                    node.pivot.position.set(hingeX, hingeY, hingeZ);
+                    node.closedAngle = closedAngle;
+                    node.openAngle = openAngle;
+                    node.targetOpen = isOpen;
+                  }
                 }
               }
             }
           }
         }
       }
+
+      for (const [key, node] of this.leaves.entries()) {
+        if (!this.activeIds.has(key)) {
+          this.group.remove(node.pivot);
+          this.leaves.delete(key);
+        }
+      }
     }
 
-    const blend = 1 - Math.exp(-10.5 * Math.min(0.08, dt));
-    for (const [key, node] of this.leaves.entries()) {
-      if (!active.has(key)) {
-        this.group.remove(node.pivot);
-        this.leaves.delete(key);
-        continue;
+    const blend = 1 - Math.exp(-10.5 * Math.min(0.08, Math.max(0, dt)));
+    for (const node of this.leaves.values()) {
+      const tr = getBlockTrait(world.getBlock(node.vx, node.vy, node.vz));
+      if (tr?.isDoor) {
+        node.targetOpen = Boolean(tr.doorOpen);
       }
       const target = node.targetOpen ? node.openAngle : node.closedAngle;
       node.currentAngle += (target - node.currentAngle) * blend;
@@ -282,7 +311,12 @@ export class DoorSceneRenderer {
     this.unitBox.dispose();
     this.handleMat.dispose();
     this.vaultWheelMat.dispose();
-    for (const m of Object.values(this.mats)) m.dispose();
+    for (const m of Object.values(this.mats)) {
+      m.map?.dispose();
+      m.dispose();
+    }
     this.leaves.clear();
+    this.activeIds.clear();
+    this.group.parent?.remove(this.group);
   }
 }

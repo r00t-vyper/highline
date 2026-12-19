@@ -66,6 +66,10 @@ const RAIDER_NAMES = [
 ];
 
 let nextRaiderId = 1;
+let raiderAiTick = 0;
+const raiderLastLosPlayer = new Map<number, boolean>();
+const raiderLastLosInfId = new Map<number, number>();
+const raiderLastLosInfVisible = new Map<number, boolean>();
 
 export function spawnRaidersAtCamps(
   world: HalfVoxelWorld,
@@ -138,14 +142,17 @@ export function notifyRaidersOfGunshot(
   suppressed: boolean,
 ): number {
   const hearRadiusM = suppressed ? 12.0 : 30.0 * VOXEL_SIZE * 2.0; // 30m loud / 30 full blocks
+  const hearRadiusM2 = hearRadiusM * hearRadiusM;
   let alerted = 0;
   for (const r of raiders) {
     if (!r.alive) continue;
-    const dist = Math.hypot(r.x - shotX, r.z - shotZ);
-    if (dist <= hearRadiusM) {
+    const dx = r.x - shotX;
+    const dz = r.z - shotZ;
+    const dist2 = dx * dx + dz * dz;
+    if (dist2 <= hearRadiusM2) {
       r.targetX = shotX;
       r.targetZ = shotZ;
-      r.detectionMeter = Math.min(1, r.detectionMeter + (dist < 15 ? 0.78 : 0.48));
+      r.detectionMeter = Math.min(1, r.detectionMeter + (dist2 < 225 ? 0.78 : 0.48));
       r.alertTimer = Math.max(r.alertTimer, 14);
       r.state = r.detectionMeter >= 0.95 ? 'combat' : 'investigate';
       alerted++;
@@ -268,6 +275,7 @@ export function stepRaidersAI(
   detectionArcs: RaiderDetectionArc[];
   speechEvents: RaiderSpeechEvent[];
 } {
+  raiderAiTick = (raiderAiTick + 1) | 0;
   let maxDetectionMeter = 0;
   const shots: RaiderShotEvent[] = [];
   const detectionArcs: RaiderDetectionArc[] = [];
@@ -288,6 +296,11 @@ export function stepRaidersAI(
 
     if (!r.alive) {
       if (r.koTimer < 1) r.koTimer = Math.min(1, r.koTimer + dt * 2.1);
+      if (raiderLastLosPlayer.has(r.id)) {
+        raiderLastLosPlayer.delete(r.id);
+        raiderLastLosInfId.delete(r.id);
+        raiderLastLosInfVisible.delete(r.id);
+      }
       continue;
     }
 
@@ -299,13 +312,15 @@ export function stepRaidersAI(
 
     let activePlayer = player;
     if (allCandidatePlayers.length > 1) {
-      let bestPScore = Infinity;
+      let bestPScore2 = Infinity;
       for (const cp of allCandidatePlayers) {
         if (!cp.bio.alive) continue;
-        const dp = Math.hypot(cp.x - r.x, cp.z - r.z);
-        const eff = dp / Math.max(0.4, cp.stealthVisibility || 1);
-        if (eff < bestPScore) {
-          bestPScore = eff;
+        const cdx = cp.x - r.x;
+        const cdz = cp.z - r.z;
+        const invVis = 1 / Math.max(0.4, cp.stealthVisibility || 1);
+        const eff2 = (cdx * cdx + cdz * cdz) * invVis * invVis;
+        if (eff2 < bestPScore2) {
+          bestPScore2 = eff2;
           activePlayer = cp;
         }
       }
@@ -313,12 +328,13 @@ export function stepRaidersAI(
 
     const dxP = activePlayer.x - r.x;
     const dzP = activePlayer.z - r.z;
-    const distP = Math.hypot(dxP, dzP);
+    const distP2 = dxP * dxP + dzP * dzP;
+    const distP = Math.sqrt(distP2);
     const dyP = activePlayer.y + activePlayer.eyeHeight - (r.y + 1.52);
 
     // 1. Realistic Stealth Perception (<= 22m daylight FOV Cone + Close Proximity + Voxel LOS)
     let hasClearLosPlayer = false;
-    if (playerVulnerable && activePlayer.bio.alive && distP <= 22) {
+    if (playerVulnerable && activePlayer.bio.alive && distP2 <= 484) {
       const fwdX = Math.sin(r.yaw);
       const fwdZ = Math.cos(r.yaw);
       const cosFov = distP > 0.05 ? (dxP * fwdX + dzP * fwdZ) / distP : 1;
@@ -326,18 +342,30 @@ export function stepRaidersAI(
       const inFov = cosFov >= 0.48 || distP < proxRadius || (r.state === 'combat' && cosFov >= -0.2);
 
       if (inFov) {
-        const len = Math.hypot(dxP, dyP, dzP) || 1;
-        const losHit = world.raycast(
-          r.x,
-          r.y + 1.52,
-          r.z,
-          dxP / len,
-          dyP / len,
-          dzP / len,
-          Math.max(0.2, distP - 0.35),
-          true,
-        );
-        hasClearLosPlayer = !losHit;
+        const shouldCastPlayerLos =
+          r.state === 'combat' ||
+          distP <= 6 ||
+          ((r.id + raiderAiTick) & 1) === 0 ||
+          !raiderLastLosPlayer.has(r.id);
+        if (shouldCastPlayerLos) {
+          const len = Math.sqrt(dxP * dxP + dyP * dyP + dzP * dzP) || 1;
+          const losHit = world.raycast(
+            r.x,
+            r.y + 1.52,
+            r.z,
+            dxP / len,
+            dyP / len,
+            dzP / len,
+            Math.max(0.2, distP - 0.35),
+            true,
+          );
+          hasClearLosPlayer = !losHit;
+          raiderLastLosPlayer.set(r.id, hasClearLosPlayer);
+        } else {
+          hasClearLosPlayer = raiderLastLosPlayer.get(r.id) ?? false;
+        }
+      } else {
+        raiderLastLosPlayer.set(r.id, false);
       }
 
       if (hasClearLosPlayer) {
@@ -352,7 +380,10 @@ export function stepRaidersAI(
           r.alertTimer = 14;
           // Squad callout alerts nearby raiders in the same camp
           for (const mate of raiders) {
-            if (mate.alive && mate.id !== r.id && Math.hypot(mate.x - r.x, mate.z - r.z) < 16) {
+            if (!mate.alive || mate.id === r.id) continue;
+            const mdx = mate.x - r.x;
+            const mdz = mate.z - r.z;
+            if (mdx * mdx + mdz * mdz < 256) {
               mate.detectionMeter = Math.max(mate.detectionMeter, 0.55);
               mate.targetX = activePlayer.x;
               mate.targetZ = activePlayer.z;
@@ -371,8 +402,10 @@ export function stepRaidersAI(
     } else if (!playerVulnerable) {
       // Creative mode: raiders completely ignore the player
       r.detectionMeter = 0;
+      raiderLastLosPlayer.set(r.id, false);
     } else {
       r.detectionMeter = Math.max(0, r.detectionMeter - 0.36 * dt);
+      raiderLastLosPlayer.set(r.id, false);
     }
 
     // Relative bearing angle for Far Cry-style directional detection arc & spatial chatter
@@ -426,33 +459,61 @@ export function stepRaidersAI(
 
     // 2. Scan nearby Zombies & Armed Townsfolk for Mutual Faction Combat
     let nearestInf: InfectedEntity | null = null;
-    let nearestInfDist = Infinity;
+    let nearestInfDist2 = 576; // 24m^2
     for (const inf of infected) {
       if (!inf.alive) continue;
-      const d = Math.hypot(inf.x - r.x, inf.z - r.z);
-      if (d <= 24 && d < nearestInfDist) {
-        const eyeY = r.y + 1.48;
-        const tx = inf.x - r.x;
-        const ty = inf.y + (inf.archetype === 'crawler' ? 0.35 : 1.2) - eyeY;
-        const tz = inf.z - r.z;
-        const len = Math.hypot(tx, ty, tz) || 1;
-        const blk = world.raycast(r.x, eyeY, r.z, tx / len, ty / len, tz / len, Math.max(0.2, d - 0.35), true);
-        if (!blk) {
-          nearestInfDist = d;
-          nearestInf = inf;
-        }
+      const idx = inf.x - r.x;
+      const idz = inf.z - r.z;
+      const d2 = idx * idx + idz * idz;
+      if (d2 <= nearestInfDist2) {
+        nearestInfDist2 = d2;
+        nearestInf = inf;
       }
+    }
+    let nearestInfDist = Infinity;
+    if (nearestInf) {
+      const candDist = Math.sqrt(nearestInfDist2);
+      const cachedInfId = raiderLastLosInfId.get(r.id);
+      const shouldCastInfLos =
+        cachedInfId !== nearestInf.id ||
+        candDist < 9.5 ||
+        ((r.id + raiderAiTick) & 3) === 0;
+      let infVisible: boolean;
+      if (shouldCastInfLos) {
+        const eyeY = r.y + 1.48;
+        const tx = nearestInf.x - r.x;
+        const ty = nearestInf.y + (nearestInf.archetype === 'crawler' ? 0.35 : 1.2) - eyeY;
+        const tz = nearestInf.z - r.z;
+        const len = Math.sqrt(tx * tx + ty * ty + tz * tz) || 1;
+        const blk = world.raycast(r.x, eyeY, r.z, tx / len, ty / len, tz / len, Math.max(0.2, candDist - 0.35), true);
+        infVisible = !blk;
+        raiderLastLosInfId.set(r.id, nearestInf.id);
+        raiderLastLosInfVisible.set(r.id, infVisible);
+      } else {
+        infVisible = raiderLastLosInfVisible.get(r.id) ?? false;
+      }
+      if (infVisible) {
+        nearestInfDist = candDist;
+      } else {
+        nearestInf = null;
+      }
+    } else {
+      raiderLastLosInfId.delete(r.id);
+      raiderLastLosInfVisible.delete(r.id);
     }
 
     let nearestNpc: RaiderNpcTarget | null = null;
-    let nearestNpcDist = Infinity;
+    let nearestNpcDist2 = 576; // 24m^2
     for (const npc of npcs) {
-      const d = Math.hypot(npc.x - r.x, npc.z - r.z);
-      if (d <= 24 && d < nearestNpcDist) {
-        nearestNpcDist = d;
+      const ndx = npc.x - r.x;
+      const ndz = npc.z - r.z;
+      const d2 = ndx * ndx + ndz * ndz;
+      if (d2 <= nearestNpcDist2) {
+        nearestNpcDist2 = d2;
         nearestNpc = npc;
       }
     }
+    const nearestNpcDist = nearestNpc ? Math.sqrt(nearestNpcDist2) : Infinity;
 
     // Target priority: zombie pushing close (< 9m) OR spotted player OR visible zombie/NPC
     let aimTargetKind: 'none' | 'player' | 'infected' | 'npc' = 'none';
@@ -707,4 +768,3 @@ export function stepRaidersAI(
 
   return { maxDetectionMeter, shots, detectionArcs, speechEvents };
 }
-

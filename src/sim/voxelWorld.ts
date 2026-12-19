@@ -352,8 +352,9 @@ export class HalfVoxelWorld {
    */
   evictDistantColumns(centerCx: number, centerCz: number, unloadRadiusChunks: number): number[] {
     const removedKeys: number[] = [];
+    const evictedCols = new Set<string>();
     const maxDistSq = unloadRadiusChunks * unloadRadiusChunks;
-    for (const ck of Array.from(this.generatedColumns)) {
+    for (const ck of this.generatedColumns) {
       if (this.modifiedColumns.has(ck) || this.pinnedColumns.has(ck)) continue;
       const comma = ck.indexOf(',');
       const cx = parseInt(ck.slice(0, comma), 10);
@@ -362,12 +363,47 @@ export class HalfVoxelWorld {
       const dz = cz - centerCz;
       if (dx * dx + dz * dz > maxDistSq) {
         this.generatedColumns.delete(ck);
+        evictedCols.add(ck);
         for (let cy = 0; cy < CHUNKS_Y; cy++) {
           const id = chunkId(cx, cy, cz);
           if (this.chunkMap.delete(id)) {
             removedKeys.push(id);
           }
           this.dirtyKeys.delete(id);
+        }
+      }
+    }
+    if (evictedCols.size > 0) {
+      for (let i = this.campfireVoxels.length - 1; i >= 0; i--) {
+        const e = this.campfireVoxels[i];
+        if (!evictedCols.has(colKey(div16(e.vx), div16(e.vz)))) continue;
+        this.campfireIndexMap.delete(packedVoxelKey(e.vx, e.vy, e.vz));
+        const lastIdx = this.campfireVoxels.length - 1;
+        if (i !== lastIdx) {
+          const moved = this.campfireVoxels[lastIdx];
+          this.campfireVoxels[i] = moved;
+          this.campfireIndexMap.set(packedVoxelKey(moved.vx, moved.vy, moved.vz), i);
+        }
+        this.campfireVoxels.pop();
+      }
+      for (let i = this.radiationSources.length - 1; i >= 0; i--) {
+        const e = this.radiationSources[i];
+        if (!evictedCols.has(colKey(div16(e.vx), div16(e.vz)))) continue;
+        this.radiationIndexMap.delete(packedVoxelKey(e.vx, e.vy, e.vz));
+        const lastIdx = this.radiationSources.length - 1;
+        if (i !== lastIdx) {
+          const moved = this.radiationSources[lastIdx];
+          this.radiationSources[i] = moved;
+          this.radiationIndexMap.set(packedVoxelKey(moved.vx, moved.vy, moved.vz), i);
+        }
+        this.radiationSources.pop();
+      }
+      for (const key of this.blockFacings.keys()) {
+        const q = Math.floor(key / 256);
+        const vz = (q % 4194304) - VOXEL_BIAS;
+        const vx = Math.floor(q / 4194304) - VOXEL_BIAS;
+        if (evictedCols.has(colKey(div16(vx), div16(vz)))) {
+          this.blockFacings.delete(key);
         }
       }
     }
@@ -624,13 +660,12 @@ export class HalfVoxelWorld {
    * when a tree log is chopped down so tree leaves NEVER float in midair!
    */
   collapseUnsupportedTreeLeaves(cx: number, cy: number, cz: number): number {
-    const vKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
     let removed = 0;
 
     // 1. Check if upper trunk directly above (cx, cy, cz) has lost ground support; if so, fell floating trunk logs too!
     const isLogGrounded = (sx: number, sy: number, sz: number): boolean => {
       const q: Array<[number, number, number]> = [[sx, sy, sz]];
-      const seen = new Set<string>([vKey(sx, sy, sz)]);
+      const seen = new Set<number>([packedVoxelKey(sx, sy, sz)]);
       let head = 0;
       while (head < q.length && head < 280) {
         const [x, y, z] = q[head++];
@@ -645,7 +680,7 @@ export class HalfVoxelWorld {
           const ny = y + dy;
           const nz = z + dz;
           if (!this.inBounds(nx, ny, nz)) continue;
-          const k = vKey(nx, ny, nz);
+          const k = packedVoxelKey(nx, ny, nz);
           if (seen.has(k)) continue;
           const ntr = getBlockTrait(this.getBlock(nx, ny, nz));
           if (ntr?.isTreeLog) {
@@ -660,7 +695,7 @@ export class HalfVoxelWorld {
     const aboveTr = getBlockTrait(this.getBlock(cx, cy + 1, cz));
     if (aboveTr?.isTreeLog && !isLogGrounded(cx, cy + 1, cz)) {
       const q: Array<[number, number, number]> = [[cx, cy + 1, cz]];
-      const seen = new Set<string>([vKey(cx, cy + 1, cz)]);
+      const seen = new Set<number>([packedVoxelKey(cx, cy + 1, cz)]);
       let head = 0;
       while (head < q.length && head < 220) {
         const [x, y, z] = q[head++];
@@ -672,7 +707,7 @@ export class HalfVoxelWorld {
               const nx = x + dx;
               const ny = y + dy;
               const nz = z + dz;
-              const k = vKey(nx, ny, nz);
+              const k = packedVoxelKey(nx, ny, nz);
               if (seen.has(k) || !this.inBounds(nx, ny, nz)) continue;
               if (getBlockTrait(this.getBlock(nx, ny, nz))?.isTreeLog) {
                 seen.add(k);
@@ -687,7 +722,7 @@ export class HalfVoxelWorld {
     // 2. Immediately clear orphaned tree leaves within canopy reach of the felled trunk!
     const isConnectedToLog = (sx: number, sy: number, sz: number): boolean => {
       const q: Array<[number, number, number, number]> = [[sx, sy, sz, 0]];
-      const seen = new Set<string>([vKey(sx, sy, sz)]);
+      const seen = new Set<number>([packedVoxelKey(sx, sy, sz)]);
       let head = 0;
       while (head < q.length) {
         const [x, y, z, dist] = q[head++];
@@ -700,7 +735,7 @@ export class HalfVoxelWorld {
           const ny = y + dy;
           const nz = z + dz;
           if (!this.inBounds(nx, ny, nz)) continue;
-          const k = vKey(nx, ny, nz);
+          const k = packedVoxelKey(nx, ny, nz);
           if (seen.has(k)) continue;
           const ntr = getBlockTrait(this.getBlock(nx, ny, nz));
           if (ntr?.isTreeLog) return true;
@@ -804,12 +839,11 @@ export class HalfVoxelWorld {
   }
 
   queueOrphanLeavesAround(cx: number, cy: number, cz: number): void {
-    const visited = new Set<string>();
-    const vKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
+    const visited = new Set<number>();
 
     const isConnectedToLog = (sx: number, sy: number, sz: number): boolean => {
       const q: Array<[number, number, number, number]> = [[sx, sy, sz, 0]];
-      const seen = new Set<string>([vKey(sx, sy, sz)]);
+      const seen = new Set<number>([packedVoxelKey(sx, sy, sz)]);
       let head = 0;
       while (head < q.length) {
         const [x, y, z, dist] = q[head++];
@@ -822,7 +856,7 @@ export class HalfVoxelWorld {
           const ny = y + dy;
           const nz = z + dz;
           if (!this.inBounds(nx, ny, nz)) continue;
-          const k = vKey(nx, ny, nz);
+          const k = packedVoxelKey(nx, ny, nz);
           if (seen.has(k)) continue;
           const nb = this.getBlock(nx, ny, nz);
           const ntr = getBlockTrait(nb);
@@ -843,7 +877,7 @@ export class HalfVoxelWorld {
           const vy = cy + dy;
           const vz = cz + dz;
           if (!this.inBounds(vx, vy, vz)) continue;
-          const k = vKey(vx, vy, vz);
+          const k = packedVoxelKey(vx, vy, vz);
           if (visited.has(k)) continue;
           const bId = this.getBlock(vx, vy, vz);
           const tr = getBlockTrait(bId);
@@ -1258,10 +1292,10 @@ export function collectConnectedDoorVoxels(
   const family = getDoorFamily(startId);
   if (!family) return [];
 
-  const visited = new Set<string>();
+  const visited = new Set<number>();
   const queue: Array<[number, number, number]> = [[startVx, startVy, startVz]];
   const result: Array<{ vx: number; vy: number; vz: number; id: number }> = [];
-  visited.add(`${startVx},${startVy},${startVz}`);
+  visited.add(packedVoxelKey(startVx, startVy, startVz));
 
   const dirs: readonly [number, number, number][] = [
     [1, 0, 0],
@@ -1283,7 +1317,7 @@ export function collectConnectedDoorVoxels(
       const ny = cy + dirs[i][1];
       const nz = cz + dirs[i][2];
       if (ny < 0 || ny >= world.sizeY) continue;
-      const key = `${nx},${ny},${nz}`;
+      const key = packedVoxelKey(nx, ny, nz);
       if (visited.has(key)) continue;
       if (getDoorFamily(world.getBlock(nx, ny, nz)) === family) {
         visited.add(key);
@@ -1353,4 +1387,3 @@ export function computeDoorPlacementVoxels(
 
   return null;
 }
-

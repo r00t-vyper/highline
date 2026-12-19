@@ -620,7 +620,9 @@ export function maintainInfiniteWildlife(
   // Recycle far-behind animals so infinite exploration stays populated with biome-matched game
   for (let i = animals.length - 1; i >= 0; i--) {
     const a = animals[i];
-    if (Math.hypot(a.x - playerX, a.z - playerZ) > 96) {
+    const ax = a.x - playerX;
+    const az = a.z - playerZ;
+    if (ax * ax + az * az > 9216) {
       animals.splice(i, 1);
     }
   }
@@ -675,8 +677,9 @@ export function maintainInfiniteWildlife(
   // Gently migrate bird orbit centers when the player travels far from their territory
   for (const b of birds) {
     if (!b.alive) continue;
-    const distCenter = Math.hypot(b.orbitCenterX - playerX, b.orbitCenterZ - playerZ);
-    if (distCenter > 78) {
+    const bcx = b.orbitCenterX - playerX;
+    const bcz = b.orbitCenterZ - playerZ;
+    if (bcx * bcx + bcz * bcz > 6084) {
       b.orbitCenterX += (playerX - b.orbitCenterX) * 0.25;
       b.orbitCenterZ += (playerZ - b.orbitCenterZ) * 0.25;
     }
@@ -690,23 +693,26 @@ export function spookWildlifeByNoise(
   originZ: number,
   radiusM: number,
 ): void {
+  const radiusM2 = radiusM * radiusM;
+  const birdRadiusM2 = radiusM * 1.15 * (radiusM * 1.15);
   for (const a of animals) {
     if (!a.alive) continue;
     const dx = a.x - originX;
     const dz = a.z - originZ;
-    const dist = Math.hypot(dx, dz);
-    if (dist < radiusM) {
+    const dist2 = dx * dx + dz * dz;
+    if (dist2 < radiusM2) {
       a.state = 'flee';
       a.stateTimer = 7 + Math.random() * 4;
-      const len = Math.max(0.1, dist);
+      const len = Math.max(0.1, Math.sqrt(dist2));
       a.targetX = a.x + (dx / len) * 26;
       a.targetZ = a.z + (dz / len) * 26;
     }
   }
   for (const b of birds) {
     if (!b.alive) continue;
-    const dist = Math.hypot(b.x - originX, b.z - originZ);
-    if (dist < radiusM * 1.15) {
+    const bdx = b.x - originX;
+    const bdz = b.z - originZ;
+    if (bdx * bdx + bdz * bdz < birdRadiusM2) {
       b.spookTimer = 5.5;
     }
   }
@@ -841,46 +847,68 @@ export function stepWildlifeAndBirds(
       a.stateTimer = 2.0;
     }
 
-    // Active Predator AI: Timber Wolves & Coyotes stalk & hunt live prey animals!
-    if (isWolf || isCoyote) {
-      let bestPrey: WildlifeEntity | null = null;
-      let bestPreyDist = isWolf ? 24 : 14;
+    // Single combined animals pass per entity: prey scan (wolf/coyote), pack rally (wolf), and predator-fear scan (prey/coyote)
+    const isPrey = isPreySpecies(a.species);
+    let bestPrey: WildlifeEntity | null = null;
+    let bestPreyDist2 = isWolf ? 576 : 196; // 24m^2 / 14m^2
+    let fleePred: WildlifeEntity | null = null;
+    let fleePredDx = 0;
+    let fleePredDz = 0;
+    let fleePredDist2 = Infinity;
+
+    const wolfDetectPlayer =
+      isWolf &&
+      playerVulnerable &&
+      player.bio.alive &&
+      playerDist < (isFullMoon ? 34 : isNight ? 26 : 16) * (0.45 + player.stealthVisibility * 0.65);
+
+    if (isWolf || isCoyote || isPrey) {
       for (let i = 0; i < animals.length; i++) {
-        const prey = animals[i];
-        if (!prey.alive || prey.id === a.id) continue;
-        if (!isPreySpecies(prey.species)) continue;
-        if (isCoyote && prey.species !== 'rabbit' && prey.species !== 'snowshoe_hare' && prey.species !== 'squirrel') continue;
-        const pd = Math.hypot(prey.x - a.x, prey.z - a.z);
-        if (pd < bestPreyDist && Math.abs(prey.y - a.y) < 4.5) {
-          bestPreyDist = pd;
-          bestPrey = prey;
+        const other = animals[i];
+        if (!other.alive || other.id === a.id) continue;
+        const odx = other.x - a.x;
+        const odz = other.z - a.z;
+        const od2 = odx * odx + odz * odz;
+
+        // Wolf pack rally when detecting player (22m -> 484)
+        if (wolfDetectPlayer && other.species === 'timber_wolf' && od2 < 484) {
+          other.state = 'hunt';
+          other.stateTimer = Math.max(other.stateTimer, 5.0);
+          other.targetX = player.x;
+          other.targetZ = player.z;
+          continue;
+        }
+
+        // Predator-to-prey hunt candidate (skip when wolf already chasing player)
+        if ((isWolf && !wolfDetectPlayer) || isCoyote) {
+          if (isPreySpecies(other.species) && (!isCoyote || other.species === 'rabbit' || other.species === 'snowshoe_hare' || other.species === 'squirrel')) {
+            if (od2 < bestPreyDist2 && Math.abs(other.y - a.y) < 4.5) {
+              bestPreyDist2 = od2;
+              bestPrey = other;
+            }
+          }
+        }
+
+        // Prey predator-fear check (wolf 18m -> 324, coyote 11m -> 121)
+        if (isPrey && !fleePred && (other.species === 'timber_wolf' || other.species === 'coyote')) {
+          const fearDist2 = other.species === 'timber_wolf' ? 324 : 121;
+          if (od2 < fearDist2) {
+            fleePred = other;
+            fleePredDx = -odx;
+            fleePredDz = -odz;
+            fleePredDist2 = od2;
+          }
         }
       }
+    }
 
-      // Wolves prioritize hunting Survival players if closer/detected, otherwise hunt deer/elk/rabbits
-      const wolfDetectPlayer =
-        isWolf &&
-        playerVulnerable &&
-        player.bio.alive &&
-        playerDist < (isFullMoon ? 34 : isNight ? 26 : 16) * (0.45 + player.stealthVisibility * 0.65);
-
+    // Active Predator AI: Timber Wolves & Coyotes stalk & hunt live prey animals!
+    if (isWolf || isCoyote) {
       if (wolfDetectPlayer) {
         a.state = 'hunt';
         a.stateTimer = 6.5;
         a.targetX = player.x;
         a.targetZ = player.z;
-        // Pack coordination: alert nearby wolves within 22m
-        for (let k = 0; k < animals.length; k++) {
-          const pack = animals[k];
-          if (pack.alive && pack.species === 'timber_wolf' && pack.id !== a.id) {
-            if (Math.hypot(pack.x - a.x, pack.z - a.z) < 22) {
-              pack.state = 'hunt';
-              pack.stateTimer = Math.max(pack.stateTimer, 5.0);
-              pack.targetX = player.x;
-              pack.targetZ = player.z;
-            }
-          }
-        }
         if (playerDist < 1.9 && Math.abs(player.y - a.y) < 1.35 && (a.attackCooldown ?? 0) <= 0) {
           a.attackCooldown = 1.1;
           const baseDmg = isFullMoon ? 22 : 16;
@@ -895,7 +923,7 @@ export function stepWildlifeAndBirds(
         a.stateTimer = 5.0;
         a.targetX = bestPrey.x;
         a.targetZ = bestPrey.z;
-        if (bestPreyDist < 1.65 && Math.abs(bestPrey.y - a.y) < 1.25 && (a.attackCooldown ?? 0) <= 0) {
+        if (bestPreyDist2 < 2.7225 && Math.abs(bestPrey.y - a.y) < 1.25 && (a.attackCooldown ?? 0) <= 0) {
           a.attackCooldown = 1.25;
           applyAnimalHit(bestPrey, isWolf ? 340 : 180, a.x, a.z);
         }
@@ -919,31 +947,20 @@ export function stepWildlifeAndBirds(
 
     // Prey & Coyote threat awareness: flee approaching predators (wolves/coyotes), infected, and close noisy players
     if (!isWolf && !isBug && !huntingPrey) {
-      // 1) Flee nearby wolves / coyotes
-      if (isPreySpecies(a.species)) {
-        for (let i = 0; i < animals.length; i++) {
-          const pred = animals[i];
-          if (!pred.alive || pred.id === a.id) continue;
-          if (pred.species !== 'timber_wolf' && pred.species !== 'coyote') continue;
-          const pdx = a.x - pred.x;
-          const pdz = a.z - pred.z;
-          const pdist = Math.hypot(pdx, pdz);
-          const fearDist = pred.species === 'timber_wolf' ? 18 : 11;
-          if (pdist < fearDist) {
-            a.state = 'flee';
-            a.stateTimer = 5.5;
-            const len = Math.max(0.1, pdist);
-            a.targetX = a.x + (pdx / len) * 24;
-            a.targetZ = a.z + (pdz / len) * 24;
-            break;
-          }
-        }
+      // 1) Flee nearby wolves / coyotes (already located in the merged animals pass)
+      if (fleePred) {
+        a.state = 'flee';
+        a.stateTimer = 5.5;
+        const len = Math.max(0.1, Math.sqrt(fleePredDist2));
+        a.targetX = a.x + (fleePredDx / len) * 24;
+        a.targetZ = a.z + (fleePredDz / len) * 24;
       }
 
       // 2) Flee approaching Survival player scaled by stealthVisibility
       if (playerVulnerable && a.state !== 'flee') {
         const effectiveSpookRange = spec.spookRangeM * (0.28 + player.stealthVisibility * 0.85);
-        const playerSprintNoise = player.bio.stamina < 95 && Math.hypot(player.vx, player.vz) > 4.2 ? 1.35 : 1.0;
+        const playerSpeed2 = player.vx * player.vx + player.vz * player.vz;
+        const playerSprintNoise = player.bio.stamina < 95 && playerSpeed2 > 17.64 ? 1.35 : 1.0;
         if (playerDist < effectiveSpookRange * playerSprintNoise) {
           a.state = 'flee';
           a.stateTimer = 5.5;
@@ -953,18 +970,18 @@ export function stepWildlifeAndBirds(
         }
       }
 
-      // 3) Flee nearby roaming infected (17.5m heightened threat awareness)
+      // 3) Flee nearby roaming infected (17.5m heightened threat awareness -> 306.25)
       if (a.state !== 'flee') {
         for (let i = 0; i < infected.length; i++) {
           const inf = infected[i];
           if (!inf.alive) continue;
           const idx = a.x - inf.x;
           const idz = a.z - inf.z;
-          const idist = Math.hypot(idx, idz);
-          if (idist < 17.5) {
+          const idist2 = idx * idx + idz * idz;
+          if (idist2 < 306.25) {
             a.state = 'flee';
             a.stateTimer = 5.2;
-            const len = Math.max(0.1, idist);
+            const len = Math.max(0.1, Math.sqrt(idist2));
             a.targetX = a.x + (idx / len) * 26;
             a.targetZ = a.z + (idz / len) * 26;
             break;

@@ -16,6 +16,7 @@ export class HighlineAudio {
   private brownNoiseBuffer: AudioBuffer | null = null;
   private crunchBuffer: AudioBuffer | null = null;
   private gritCurve: Float32Array<ArrayBuffer> | null = null;
+  private gritShaper: WaveShaperNode | null = null;
   private masterGain: GainNode | null = null;
   private dryBus: GainNode | null = null;
   private outdoorReverb: ConvolverNode | null = null;
@@ -28,8 +29,10 @@ export class HighlineAudio {
   private activeSfxVoices = 0;
   private readonly maxActiveSfxVoices = 18;
 
+  private windSrc: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
+  private riverSrc: AudioBufferSourceNode | null = null;
   private riverGain: GainNode | null = null;
   private birdTimer = 3.0;
   private wildlifeAmbTimer = 8.0;
@@ -96,6 +99,8 @@ export class HighlineAudio {
           curve[i] = Math.tanh(x * 2.8);
         }
         this.gritCurve = curve;
+        this.gritShaper = this.ctx.createWaveShaper();
+        this.gritShaper.curve = curve;
 
         this.crunchBuffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
         const cData = this.crunchBuffer.getChannelData(0);
@@ -145,29 +150,29 @@ export class HighlineAudio {
           return g;
         });
 
-        const windSrc = this.ctx.createBufferSource();
-        windSrc.buffer = this.noiseBuffer;
-        windSrc.loop = true;
+        this.windSrc = this.ctx.createBufferSource();
+        this.windSrc.buffer = this.noiseBuffer;
+        this.windSrc.loop = true;
         this.windFilter = this.ctx.createBiquadFilter();
         this.windFilter.type = 'bandpass';
         this.windFilter.frequency.value = 320;
         this.windFilter.Q.value = 1.9;
         this.windGain = this.ctx.createGain();
         this.windGain.gain.value = 0.015;
-        windSrc.connect(this.windFilter).connect(this.windGain).connect(this.masterGain);
-        windSrc.start();
+        this.windSrc.connect(this.windFilter).connect(this.windGain).connect(this.masterGain);
+        this.windSrc.start();
 
-        const riverSrc = this.ctx.createBufferSource();
-        riverSrc.buffer = this.noiseBuffer;
-        riverSrc.loop = true;
+        this.riverSrc = this.ctx.createBufferSource();
+        this.riverSrc.buffer = this.noiseBuffer;
+        this.riverSrc.loop = true;
         const rFilter = this.ctx.createBiquadFilter();
         rFilter.type = 'bandpass';
         rFilter.frequency.value = 920;
         rFilter.Q.value = 0.85;
         this.riverGain = this.ctx.createGain();
         this.riverGain.gain.value = 0.0;
-        riverSrc.connect(rFilter).connect(this.riverGain).connect(this.masterGain);
-        riverSrc.start();
+        this.riverSrc.connect(rFilter).connect(this.riverGain).connect(this.masterGain);
+        this.riverSrc.start();
       }
       if (this.ctx.state === 'suspended') {
         void this.ctx.resume();
@@ -184,7 +189,11 @@ export class HighlineAudio {
     }
   }
 
-  private routeSfx(node: AudioNode, reverbSend = 0.45): void {
+  private canPlaySfx(): boolean {
+    return !this.muted && this.ctx !== null && this.activeSfxVoices < this.maxActiveSfxVoices;
+  }
+
+  private routeSfx(node: AudioNode, reverbSend = 0.45, sourceNode?: AudioScheduledSourceNode): void {
     if (!this.ctx || !this.dryBus) return;
     if (this.activeSfxVoices >= this.maxActiveSfxVoices) {
       // Softly shed excess overlapping foley voices so rapid gunfire/footsteps never stall Web Audio
@@ -199,10 +208,57 @@ export class HighlineAudio {
       const idx = reverbSend < 0.36 ? 0 : reverbSend < 0.62 ? 1 : reverbSend < 0.84 ? 2 : 3;
       node.connect(this.reverbSendBuses[idx]);
     }
-    window.setTimeout(() => {
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       try { node.disconnect(); } catch { /* already disconnected */ }
       this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
-    }, 2600);
+    };
+    if (sourceNode) {
+      sourceNode.onended = cleanup;
+    } else {
+      window.setTimeout(cleanup, 2600);
+    }
+  }
+
+  dispose(): void {
+    this.stopTitleMusic();
+    try {
+      this.windSrc?.stop();
+      this.windSrc?.disconnect();
+    } catch { /* already stopped */ }
+    try {
+      this.riverSrc?.stop();
+      this.riverSrc?.disconnect();
+    } catch { /* already stopped */ }
+    try {
+      this.gritShaper?.disconnect();
+    } catch { /* already disconnected */ }
+    if (this.ctx) {
+      void this.ctx.close();
+    }
+    this.windSrc = null;
+    this.windFilter = null;
+    this.windGain = null;
+    this.riverSrc = null;
+    this.riverGain = null;
+    this.gritShaper = null;
+    this.gritCurve = null;
+    this.noiseBuffer = null;
+    this.brownNoiseBuffer = null;
+    this.crunchBuffer = null;
+    this.masterGain = null;
+    this.dryBus = null;
+    this.outdoorReverb = null;
+    this.indoorReverb = null;
+    this.caveReverb = null;
+    this.outdoorWetGain = null;
+    this.indoorWetGain = null;
+    this.caveWetGain = null;
+    this.reverbSendBuses = [];
+    this.activeSfxVoices = 0;
+    this.ctx = null;
   }
 
   setCaveAcoustics(inCave: boolean): void {
@@ -236,7 +292,7 @@ export class HighlineAudio {
     // D4, F4, E4, A3, Bb3, A3, G3, F3, D4, C4, A3, D3 (slow mournful bowed phrase)
     const notes = [293.66, 349.23, 329.63, 220.0, 233.08, 220.0, 196.0, 174.61, 293.66, 261.63, 220.0, 146.83];
     const playNote = () => {
-      if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
+      if (!this.canPlaySfx() || !this.ctx || this.ctx.state !== 'running') return;
       const now = this.ctx.currentTime;
       const freq = notes[this.titleMusicStep % notes.length];
       this.titleMusicStep++;
@@ -269,7 +325,7 @@ export class HighlineAudio {
       g.gain.exponentialRampToValueAtTime(0.0005, now + 2.15);
 
       osc.connect(bp).connect(lp).connect(g);
-      this.routeSfx(g, 0.85);
+      this.routeSfx(g, 0.85, osc);
       osc.start(now);
       lfo.start(now);
       osc.stop(now + 2.25);
@@ -342,7 +398,7 @@ export class HighlineAudio {
   }
 
   private playAmbientBirdChirp(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const baseFreq = 2200 + Math.random() * 1400;
     for (let i = 0; i < 3; i++) {
@@ -356,14 +412,14 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime(0.024, start + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0005, start + 0.1);
       osc.connect(g);
-      this.routeSfx(g, 0.7);
+      this.routeSfx(g, 0.7, osc);
       osc.start(start);
       osc.stop(start + 0.11);
     }
   }
 
   private playAmbientCrow(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     for (let i = 0; i < 2; i++) {
       const start = now + i * 0.28;
@@ -380,14 +436,14 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime(0.028, start + 0.03);
       g.gain.exponentialRampToValueAtTime(0.0005, start + 0.2);
       osc.connect(bp).connect(g);
-      this.routeSfx(g, 0.8);
+      this.routeSfx(g, 0.8, osc);
       osc.start(start);
       osc.stop(start + 0.22);
     }
   }
 
   private playAmbientCricket(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     for (let i = 0; i < 4; i++) {
       const start = now + i * 0.055;
@@ -399,14 +455,14 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime(0.015, start + 0.012);
       g.gain.exponentialRampToValueAtTime(0.0005, start + 0.042);
       osc.connect(g);
-      this.routeSfx(g, 0.4);
+      this.routeSfx(g, 0.4, osc);
       osc.start(start);
       osc.stop(start + 0.048);
     }
   }
 
   private playAmbientOwl(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const timings = [0, 0.42, 0.72];
     const freqs = [380, 345, 310];
@@ -421,14 +477,14 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime(0.026, start + 0.06);
       g.gain.exponentialRampToValueAtTime(0.0005, start + 0.28);
       osc.connect(g);
-      this.routeSfx(g, 0.9);
+      this.routeSfx(g, 0.9, osc);
       osc.start(start);
       osc.stop(start + 0.3);
     }
   }
 
   private playAmbientFrog(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -438,7 +494,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.022, now);
     g.gain.exponentialRampToValueAtTime(0.0005, now + 0.14);
     osc.connect(g);
-    this.routeSfx(g, 0.5);
+    this.routeSfx(g, 0.5, osc);
     osc.start(now);
     osc.stop(now + 0.15);
   }
@@ -447,7 +503,7 @@ export class HighlineAudio {
    * 2 Distant Woods Scream Variants (echoing eerie backcountry horror cries).
    */
   playDistantWoodsScream(variant: 0 | 1): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
@@ -467,7 +523,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.055, now + 0.22);
     g.gain.exponentialRampToValueAtTime(0.0005, now + 1.45);
     osc.connect(bp).connect(g);
-    this.routeSfx(g, 0.95);
+    this.routeSfx(g, 0.95, osc);
     osc.start(now);
     osc.stop(now + 1.5);
   }
@@ -476,7 +532,7 @@ export class HighlineAudio {
    * 2 Distant Timber Wolf Howl Variants (especially haunting during Full Moon nights!).
    */
   playDistantWolfHowl(variant: 0 | 1): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -496,7 +552,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.068, now + 0.45);
     g.gain.exponentialRampToValueAtTime(0.0005, now + 2.3);
     osc.connect(lp).connect(g);
-    this.routeSfx(g, 0.95);
+    this.routeSfx(g, 0.95, osc);
     osc.start(now);
     osc.stop(now + 2.35);
   }
@@ -505,7 +561,7 @@ export class HighlineAudio {
    * Quiet Plane Crash ELT Emergency Beacon Beep (attenuates cleanly with distance).
    */
   playPlaneEltBeep(distanceM: number): void {
-    if (this.muted || !this.ctx || distanceM > 28) return;
+    if (!this.canPlaySfx() || !this.ctx || distanceM > 28) return;
     const atten = Math.max(0.04, 1 - distanceM / 28);
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
@@ -516,13 +572,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.022 * atten, now);
     g.gain.exponentialRampToValueAtTime(0.0005, now + 0.16);
     osc.connect(g);
-    this.routeSfx(g, 0.35);
+    this.routeSfx(g, 0.35, osc);
     osc.start(now);
     osc.stop(now + 0.18);
   }
 
   playFireCrackle(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -534,13 +590,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.042, now);
     g.gain.exponentialRampToValueAtTime(0.0008, now + 0.055);
     n.connect(hp).connect(g);
-    this.routeSfx(g, 0.25);
+    this.routeSfx(g, 0.25, n);
     n.start(now);
     n.stop(now + 0.065);
   }
 
   playExplosionBoom(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -552,7 +608,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.85, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
     n.connect(lp).connect(g);
-    this.routeSfx(g, 0.95);
+    this.routeSfx(g, 0.95, n);
     n.start(now);
     n.stop(now + 1.1);
 
@@ -564,13 +620,13 @@ export class HighlineAudio {
     og.gain.setValueAtTime(0.72, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
     osc.connect(og);
-    this.routeSfx(og, 0.65);
+    this.routeSfx(og, 0.65, osc);
     osc.start(now);
     osc.stop(now + 0.52);
   }
 
   playBowRelease(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -580,13 +636,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.18, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(g);
-    this.routeSfx(g, 0.25);
+    this.routeSfx(g, 0.25, osc);
     osc.start(now);
     osc.stop(now + 0.2);
   }
 
   playHandsawStroke(): void {
-    if (this.muted || !this.ctx || !this.crunchBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.crunchBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.crunchBuffer;
@@ -599,13 +655,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.12, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.22);
+    this.routeSfx(g, 0.22, n);
     n.start(now);
     n.stop(now + 0.16);
   }
 
   playMiningChip(): void {
-    if (this.muted || !this.ctx || !this.crunchBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.crunchBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.crunchBuffer;
@@ -617,13 +673,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.14, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.28);
+    this.routeSfx(g, 0.28, n);
     n.start(now);
     n.stop(now + 0.09);
   }
 
   playMeleeCleave(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -635,13 +691,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.24, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.35);
+    this.routeSfx(g, 0.35, n);
     n.start(now);
     n.stop(now + 0.24);
   }
 
   playLadderStep(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -651,13 +707,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.095, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
     osc.connect(g);
-    this.routeSfx(g, 0.28);
+    this.routeSfx(g, 0.28, osc);
     osc.start(now);
     osc.stop(now + 0.07);
   }
 
   playQuestChime(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const freqs = [523.25, 659.25, 783.99];
     freqs.forEach((f, i) => {
@@ -670,7 +726,7 @@ export class HighlineAudio {
       g.gain.setValueAtTime(0.09, start);
       g.gain.exponentialRampToValueAtTime(0.0008, start + 0.28);
       osc.connect(g);
-      this.routeSfx(g, 0.55);
+      this.routeSfx(g, 0.55, osc);
       osc.start(start);
       osc.stop(start + 0.3);
     });
@@ -690,7 +746,7 @@ export class HighlineAudio {
       this.playBowRelease();
       return;
     }
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const pitchJitter = 0.93 + Math.random() * 0.14;
     const isRevolver = action === 'revolver';
@@ -714,14 +770,15 @@ export class HighlineAudio {
     gain.gain.setValueAtTime(peak, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.12 : shotgun ? 0.38 : 0.29));
 
-    if (this.gritCurve && !suppressed) {
-      const shaper = this.ctx.createWaveShaper();
-      shaper.curve = this.gritCurve;
-      noise.connect(filter).connect(shaper).connect(gain);
+    if (this.gritShaper && !suppressed) {
+      noise.connect(filter).connect(this.gritShaper).connect(gain);
+      noise.addEventListener('ended', () => {
+        try { this.gritShaper?.disconnect(gain); } catch { /* already disconnected */ }
+      }, { once: true });
     } else {
       noise.connect(filter).connect(gain);
     }
-    this.routeSfx(gain, suppressed ? 0.24 : 0.94);
+    this.routeSfx(gain, suppressed ? 0.24 : 0.94, noise);
     noise.start(now);
     noise.stop(now + 0.4);
 
@@ -738,7 +795,7 @@ export class HighlineAudio {
       cGain.gain.setValueAtTime(cPeak, now);
       cGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.055 : shotgun ? 0.15 : 0.095));
       crunch.connect(cFilter).connect(cGain);
-      this.routeSfx(cGain, suppressed ? 0.15 : 0.5);
+      this.routeSfx(cGain, suppressed ? 0.15 : 0.5, crunch);
       crunch.start(now);
       crunch.stop(now + 0.16);
     }
@@ -752,7 +809,7 @@ export class HighlineAudio {
     oGain.gain.setValueAtTime(suppressed ? 0.2 : shotgun ? 0.68 : 0.56, now);
     oGain.gain.exponentialRampToValueAtTime(0.001, now + (shotgun ? 0.17 : 0.13));
     osc.connect(oGain);
-    this.routeSfx(oGain, 0.5);
+    this.routeSfx(oGain, 0.5, osc);
     osc.start(now);
     osc.stop(now + 0.18);
 
@@ -768,7 +825,7 @@ export class HighlineAudio {
       cGain.gain.setValueAtTime(0.36, now + 0.01);
       cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
       crack.connect(hp).connect(cGain);
-      this.routeSfx(cGain, 0.8);
+      this.routeSfx(cGain, 0.8, crack);
       crack.start(now + 0.01);
       crack.stop(now + 0.095);
     }
@@ -785,14 +842,14 @@ export class HighlineAudio {
       sg.gain.linearRampToValueAtTime(0.024, tShell + 0.004);
       sg.gain.exponentialRampToValueAtTime(0.0005, tShell + 0.042);
       shell.connect(sg);
-      this.routeSfx(sg, 0.25);
+      this.routeSfx(sg, 0.25, shell);
       shell.start(tShell);
       shell.stop(tShell + 0.048);
     }
   }
 
   playDryClick(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'square';
@@ -802,13 +859,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.09, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
     osc.connect(g);
-    this.routeSfx(g, 0.2);
+    this.routeSfx(g, 0.2, osc);
     osc.start(now);
     osc.stop(now + 0.035);
   }
 
   playWeaponCycle(kind: 'bolt' | 'pump' | 'lever' | 'reload'): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const steps =
       kind === 'bolt'
@@ -845,14 +902,14 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime(s.gain, start + 0.008);
       g.gain.exponentialRampToValueAtTime(0.0008, start + s.dur);
       n.connect(bp).connect(g);
-      this.routeSfx(g, 0.25);
+      this.routeSfx(g, 0.25, n);
       n.start(start);
       n.stop(start + s.dur + 0.015);
     }
   }
 
   playDoorToggle(isIron: boolean, opening: boolean): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = isIron ? 'sawtooth' : 'triangle';
@@ -867,13 +924,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.15, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
     osc.connect(f).connect(g);
-    this.routeSfx(g, 0.5);
+    this.routeSfx(g, 0.5, osc);
     osc.start(now);
     osc.stop(now + 0.2);
   }
 
   playGlassShatter(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     for (let i = 0; i < 4; i++) {
       const t = now + i * 0.022;
@@ -885,14 +942,14 @@ export class HighlineAudio {
       g.gain.setValueAtTime(0.09, t);
       g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
       osc.connect(g);
-      this.routeSfx(g, 0.6);
+      this.routeSfx(g, 0.6, osc);
       osc.start(t);
       osc.stop(t + 0.1);
     }
   }
 
   playFoliageRustle(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -903,13 +960,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.045, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     n.connect(f).connect(g);
-    this.routeSfx(g, 0.2);
+    this.routeSfx(g, 0.2, n);
     n.start(now);
     n.stop(now + 0.16);
   }
 
   playSwimStroke(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
@@ -921,13 +978,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.1, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
     n.connect(f).connect(g);
-    this.routeSfx(g, 0.35);
+    this.routeSfx(g, 0.35, n);
     n.start(now);
     n.stop(now + 0.26);
   }
 
   playGatherChime(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -937,13 +994,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.09, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
     osc.connect(g);
-    this.routeSfx(g, 0.3);
+    this.routeSfx(g, 0.3, osc);
     osc.start(now);
     osc.stop(now + 0.12);
   }
 
   playArmorClang(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sine';
@@ -953,13 +1010,13 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.18, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
     osc.connect(g);
-    this.routeSfx(g, 0.55);
+    this.routeSfx(g, 0.55, osc);
     osc.start(now);
     osc.stop(now + 0.17);
   }
 
   playImpact(kind: 'wood' | 'stone' | 'flesh' | 'collapse'): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const noise = this.ctx.createBufferSource();
     noise.buffer = kind === 'flesh' || kind === 'collapse' ? (this.brownNoiseBuffer ?? this.noiseBuffer) : this.noiseBuffer;
@@ -972,7 +1029,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(kind === 'collapse' ? 0.44 : kind === 'flesh' ? 0.24 : 0.18, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     noise.connect(f).connect(g);
-    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.36);
+    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.36, noise);
     noise.start(now);
     noise.stop(now + dur + 0.02);
 
@@ -986,7 +1043,7 @@ export class HighlineAudio {
       og.gain.setValueAtTime(kind === 'flesh' ? 0.22 : 0.14, now);
       og.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
       osc.connect(og);
-      this.routeSfx(og, 0.22);
+      this.routeSfx(og, 0.22, osc);
       osc.start(now);
       osc.stop(now + 0.1);
     }
@@ -996,7 +1053,7 @@ export class HighlineAudio {
    * Realistic per-material Web Audio foley for bullets, HL2-style melee strikes, block breaks & placements.
    */
   playMaterialImpact(kind: ImpactMaterialKind, mode: 'bullet' | 'melee' | 'break' | 'place'): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     if (kind === 'glass' && (mode === 'break' || mode === 'bullet')) {
       this.playGlassShatter();
       return;
@@ -1036,7 +1093,7 @@ export class HighlineAudio {
     ng.gain.setValueAtTime(Math.min(0.45, 0.19 * volScale), now);
     ng.gain.exponentialRampToValueAtTime(0.001, now + dur);
     noise.connect(filter).connect(ng);
-    this.routeSfx(ng, this.isInCave ? 0.68 : 0.34);
+    this.routeSfx(ng, this.isInCave ? 0.68 : 0.34, noise);
     noise.start(now);
     noise.stop(now + dur + 0.02);
 
@@ -1054,7 +1111,7 @@ export class HighlineAudio {
         og.gain.setValueAtTime((i === 0 ? 0.18 : 0.12) * volScale, now);
         og.gain.exponentialRampToValueAtTime(0.001, now + ringDur);
         osc.connect(og);
-        this.routeSfx(og, this.isInCave ? 0.78 : 0.48);
+        this.routeSfx(og, this.isInCave ? 0.78 : 0.48, osc);
         osc.start(now);
         osc.stop(now + ringDur + 0.02);
       }
@@ -1070,7 +1127,7 @@ export class HighlineAudio {
       og.gain.setValueAtTime(0.11 * volScale, now);
       og.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
       osc.connect(og);
-      this.routeSfx(og, 0.3);
+      this.routeSfx(og, 0.3, osc);
       osc.start(now);
       osc.stop(now + 0.11);
       return;
@@ -1087,7 +1144,7 @@ export class HighlineAudio {
     og.gain.setValueAtTime(Math.min(0.28, (kind === 'wood' ? 0.17 : kind === 'dirt' ? 0.16 : 0.12) * volScale), now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.09 * durScale);
     osc.connect(og);
-    this.routeSfx(og, this.isInCave ? 0.62 : 0.24);
+    this.routeSfx(og, this.isInCave ? 0.62 : 0.24, osc);
     osc.start(now);
     osc.stop(now + 0.1 * durScale + 0.01);
   }
@@ -1096,7 +1153,7 @@ export class HighlineAudio {
    * Stereo Doppler bullet whiz & supersonic snap when enemy gunfire misses close past the player.
    */
   playBulletWhiz(closestDistM: number, relativeBearingDeg: number): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const closeness = Math.max(0.15, Math.min(1, 1 - closestDistM / 3.6));
     const pan = Math.max(-1, Math.min(1, Math.sin((relativeBearingDeg * Math.PI) / 180)));
@@ -1125,7 +1182,7 @@ export class HighlineAudio {
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
 
     n.connect(bp).connect(g).connect(out);
-    this.routeSfx(out, 0.28);
+    this.routeSfx(out, 0.28, n);
     n.start(now);
     n.stop(now + 0.22);
 
@@ -1145,7 +1202,7 @@ export class HighlineAudio {
   }
 
   playFootstep(surfaceName: string): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const jitter = 0.86 + Math.random() * 0.28;
     const isWater = surfaceName.includes('Water') || surfaceName.includes('Bentonite') || surfaceName.includes('Mud');
@@ -1180,7 +1237,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(peak, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     n.connect(f).connect(g);
-    this.routeSfx(g, this.isInCave ? 0.65 : this.isIndoors ? 0.44 : 0.16);
+    this.routeSfx(g, this.isInCave ? 0.65 : this.isIndoors ? 0.44 : 0.16, n);
     n.start(now);
     n.stop(now + dur + 0.02);
 
@@ -1193,13 +1250,13 @@ export class HighlineAudio {
     og.gain.setValueAtTime(isWood ? 0.095 : isMetal ? 0.06 : 0.052, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(og);
-    this.routeSfx(og, this.isInCave ? 0.62 : this.isIndoors ? 0.46 : 0.14);
+    this.routeSfx(og, this.isInCave ? 0.62 : this.isIndoors ? 0.46 : 0.14, osc);
     osc.start(now);
     osc.stop(now + 0.075);
   }
 
   playGeigerClick(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
@@ -1208,7 +1265,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.065, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.008);
     osc.connect(g);
-    this.routeSfx(g, 0.1);
+    this.routeSfx(g, 0.1, osc);
     osc.start(now);
     osc.stop(now + 0.01);
   }
@@ -1217,7 +1274,7 @@ export class HighlineAudio {
    * Guttural dual-formant infected lunge snarl (raw vocal rasp + chest growl).
    */
   playInfectedTelegraph(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
@@ -1235,14 +1292,15 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.16, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
 
-    if (this.gritCurve) {
-      const shaper = this.ctx.createWaveShaper();
-      shaper.curve = this.gritCurve;
-      osc.connect(shaper).connect(formant).connect(g);
+    if (this.gritShaper) {
+      osc.connect(this.gritShaper).connect(formant).connect(g);
+      osc.addEventListener('ended', () => {
+        try { this.gritShaper?.disconnect(formant); } catch { /* already disconnected */ }
+      }, { once: true });
     } else {
       osc.connect(formant).connect(g);
     }
-    this.routeSfx(g, 0.58);
+    this.routeSfx(g, 0.58, osc);
     osc.start(now);
     osc.stop(now + 0.38);
 
@@ -1257,13 +1315,13 @@ export class HighlineAudio {
     hg.gain.setValueAtTime(0.055, now);
     hg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
     hiss.connect(hbp).connect(hg);
-    this.routeSfx(hg, 0.45);
+    this.routeSfx(hg, 0.45, hiss);
     hiss.start(now);
     hiss.stop(now + 0.3);
   }
 
   playZombieAmbientRasp(distanceM: number): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer || distanceM > 36) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer || distanceM > 36) return;
     const atten = Math.max(0.08, 1 - distanceM / 36);
     const now = this.ctx.currentTime;
     const pitch = 84 + Math.random() * 34;
@@ -1282,13 +1340,13 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.072 * atten, now + 0.09);
     g.gain.exponentialRampToValueAtTime(0.0008, now + 0.52);
     osc.connect(bp).connect(g);
-    this.routeSfx(g, 0.68);
+    this.routeSfx(g, 0.68, osc);
     osc.start(now);
     osc.stop(now + 0.54);
   }
 
   playZombieFeed(distanceM: number): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer || distanceM > 28) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer || distanceM > 28) return;
     const atten = Math.max(0.08, 1 - distanceM / 28);
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
@@ -1303,7 +1361,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.095 * atten, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.0008, now + 0.3);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.52);
+    this.routeSfx(g, 0.52, n);
     n.start(now);
     n.stop(now + 0.32);
   }
@@ -1312,7 +1370,7 @@ export class HighlineAudio {
    * Distance-attenuated haunting Timber Wolf pack howl (dual-harmonic pitch contour).
    */
   playWolfHowl(distanceM: number): void {
-    if (this.muted || !this.ctx || distanceM > 82) return;
+    if (!this.canPlaySfx() || !this.ctx || distanceM > 82) return;
     const atten = Math.max(0.12, 1 - distanceM / 82);
     const now = this.ctx.currentTime;
     const base = 245 + Math.random() * 48;
@@ -1335,7 +1393,7 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime((h === 0 ? 0.085 : 0.032) * atten, now + 0.42);
       g.gain.exponentialRampToValueAtTime(0.0006, now + 2.45);
       osc.connect(bp).connect(g);
-      this.routeSfx(g, 0.92);
+      this.routeSfx(g, 0.92, osc);
       osc.start(now);
       osc.stop(now + 2.5);
     }
@@ -1345,7 +1403,7 @@ export class HighlineAudio {
    * Tactile 7 Days to Die–style rummaging foley while searching cars, trunks, and crates.
    */
   playSearchRummage(): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.crunchBuffer ?? this.noiseBuffer;
@@ -1359,7 +1417,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.075, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.22);
+    this.routeSfx(g, 0.22, n);
     n.start(now);
     n.stop(now + 0.21);
   }
@@ -1368,7 +1426,7 @@ export class HighlineAudio {
    * Subtle to heavy out-of-breath panting/exhale noise scaled by stamina depletion or cold weather.
    */
   playBreathExhale(intensity01: number): void {
-    if (this.muted || !this.ctx || !this.noiseBuffer) return;
+    if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const lvl = Math.max(0.05, Math.min(1, intensity01));
     const now = this.ctx.currentTime;
     const dur = 0.28 + lvl * 0.26;
@@ -1387,7 +1445,7 @@ export class HighlineAudio {
     g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.05);
+    this.routeSfx(g, 0.05, n);
     n.start(now);
     n.stop(now + dur + 0.03);
   }
@@ -1396,7 +1454,7 @@ export class HighlineAudio {
    * Echoing water droplet splash inside limestone caves.
    */
   playCaveDrip(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const base = 1050 + Math.random() * 680;
     const osc = this.ctx.createOscillator();
@@ -1408,7 +1466,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.065, now + 0.006);
     g.gain.exponentialRampToValueAtTime(0.0006, now + 0.09);
     osc.connect(g);
-    this.routeSfx(g, 0.95);
+    this.routeSfx(g, 0.95, osc);
     osc.start(now);
     osc.stop(now + 0.1);
   }
@@ -1417,7 +1475,7 @@ export class HighlineAudio {
    * Crisp bicycle freehub ratchet & spoke tick scaled to wheel rotation speed.
    */
   playBikeTick(): void {
-    if (this.muted || !this.ctx) return;
+    if (!this.canPlaySfx() || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     osc.type = 'triangle';
@@ -1427,7 +1485,7 @@ export class HighlineAudio {
     g.gain.setValueAtTime(0.038, now);
     g.gain.exponentialRampToValueAtTime(0.0006, now + 0.017);
     osc.connect(g);
-    this.routeSfx(g, 0.16);
+    this.routeSfx(g, 0.16, osc);
     osc.start(now);
     osc.stop(now + 0.019);
   }
@@ -1436,7 +1494,7 @@ export class HighlineAudio {
    * Stereo-panned gritty radio-squelch raider voice chatter so players can locate raiders by ear.
    */
   playRaiderChatter(relativeBearingDeg: number, distM: number): void {
-    if (this.muted || !this.ctx || distM > 34) return;
+    if (!this.canPlaySfx() || !this.ctx || distM > 34) return;
     const now = this.ctx.currentTime;
     const atten = Math.max(0.08, 1 - distM / 34);
     const pan = Math.max(-1, Math.min(1, Math.sin((relativeBearingDeg * Math.PI) / 180)));
@@ -1468,6 +1526,7 @@ export class HighlineAudio {
 
     const syllables = 2 + Math.floor(Math.random() * 2);
     const pitchBase = 114 + Math.random() * 44;
+    let lastOsc: OscillatorNode | undefined;
     for (let i = 0; i < syllables; i++) {
       const t = now + 0.03 + i * 0.125 + Math.random() * 0.02;
       const osc = this.ctx.createOscillator();
@@ -1488,8 +1547,9 @@ export class HighlineAudio {
       osc.connect(bp).connect(g).connect(out);
       osc.start(t);
       osc.stop(t + 0.11);
+      lastOsc = osc;
     }
 
-    this.routeSfx(out, 0.46);
+    this.routeSfx(out, 0.46, lastOsc);
   }
 }

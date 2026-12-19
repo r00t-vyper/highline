@@ -550,6 +550,7 @@ export class HighlineGameEngine {
   private leafCursor = 0;
   private leafSpawnAccum = 0;
   private streamAccum = 0;
+  private doorScanAccum = 1.0;
   private zombieRaspAccum = 5.5;
   private eltBeepAccum = 1.8;
   private fireAudioAccum = 1.2;
@@ -710,6 +711,7 @@ export class HighlineGameEngine {
   private lastChunkRebuilds = 0;
   private perfOverlayVisible = false;
   private perfEmitAccum = 0;
+  private perfLogAccum = 0;
   private contextLost = false;
   private worldReady = false;
   private simTime = 0;
@@ -1935,6 +1937,7 @@ export class HighlineGameEngine {
       this.recordVoxelDelta(dr.vx, dr.vy, dr.vz, nextId);
       const opening = dr.open;
       this.audio.playDoorToggle(opening, id === BLOCK_IDS.IRON_DOOR_CLOSED || id === BLOCK_IDS.IRON_DOOR_OPEN);
+      this.doorScanAccum = 1.0;
     } finally {
       this.mpSuppressNetEmit = false;
     }
@@ -4718,6 +4721,7 @@ export class HighlineGameEngine {
     if (!this.mpSuppressNetEmit && this.mpClient?.getStatus() === 'connected') {
       this.mpClient.send({ type: 'door_toggle', vx, vy, vz, open: opening });
     }
+    this.doorScanAccum = 1.0;
     this.remeshAllDirtySubchunks();
   }
 
@@ -4775,18 +4779,22 @@ export class HighlineGameEngine {
       return;
     }
 
+    const _perfT0 = performance.now();
+    let _perfStepEnd = _perfT0;
+
     if (this.mode === 'title') {
       this.stepTitleOrbit(dt);
+      _perfStepEnd = performance.now();
       // Background-stream remaining outer subchunks gently during title orbit without hitching
       if (this.world.dirtyKeys.size > 0) {
         this.remeshDirtySubchunksBudgeted(2, 2.5);
       }
     } else if (this.mode === 'playing') {
-      // Fixed-timestep simulation accumulator (60 Hz step, max 2 substeps per frame to prevent spiral-of-death)
+      // Fixed-timestep simulation accumulator (60 Hz step, max 1 substep per frame to prevent spiral-of-death)
       const FIXED_DT = 1 / 60;
       this.simAccum = Math.min(this.simAccum + dt, FIXED_DT * 2.5);
       let steps = 0;
-      while (this.simAccum >= FIXED_DT && steps < 2) {
+      while (this.simAccum >= FIXED_DT && steps < 1) {
         this.stepPlaying(FIXED_DT);
         this.simAccum -= FIXED_DT;
         steps++;
@@ -4795,6 +4803,7 @@ export class HighlineGameEngine {
         this.stepPlaying(dt);
         this.simAccum = 0;
       }
+      _perfStepEnd = performance.now();
       // Remesh once per rendered frame (never per physics substep!) with strict nearest-first 3.2 ms budget
       if (this.world.dirtyKeys.size > 0) {
         this.remeshDirtySubchunksBudgeted(3, 3.2);
@@ -4832,8 +4841,20 @@ export class HighlineGameEngine {
       }
     }
 
+    const _perfRenderStart = performance.now();
     this.renderer.render(this.scene, this.camera);
+    const _perfRenderEnd = performance.now();
     this.lastChunkRebuilds = this.chunkRebuildsThisFrame;
+
+    if (this.mode === 'playing') {
+      this.perfLogAccum += rawDt;
+      if (this.perfLogAccum >= 1.0) {
+        this.perfLogAccum = 0;
+        console.log(
+          `[PERF] step=${(_perfStepEnd - _perfT0).toFixed(1)}ms mid=${(_perfRenderStart - _perfStepEnd).toFixed(1)}ms render=${(_perfRenderEnd - _perfRenderStart).toFixed(1)}ms calls=${this.renderer.info.render.calls} tris=${this.renderer.info.render.triangles}`,
+        );
+      }
+    }
 
     if (this.perfOverlayVisible) {
       this.perfEmitAccum += dt;
@@ -4933,7 +4954,7 @@ export class HighlineGameEngine {
         this.propsVisDirty = true;
       }
       if (streamRes.generatedCols > 0 || streamRes.evictedChunkKeys.length > 0) {
-        this.updateDistantLodRings(true);
+        this.updateDistantLodRings(false);
         this.dirtyShadow = true;
       }
       if (streamRes.newWallDecals.length > 0) {
@@ -4952,8 +4973,6 @@ export class HighlineGameEngine {
         this.propsRenderer.sync(this.props, this.isSubchunkReadyForProps);
       }
       if (streamRes.newContainers.length > 0 || streamRes.newProps.length > 0) {
-        // Mesh newly stamped landmark subchunks promptly so walls appear with furniture & NPCs
-        this.remeshDirtySubchunksBudgeted(10, 6.0);
         this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
         this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
       }
@@ -5240,7 +5259,7 @@ export class HighlineGameEngine {
           if (this.world.getBlock(cvx + dx, cvy, cvz + dz) === BLOCK_IDS.CANNABIS_CROP) {
             this.world.setBlock(cvx + dx, cvy, cvz + dz, BLOCK_IDS.BURNT_CROP, true);
             this.audio.playFireCrackle();
-            this.remeshAllDirtySubchunks();
+            this.remeshDirtySubchunksBudgeted(3, 3.2);
           }
         }
       }
@@ -5431,7 +5450,7 @@ export class HighlineGameEngine {
     }
     if (infRes.woodBreached) {
       this.audio.playImpact('wood');
-      this.remeshAllDirtySubchunks();
+      this.remeshDirtySubchunksBudgeted(3, 3.2);
     }
 
     const raiderRes = stepRaidersAI(
@@ -5578,7 +5597,7 @@ export class HighlineGameEngine {
           sproutedMushroom ? BLOCK_IDS.PSILOCYBIN_MUSHROOM : BLOCK_IDS.COW_PATTY,
           true,
         );
-        this.remeshAllDirtySubchunks();
+        this.remeshDirtySubchunksBudgeted(3, 3.2);
       }
     }
 
@@ -5637,7 +5656,11 @@ export class HighlineGameEngine {
     this.wildlifeRenderer.sync(this.wildlife, this.birds);
     this.raiderRenderer.sync(this.raiders);
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, this.simTime);
-    this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
+    this.doorScanAccum += dt;
+    if (this.doorScanAccum >= 1.0) {
+      this.doorScanAccum = 0;
+      this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
+    }
     this.bicycleRenderer.sync(this.bicycles);
     this.syncCampfireMeshes();
     this.updateDistantLodRings(false);
@@ -5952,7 +5975,7 @@ export class HighlineGameEngine {
     if (this.hudAccum >= 0.10) {
       this.hudAccum = 0;
       const mpSleep = this.mpClient?.getSleepStatus();
-      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''},${this.hudMinimalF1 ? 1 : 0},${this.mpClient?.getStatus() ?? ''},${this.mpClient?.getPlayerCount() ?? 0},${this.mpClient?.getPingMs() ?? 0},${mpSleep ? `${mpSleep.sleeping}/${mpSleep.total}` : ''}`;
+      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 6)},${Math.round(this.player.bio.stamina)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''},${this.hudMinimalF1 ? 1 : 0},${this.mpClient?.getStatus() ?? ''},${this.mpClient?.getPlayerCount() ?? 0},${this.mpClient?.getPingMs() ?? 0},${mpSleep ? `${mpSleep.sleeping}/${mpSleep.total}` : ''}`;
       if (sig !== this.lastHudSig) {
         this.lastHudSig = sig;
         this.emitHud();
