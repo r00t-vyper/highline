@@ -82,9 +82,12 @@ import {
 } from './voxelWorld';
 import { spawnWyomingWildlife, stepWildlifeAndBirds } from './wildlife';
 import {
+  WATER_LEVEL_VY,
   createInitialClimate,
   generateWyomingWorld,
   sampleCreekFactor,
+  sampleInfiniteTerrainHeightVy,
+  sampleLandmarksForLod,
   sampleRiverFactor,
 } from './worldGen';
 import {
@@ -1244,6 +1247,38 @@ test('Stamped landmark columns (ranch & frontier town) are pinned and survive di
   gen.streamAround(townPoi.x, townPoi.z, 6, 10, 80);
   const townAfter = countStructureBlocks(townPoi, 42);
   assert.equal(townAfter, townBefore, 'Frontier town building blocks must remain 100% intact after distant eviction and return');
+});
+
+test('Zero landmarks spawn in lakes, rivers, carved creeks, or underwater basins across multiple seeds', () => {
+  const seeds = [430720, 1337, 99999, 202501, 77777];
+  for (const seed of seeds) {
+    const lms = sampleLandmarksForLod(0, 0, 1200, seed);
+    const cell0Count = lms.filter((l) => l.key.startsWith('0,0:')).length;
+    assert.equal(cell0Count, 11, `Seed ${seed} must place all 11 starting dry landmarks (got ${cell0Count})`);
+    for (const lm of lms) {
+      for (let dx = -lm.radiusVx - 4; dx <= lm.radiusVx + 4; dx += 4) {
+        for (let dz = -lm.radiusVx - 4; dz <= lm.radiusVx + 4; dz += 4) {
+          const x = lm.vx + dx;
+          const z = lm.vz + dz;
+          const h = sampleInfiniteTerrainHeightVy(x, z, seed);
+          assert.ok(
+            h > WATER_LEVEL_VY + 1,
+            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps lake/water at (${x},${z}) with h=${h} <= ${WATER_LEVEL_VY + 1}`,
+          );
+          assert.ok(
+            sampleRiverFactor(x, z, seed) >= 0.125,
+            `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps river channel at (${x},${z})`,
+          );
+          if (h < WATER_LEVEL_VY + 10) {
+            assert.ok(
+              sampleCreekFactor(x, z, seed) >= 0.056,
+              `Landmark ${lm.key} (${lm.kind}) on seed ${seed} overlaps carved creek at (${x},${z})`,
+            );
+          }
+        }
+      }
+    }
+  }
 });
 
 

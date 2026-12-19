@@ -624,22 +624,46 @@ const RANCH_NAMES = [
   'Split Rail Barn',
 ];
 
+const cell0LandmarkCache = new Map<number, LandmarkPlacement[]>();
+function getCachedCoreLandmarks(seed: number): LandmarkPlacement[] {
+  let cached = cell0LandmarkCache.get(seed);
+  if (!cached) {
+    cached = computeCellLandmarks(0, 0, seed);
+    cell0LandmarkCache.set(seed, cached);
+  }
+  return cached;
+}
+
 function computeCellLandmarks(cellX: number, cellZ: number, seed: number): LandmarkPlacement[] {
   const out: LandmarkPlacement[] = [];
 
   const isDrySite = (vx: number, vz: number, radiusVx: number): boolean => {
-    // Sample center + 4 perimeter points so rivers/creeks NEVER cut into a town or house pad!
-    const checks: Array<[number, number]> = [
-      [vx, vz],
-      [vx + radiusVx * 0.65, vz],
-      [vx - radiusVx * 0.65, vz],
-      [vx, vz + radiusVx * 0.65],
-      [vx, vz - radiusVx * 0.65],
-    ];
-    for (const [cx, cz] of checks) {
-      if (sampleRiverFactor(cx, cz, seed) < 0.145) return false;
-      if (sampleCreekFactor(cx, cz, seed) < 0.062) return false;
+    // Densely sample full square footprint + apron buffer (corners, edges, interior & center)
+    // so NO lake, low basin, river, or carved creek can EVER intersect a building or yard!
+    const padR = radiusVx + 6;
+    const step = 4;
+    const minX = vx - padR;
+    const maxX = vx + padR;
+    const minZ = vz - padR;
+    const maxZ = vz + padR;
+    const isDryPoint = (px: number, pz: number): boolean => {
+      if (sampleRiverFactor(px, pz, seed) < 0.125) return false;
+      const h = sampleInfiniteTerrainHeightVy(px, pz, seed);
+      if (h <= WATER_LEVEL_VY + 1) return false;
+      if (h < WATER_LEVEL_VY + 10 && sampleCreekFactor(px, pz, seed) < 0.056) return false;
+      return true;
+    };
+    if (!isDryPoint(vx, vz)) return false;
+    for (let z = minZ; z <= maxZ; z += step) {
+      for (let x = minX; x <= maxX; x += step) {
+        if (!isDryPoint(x, z)) return false;
+      }
+      if (!isDryPoint(maxX, z)) return false;
     }
+    for (let x = minX; x <= maxX; x += step) {
+      if (!isDryPoint(x, maxZ)) return false;
+    }
+    if (!isDryPoint(maxX, maxZ)) return false;
     return true;
   };
 
@@ -762,12 +786,12 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
     for (const c of candidates) {
       let chosenVx = c.vx;
       let chosenVz = c.vz;
-      if (!fitsCleanly(chosenVx, chosenVz, c.radiusVx)) {
-        // Spiral search outward for a clean, dry, non-overlapping site
-        let found = false;
-        for (let ring = 14; ring <= 140 && !found; ring += 14) {
-          for (let a = 0; a < 12; a++) {
-            const ang = (a / 12) * Math.PI * 2;
+      let found = fitsCleanly(chosenVx, chosenVz, c.radiusVx);
+      if (!found) {
+        // Wide spiral search outward for a strictly dry, non-overlapping site
+        for (let ring = 14; ring <= 420 && !found; ring += 14) {
+          for (let a = 0; a < 20; a++) {
+            const ang = (a / 20) * Math.PI * 2;
             const tx = Math.round(c.vx + Math.cos(ang) * ring);
             const tz = Math.round(c.vz + Math.sin(ang) * ring);
             if (fitsCleanly(tx, tz, c.radiusVx)) {
@@ -778,14 +802,8 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
             }
           }
         }
-        // Guaranteed radial push-out fallback so no landmark ever sits near the crash clearing
-        const curDist = Math.hypot(chosenVx - CRASH_BASE_VX, chosenVz - CRASH_BASE_VZ);
-        if (!found && curDist < MIN_CRASH_SEPARATION_VX + 16) {
-          const ang = Math.atan2(chosenVz - CRASH_BASE_VZ, chosenVx - CRASH_BASE_VX);
-          chosenVx = Math.round(CRASH_BASE_VX + Math.cos(ang) * (MIN_CRASH_SEPARATION_VX + 18));
-          chosenVz = Math.round(CRASH_BASE_VZ + Math.sin(ang) * (MIN_CRASH_SEPARATION_VX + 18));
-        }
       }
+      if (!found) continue; // Never dump a landmark into a lake, river, or overlapping footprint!
       out.push({
         key: c.key,
         kind: c.kind,
@@ -812,229 +830,202 @@ function computeCellLandmarks(cellX: number, cellZ: number, seed: number): Landm
 
   // Never let an outer-cell landmark encroach upon the opening Plane Crash clearing or any cell (0,0) landmark!
   if (Math.hypot(baseVx - CRASH_BASE_VX, baseVz - CRASH_BASE_VZ) < MIN_CRASH_SEPARATION_VX + 24) return out;
-  if (!isDrySite(baseVx, baseVz, 22)) {
-    const tvx = baseVx + 44;
-    const tvz = baseVz + 30;
-    if (
-      Math.hypot(tvx - CRASH_BASE_VX, tvz - CRASH_BASE_VZ) >= MIN_CRASH_SEPARATION_VX + 24 &&
-      isDrySite(tvx, tvz, 10)
-    ) {
-      out.push({
-        key: `${cellX},${cellZ}:camp`,
-        kind: 'campsite',
-        vx: tvx,
-        vz: tvz,
-        radiusVx: 9,
-        cellX,
-        cellZ,
-        title: `Riverbank Backcountry Camp`,
-      });
+  const nearCore = Math.abs(cellX) <= 2 && Math.abs(cellZ) <= 2;
+  const coreLandmarks = nearCore ? getCachedCoreLandmarks(seed) : [];
+  const clearsCoreLandmarks = (vx: number, vz: number, radiusVx: number): boolean => {
+    if (!nearCore) return true;
+    for (const lm of coreLandmarks) {
+      if (Math.hypot(vx - lm.vx, vz - lm.vz) < radiusVx + lm.radiusVx + 28) return false;
     }
-    return out;
-  }
+    return true;
+  };
+
+  const findOuterDrySite = (startVx: number, startVz: number, radiusVx: number): { vx: number; vz: number } | null => {
+    if (
+      Math.hypot(startVx - CRASH_BASE_VX, startVz - CRASH_BASE_VZ) >= MIN_CRASH_SEPARATION_VX + 24 &&
+      clearsCoreLandmarks(startVx, startVz, radiusVx) &&
+      isDrySite(startVx, startVz, radiusVx)
+    ) {
+      return { vx: startVx, vz: startVz };
+    }
+    for (let ring = 18; ring <= 162; ring += 18) {
+      for (let a = 0; a < 12; a++) {
+        const ang = (a / 12) * Math.PI * 2;
+        const tx = Math.round(startVx + Math.cos(ang) * ring);
+        const tz = Math.round(startVz + Math.sin(ang) * ring);
+        if (
+          Math.hypot(tx - CRASH_BASE_VX, tz - CRASH_BASE_VZ) >= MIN_CRASH_SEPARATION_VX + 24 &&
+          clearsCoreLandmarks(tx, tz, radiusVx) &&
+          isDrySite(tx, tz, radiusVx)
+        ) {
+          return { vx: tx, vz: tz };
+        }
+      }
+    }
+    return null;
+  };
 
   const biome = getBiomeAt(baseVx, baseVz, seed);
   const subRoll = hashInt(cellX, cellZ, seed + 743);
 
+  let chosen: Omit<LandmarkPlacement, 'vx' | 'vz' | 'cellX' | 'cellZ'>;
   if (roll > 0.95) {
-    out.push({
+    chosen = {
       key: `${cellX},${cellZ}:vault`,
       kind: 'vault_bunker',
-      vx: baseVx,
-      vz: baseVz,
       radiusVx: 12,
-      cellX,
-      cellZ,
       title: `Sector ${cellX},${cellZ} Doomsday Vault`,
       variant: Math.abs(cellX + cellZ) % 2,
-    });
+    };
   } else if (roll > 0.86 && (biome === 'sage_plains' || biome === 'river_meadow' || biome === 'frontier_town')) {
     const idx = Math.floor(hashInt(cellX, cellZ, seed + 823) * TOWN_NAMES.length);
-    out.push({
+    chosen = {
       key: `${cellX},${cellZ}:town`,
       kind: 'frontier_town',
-      vx: baseVx,
-      vz: baseVz,
       radiusVx: 40,
-      cellX,
-      cellZ,
       title: `${TOWN_NAMES[idx]} Settlement`,
-    });
+    };
   } else if (biome === 'red_badlands') {
     if (subRoll > 0.62) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:mine`,
         kind: 'uranium_mine',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 18,
-        cellX,
-        cellZ,
         title: `Sector ${cellX},${cellZ} Reactor Shelter`,
-      });
+      };
     } else if (subRoll > 0.34) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:trailer`,
         kind: 'trailer_park',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 22,
-        cellX,
-        cellZ,
         title: `Badlands Trailer Park #${Math.abs(cellX * 5 + cellZ) + 1}`,
-      });
+      };
     } else {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:camp`,
         kind: 'campsite',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 9,
-        cellX,
-        cellZ,
         title: `Red Desert Campsite`,
-      });
+      };
     }
   } else if (biome === 'alpine_ridge') {
     if (subRoll > 0.48) {
       const idx = Math.floor(hashInt(cellX, cellZ, seed + 829) * TOWER_NAMES.length);
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:tower`,
         kind: 'watchtower',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 10,
-        cellX,
-        cellZ,
         title: `${TOWER_NAMES[idx]}`,
-      });
+      };
     } else if (subRoll > 0.22) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:cabin`,
         kind: 'ranger_cabin',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 10,
-        cellX,
-        cellZ,
         title: `Highline Timber Cabin`,
-      });
+      };
     } else {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:camp`,
         kind: 'campsite',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 9,
-        cellX,
-        cellZ,
         title: `Alpine Ridge Basecamp`,
-      });
+      };
     }
   } else if (biome === 'conifer_forest') {
     if (subRoll > 0.72) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:cabin`,
         kind: 'ranger_cabin',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 10,
-        cellX,
-        cellZ,
         title: `Timberline Ranger Cabin`,
-      });
+      };
     } else if (subRoll > 0.48) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:weed`,
         kind: 'weed_farm',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 14,
-        cellX,
-        cellZ,
         title: `Hidden Valley Hemp Farm`,
-      });
+      };
     } else if (subRoll > 0.28) {
       const idx = Math.floor(hashInt(cellX, cellZ, seed + 829) * TOWER_NAMES.length);
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:tower`,
         kind: 'watchtower',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 10,
-        cellX,
-        cellZ,
         title: `${TOWER_NAMES[idx]}`,
-      });
+      };
     } else {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:camp`,
         kind: 'campsite',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 9,
-        cellX,
-        cellZ,
         title: `Pinewood Campsite`,
-      });
+      };
     }
   } else {
     // sage_plains & river_meadow: sprawling ranches, suburbs, grain silos, trailer parks
     if (subRoll > 0.78) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:suburb`,
         kind: 'suburb',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 34,
-        cellX,
-        cellZ,
         title: `Abandoned Suburb Block ${Math.abs(cellX + cellZ * 3) + 1}`,
-      });
+      };
     } else if (subRoll > 0.56) {
       const idx = Math.floor(hashInt(cellX, cellZ, seed + 839) * RANCH_NAMES.length);
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:ranch`,
         kind: 'ranch_farm',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 40,
-        cellX,
-        cellZ,
         title: RANCH_NAMES[idx],
-      });
+      };
     } else if (subRoll > 0.36) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:silo`,
         kind: 'grain_silo',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 10,
-        cellX,
-        cellZ,
         title: `Plains Grain Silo`,
-      });
+      };
     } else if (subRoll > 0.18) {
-      out.push({
+      chosen = {
         key: `${cellX},${cellZ}:trailer`,
         kind: 'trailer_park',
-        vx: baseVx,
-        vz: baseVz,
         radiusVx: 22,
-        cellX,
-        cellZ,
         title: `Highline Trailer Park #${Math.abs(cellX * 5 + cellZ) + 1}`,
-      });
+      };
     } else {
+      chosen = {
+        key: `${cellX},${cellZ}:camp`,
+        kind: 'campsite',
+        radiusVx: 9,
+        title: `Prairie Campsite`,
+      };
+    }
+  }
+
+  // Validate using the chosen landmark's TRUE radiusVx + apron against lakes, rivers, and creeks!
+  const drySpot = findOuterDrySite(baseVx, baseVz, chosen.radiusVx);
+  if (drySpot) {
+    out.push({
+      ...chosen,
+      vx: drySpot.vx,
+      vz: drySpot.vz,
+      cellX,
+      cellZ,
+    });
+  } else if (chosen.kind !== 'campsite') {
+    const campSpot = findOuterDrySite(baseVx + 44, baseVz + 30, 9);
+    if (campSpot) {
       out.push({
         key: `${cellX},${cellZ}:camp`,
         kind: 'campsite',
-        vx: baseVx,
-        vz: baseVz,
+        vx: campSpot.vx,
+        vz: campSpot.vz,
         radiusVx: 9,
         cellX,
         cellZ,
-        title: `Prairie Campsite`,
+        title: `Riverbank Backcountry Camp`,
       });
     }
   }
@@ -1130,15 +1121,27 @@ export function generateWyomingWorld(
   };
 
   // Plane Crash opening clearing sits isolated in its own wilderness clearing (>= 83m from every building!)
+  const isCrashSiteDry = (cx: number, cz: number): boolean => {
+    for (let dz = -18; dz <= 18; dz += 6) {
+      for (let dx = -18; dx <= 18; dx += 6) {
+        const px = cx + dx;
+        const pz = cz + dz;
+        if (sampleRiverFactor(px, pz, effSeed) < 0.145) return false;
+        if (sampleCreekFactor(px, pz, effSeed) < 0.062) return false;
+        if (sampleInfiniteTerrainHeightVy(px, pz, effSeed) <= WATER_LEVEL_VY + 1) return false;
+      }
+    }
+    return true;
+  };
   let crashClearVx = 120;
   let crashClearVz = 120;
-  if (sampleRiverFactor(crashClearVx, crashClearVz, effSeed) < 0.14 || sampleCreekFactor(crashClearVx, crashClearVz, effSeed) < 0.06) {
-    for (let r = 6; r <= 42; r += 6) {
+  if (!isCrashSiteDry(crashClearVx, crashClearVz)) {
+    for (let r = 6; r <= 72; r += 6) {
       let foundDry = false;
-      for (let a = 0; a < 8; a++) {
-        const tx = Math.round(120 + Math.cos((a / 8) * Math.PI * 2) * r);
-        const tz = Math.round(120 + Math.sin((a / 8) * Math.PI * 2) * r);
-        if (sampleRiverFactor(tx, tz, effSeed) >= 0.14 && sampleCreekFactor(tx, tz, effSeed) >= 0.06) {
+      for (let a = 0; a < 12; a++) {
+        const tx = Math.round(120 + Math.cos((a / 12) * Math.PI * 2) * r);
+        const tz = Math.round(120 + Math.sin((a / 12) * Math.PI * 2) * r);
+        if (isCrashSiteDry(tx, tz)) {
           crashClearVx = tx;
           crashClearVz = tz;
           foundDry = true;
@@ -2193,7 +2196,7 @@ export function generateWyomingWorld(
   const structCtx: StructureContext = {
     world,
     seed: effSeed,
-    sampleHeight: (vx, vz) => sampleInfiniteTerrainHeightVy(vx, vz, effSeed),
+    sampleHeight: (vx, vz) => Math.max(WATER_LEVEL_VY + 1, sampleInfiniteTerrainHeightVy(vx, vz, effSeed)),
     sampleSurfaceBlock: sampleNaturalSurfaceBlock,
     levelPad: levelFoundationPad,
     registerContainer,
@@ -2209,7 +2212,7 @@ export function generateWyomingWorld(
   const stampUraniumMine = (lm: LandmarkPlacement): void => {
     const mX = lm.vx;
     const mZ = lm.vz;
-    const mY = sampleInfiniteTerrainHeightVy(mX, mZ, effSeed) + 1;
+    const mY = Math.max(WATER_LEVEL_VY + 2, sampleInfiniteTerrainHeightVy(mX, mZ, effSeed) + 1);
     levelFoundationPad(mX - 4, mZ - 5, mX + 4, mZ + 2, mY, 10, BLOCK_IDS.RED_DESERT_SANDSTONE);
     for (let y = 0; y <= 5; y++) {
       world.setBlock(mX - 2, mY + y, mZ, BLOCK_IDS.MINE_CRIBBING_TIMBER, false);
