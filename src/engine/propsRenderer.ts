@@ -11,6 +11,7 @@
 
 import * as THREE from 'three';
 import { WorldPropPlacement } from '../sim/prefabs';
+import { pickVehiclePaintVariant } from '../sim/vehicleGeometry';
 
 export function applyWorldBoxUVs(
   geo: THREE.BoxGeometry,
@@ -173,6 +174,8 @@ export class WorldPropsRenderer {
   private readonly alivePropIds = new Set<string>();
   private readonly campfireMeshes = new Map<string, { root: THREE.Group; flames: THREE.Mesh[] }>();
   private readonly mats: Record<string, THREE.Material>;
+  private readonly paintMatCache = new Map<string, THREE.MeshStandardMaterial>();
+  private readonly lampBulbs = new Map<string, { mesh: THREE.Mesh; isNpcTown: boolean }>();
   private readonly boxGeoCache = new Map<string, THREE.BoxGeometry>();
   private readonly fireflies: THREE.Points;
   private readonly fireflyPos: Float32Array;
@@ -208,6 +211,16 @@ export class WorldPropsRenderer {
     return geo;
   }
 
+  private getVehiclePaintMat(propId: string): THREE.MeshStandardMaterial {
+    const v = pickVehiclePaintVariant(propId);
+    let mat = this.paintMatCache.get(v.id);
+    if (!mat) {
+      mat = makeAutoPaintMat(v.bodyHex, v.grimeHex, 0.56, 0.34);
+      this.paintMatCache.set(v.id, mat);
+    }
+    return mat;
+  }
+
   constructor() {
     this.mats = {
       aluminum: makeAutoPaintMat(0xa5adb0, 0x73797d, 0.46, 0.52),
@@ -240,6 +253,13 @@ export class WorldPropsRenderer {
         emissive: 0xffaa44,
         emissiveIntensity: 1.55,
         roughness: 0.25,
+      }),
+      lampOff: new THREE.MeshStandardMaterial({
+        color: 0x3b3d40,
+        emissive: 0x000000,
+        emissiveIntensity: 0.0,
+        roughness: 0.38,
+        metalness: 0.2,
       }),
       riverStone: makePropMat(0x6d6c68, 0x44423e, 0.9, 0.06),
       firewood: makePropMat(0x543822, 0x261a11, 0.88, 0.03),
@@ -596,6 +616,7 @@ export class WorldPropsRenderer {
       box(0.26, 0.14, 0.28, 0.64, 2.26, 0, this.mats.chrome);
       box(0.26, 0.14, 0.44, 0.64, 2.26, 0.44, this.mats.ambulanceBlue);
     } else if (p.kind === 'broken_pickup') {
+      const bodyMat = this.getVehiclePaintMat(p.id);
       const wRad = 0.33;
       const trackZ = 0.86;
       // Solid steel chassis frame & connected front/rear axles
@@ -616,9 +637,9 @@ export class WorldPropsRenderer {
       box(0.18, 0.18, 1.88, -2.02, 0.50, 0, this.mats.chrome);
       // Recessed rear pickup cargo bed (solid floor + left/right walls + tailgate)
       box(1.76, 0.14, 1.72, -1.04, 0.56, 0, this.mats.pickupBed);
-      box(1.80, 0.44, 0.16, -1.04, 0.82, -0.82, this.mats.pickup);
-      box(1.80, 0.44, 0.16, -1.04, 0.82, 0.82, this.mats.pickup);
-      box(0.16, 0.44, 1.68, -1.86, 0.82, 0, this.mats.pickup);
+      box(1.80, 0.44, 0.16, -1.04, 0.82, -0.82, bodyMat);
+      box(1.80, 0.44, 0.16, -1.04, 0.82, 0.82, bodyMat);
+      box(0.16, 0.44, 1.68, -1.86, 0.82, 0, bodyMat);
       // Bed cap rails
       box(1.82, 0.06, 0.18, -1.04, 1.06, -0.82, this.mats.chassisDark);
       box(1.82, 0.06, 0.18, -1.04, 1.06, 0.82, this.mats.chassisDark);
@@ -626,26 +647,27 @@ export class WorldPropsRenderer {
       box(0.06, 0.24, 0.18, -1.96, 0.84, -0.74, this.mats.taillight).castShadow = false;
       box(0.06, 0.24, 0.18, -1.96, 0.84, 0.74, this.mats.taillight).castShadow = false;
       // Cab lower body & long Wyoming pickup hood
-      box(1.16, 0.54, 1.76, 0.40, 0.76, 0, this.mats.pickup);
-      box(1.02, 0.50, 1.72, 1.44, 0.74, 0, this.mats.pickup);
-      box(1.00, 0.09, 1.56, 1.42, 1.02, 0, this.mats.pickup);
+      box(1.16, 0.54, 1.76, 0.40, 0.76, 0, bodyMat);
+      box(1.02, 0.50, 1.72, 1.44, 0.74, 0, bodyMat);
+      box(1.00, 0.09, 1.56, 1.42, 1.02, 0, bodyMat);
       // Front grille & twin headlights
       box(0.08, 0.32, 0.96, 1.96, 0.78, 0, this.mats.grille);
       box(0.06, 0.18, 0.26, 1.97, 0.80, -0.68, this.mats.headlight).castShadow = false;
       box(0.06, 0.18, 0.26, 1.97, 0.80, 0.68, this.mats.headlight).castShadow = false;
       // Cab interior bulkhead, windshield, side windows, roof & pillars
-      box(0.14, 0.62, 1.62, -0.10, 1.32, 0, this.mats.pickup);
+      box(0.14, 0.62, 1.62, -0.10, 1.32, 0, bodyMat);
       box(0.96, 0.54, 1.56, 0.40, 1.32, 0, this.mats.glass);
-      box(1.18, 0.12, 1.68, 0.38, 1.64, 0, this.mats.pickup);
+      box(1.18, 0.12, 1.68, 0.38, 1.64, 0, bodyMat);
       // A-pillars & B-pillars
-      box(0.10, 0.60, 0.10, 0.90, 1.34, -0.76, this.mats.pickup, 0, 0, 0.22);
-      box(0.10, 0.60, 0.10, 0.90, 1.34, 0.76, this.mats.pickup, 0, 0, 0.22);
-      box(0.10, 0.58, 0.10, -0.12, 1.32, -0.77, this.mats.pickup);
-      box(0.10, 0.58, 0.10, -0.12, 1.32, 0.77, this.mats.pickup);
+      box(0.10, 0.60, 0.10, 0.90, 1.34, -0.76, bodyMat, 0, 0, 0.22);
+      box(0.10, 0.60, 0.10, 0.90, 1.34, 0.76, bodyMat, 0, 0, 0.22);
+      box(0.10, 0.58, 0.10, -0.12, 1.32, -0.77, bodyMat);
+      box(0.10, 0.58, 0.10, -0.12, 1.32, 0.77, bodyMat);
       // Side mirrors & subtle weathering patch
       box(0.08, 0.18, 0.16, 0.78, 1.24, -0.94, this.mats.chassisDark).castShadow = false;
       box(0.08, 0.18, 0.16, 0.78, 1.24, 0.94, this.mats.chassisDark).castShadow = false;
     } else if (p.kind === 'broken_sedan') {
+      const bodyMat = this.getVehiclePaintMat(p.id);
       const wRad = 0.29;
       const trackZ = 0.82;
       // Undercarriage & connected axles
@@ -660,9 +682,9 @@ export class WorldPropsRenderer {
       box(0.16, 0.16, 1.76, 1.90, 0.44, 0, this.mats.chrome);
       box(0.16, 0.16, 1.76, -1.90, 0.44, 0, this.mats.chrome);
       // Main sedan beltline body, trunk & sloping hood
-      box(3.72, 0.48, 1.68, 0, 0.64, 0, this.mats.sedan);
-      box(0.92, 0.08, 1.56, 1.34, 0.90, 0, this.mats.sedan, 0, 0, -0.06);
-      box(0.84, 0.08, 1.56, -1.36, 0.90, 0, this.mats.sedan, 0, 0, 0.05);
+      box(3.72, 0.48, 1.68, 0, 0.64, 0, bodyMat);
+      box(0.92, 0.08, 1.56, 1.34, 0.90, 0, bodyMat, 0, 0, -0.06);
+      box(0.84, 0.08, 1.56, -1.36, 0.90, 0, bodyMat, 0, 0, 0.05);
       // Lights & grille
       box(0.08, 0.22, 0.84, 1.88, 0.66, 0, this.mats.grille);
       box(0.06, 0.16, 0.26, 1.89, 0.66, -0.62, this.mats.headlight).castShadow = false;
@@ -671,11 +693,11 @@ export class WorldPropsRenderer {
       box(0.06, 0.18, 0.30, -1.89, 0.68, 0.62, this.mats.taillight).castShadow = false;
       // Greenhouse glass, roof & A/B/C pillars
       box(1.66, 0.46, 1.48, -0.06, 1.12, 0, this.mats.glass);
-      box(1.48, 0.10, 1.52, -0.08, 1.38, 0, this.mats.sedan);
+      box(1.48, 0.10, 1.52, -0.08, 1.38, 0, bodyMat);
       for (const sz of [-0.72, 0.72]) {
-        box(0.09, 0.50, 0.09, 0.72, 1.12, sz, this.mats.sedan, 0, 0, 0.34);
-        box(0.09, 0.48, 0.09, -0.10, 1.12, sz, this.mats.sedan);
-        box(0.10, 0.50, 0.09, -0.84, 1.12, sz, this.mats.sedan, 0, 0, -0.34);
+        box(0.09, 0.50, 0.09, 0.72, 1.12, sz, bodyMat, 0, 0, 0.34);
+        box(0.09, 0.48, 0.09, -0.10, 1.12, sz, bodyMat);
+        box(0.10, 0.50, 0.09, -0.84, 1.12, sz, bodyMat, 0, 0, -0.34);
       }
       box(0.08, 0.14, 0.14, 0.56, 1.00, -0.86, this.mats.chassisDark).castShadow = false;
       box(0.08, 0.14, 0.14, 0.56, 1.00, 0.86, this.mats.chassisDark).castShadow = false;
@@ -683,11 +705,13 @@ export class WorldPropsRenderer {
       box(0.1, 2.35, 0.1, 0, 1.175, 0, this.mats.aluminum, 0, 0, 0.06);
       box(0.95, 0.36, 0.06, 0, 2.18, 0, this.mats.signYellow, 0, 0, -0.05);
     } else if (p.kind === 'street_lamp') {
-      // Cast-iron Frontier Town streetlamp with plinth, tall post, arm bracket, warm lantern & cap
+      // Cast-iron streetlamp — lantern only lights up at NIGHT in NPC-lived towns (meta === 'npc_town')!
       box(0.36, 0.32, 0.36, 0, 0.16, 0, this.mats.lampIron);
       box(0.14, 3.35, 0.14, 0, 1.85, 0, this.mats.lampIron);
       box(0.68, 0.09, 0.1, 0.28, 3.45, 0, this.mats.lampIron);
-      box(0.28, 0.32, 0.28, 0.56, 3.24, 0, this.mats.lampGlow);
+      const bulb = box(0.28, 0.32, 0.28, 0.56, 3.24, 0, this.mats.lampOff);
+      bulb.castShadow = false;
+      this.lampBulbs.set(p.id, { mesh: bulb, isNpcTown: p.meta === 'npc_town' });
       box(0.38, 0.08, 0.38, 0.56, 3.43, 0, this.mats.lampIron);
     }
 
@@ -813,6 +837,7 @@ export class WorldPropsRenderer {
         this.group.remove(g);
         this.meshes.delete(id);
         this.propChunkCoords.delete(id);
+        this.lampBulbs.delete(id);
         if (id === this.crashPlaneId) {
           this.hasCrashPlane = false;
           this.crashPlaneId = null;
@@ -843,6 +868,14 @@ export class WorldPropsRenderer {
     windX = 0,
     windZ = 0,
   ): void {
+    // Toggle streetlight lantern bulbs strictly ON at night AND strictly in NPC-lived towns!
+    for (const info of this.lampBulbs.values()) {
+      const targetMat = isNight && info.isNpcTown ? this.mats.lampGlow : this.mats.lampOff;
+      if (info.mesh.material !== targetMat) {
+        info.mesh.material = targetMat;
+      }
+    }
+
     // Rising crash-site smoke plume
     if (this.hasCrashPlane) {
       for (const sm of this.smokeParticles) {
@@ -931,6 +964,12 @@ export class WorldPropsRenderer {
       if ((m as THREE.MeshStandardMaterial).map) (m as THREE.MeshStandardMaterial).map!.dispose();
       m.dispose();
     }
+    for (const m of this.paintMatCache.values()) {
+      if (m.map) m.map.dispose();
+      m.dispose();
+    }
+    this.paintMatCache.clear();
+    this.lampBulbs.clear();
     this.fireflies.geometry.dispose();
     this.fireflyMat.dispose();
     this.fireflyTex.dispose();

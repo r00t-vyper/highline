@@ -478,21 +478,32 @@ export function sampleInfiniteTerrainHeightVy(vx: number, vz: number, seed = act
     h += alpineT * alpineT * (26.0 + ridge * 18.0 + crag * 4.5);
   }
 
-  // Terraced Red Desert sandstone mesas & carved canyon benches
-  const biome = getBiomeAt(vx, vz, seed);
-  if (biome === 'red_badlands') {
+  // Smoothly blended biome elevation features (zero sudden step-jumps across biome boundaries!)
+  const tempField = fbm2D(wx * 0.0029 + 31.4, wz * 0.0029 - 19.7, seed + 419, 3);
+  const moistField = fbm2D(wx * 0.0031 - 44.2, wz * 0.0031 + 27.1, seed + 433, 3);
+  const smoothstep01 = (e0: number, e1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const badlandsWeight = smoothstep01(0.50, 0.66, tempField) * (1 - smoothstep01(0.36, 0.54, moistField));
+  if (badlandsWeight > 0.001) {
     const mesa = fbm2D(wx * 0.0088, wz * 0.0088, seed + 613, 3);
+    let mesaDelta = 0;
     if (mesa > 0.56) {
-      const steps = Math.floor((mesa - 0.56) * 28);
-      h += steps * 1.6;
+      const scaled = (mesa - 0.56) * 28;
+      const stepBase = Math.floor(scaled);
+      const stepFrac = scaled - stepBase;
+      const softFrac = stepFrac * stepFrac * (3 - 2 * stepFrac);
+      mesaDelta = (stepBase + softFrac) * 1.45;
     } else if (mesa < 0.34) {
-      // Shallow dry arroyo canyon incisions
       const canyonT = Math.min(1, (0.34 - mesa) / 0.22);
-      h -= canyonT * canyonT * 4.6;
+      mesaDelta = -canyonT * canyonT * 4.4;
     }
-  } else if (biome === 'conifer_forest') {
-    // Rolling timberland spurs & ravines
-    h += (crag - 0.5) * 2.4;
+    h += mesaDelta * badlandsWeight;
+  }
+  const coniferWeight = smoothstep01(0.41, 0.58, moistField);
+  if (coniferWeight > 0.001) {
+    h += (crag - 0.5) * 2.4 * coniferWeight;
   }
 
   // Gentle valley clearing around starting crash & ranch plaza (vx ~95..140, vz ~95..145)
@@ -1627,6 +1638,13 @@ export function generateWyomingWorld(
         world.setBlock(x, rY - 1, z, BLOCK_IDS.PINE_FLOOR_PLANK, false);
       }
     }
+    const ranchWallPalette = [
+      BLOCK_IDS.HOUSE_SIDING_CREAM,
+      BLOCK_IDS.HOUSE_SIDING_SAGE,
+      BLOCK_IDS.HOUSE_SIDING_SAND,
+      BLOCK_IDS.PINE_LUMBER_WALL,
+    ];
+    const ranchWallBlock = ranchWallPalette[((rx0 * 11 + rz0 * 17) >>> 0) % ranchWallPalette.length];
     const rDoorX = rx0 + 6;
     for (let y = 0; y <= 5; y++) {
       for (let x = rx0; x <= rx1; x++) {
@@ -1645,7 +1663,7 @@ export function generateWyomingWorld(
           if (isDoor) continue;
           if (isCorner) world.setBlock(x, rY + y, z, BLOCK_IDS.PINE_TIMBER_POST, false);
           else if (isWin) world.setBlock(x, rY + y, z, BLOCK_IDS.PINE_WINDOW_FRAME, false);
-          else world.setBlock(x, rY + y, z, BLOCK_IDS.PINE_LUMBER_WALL, false);
+          else world.setBlock(x, rY + y, z, ranchWallBlock, false);
         }
       }
     }
@@ -1692,10 +1710,26 @@ export function generateWyomingWorld(
       world.setBlock(fx, rY, rz1 + 3, BLOCK_IDS.WHITE_PICKET_FENCE, false);
     }
 
-    // Interior workbenches, wall-flush ranch furniture, living room couch + coffee table & grounded yard campfire!
-    world.setBlock(rx0 + 2, rY, rz0 + 2, BLOCK_IDS.CARPENTRY_BENCH, false);
-    world.setBlock(rx1 - 2, rY, rz0 + 2, BLOCK_IDS.COOKING_HERBAL_BENCH, false);
-    world.setBlock(rx0 + 2, rY, rz1 - 2, BLOCK_IDS.RELOADING_BENCH, false);
+    // Interior ceiling lights (turn ON at night) + wall-flush ranch furniture
+    world.setBlock(rx0 + 4, rY + 5, rz0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(rx1 - 4, rY + 5, rz0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    // Workbenches moved OUTSIDE and lined up cleanly along the west side wall, facing outward (-X / West = 3)
+    const benchOutX = rx0 - 2;
+    const ranchBenches: Array<[number, number]> = [
+      [rz0 + 2, BLOCK_IDS.CARPENTRY_BENCH],
+      [rz0 + 6, BLOCK_IDS.COOKING_HERBAL_BENCH],
+      [rz0 + 10, BLOCK_IDS.RELOADING_BENCH],
+    ];
+    for (const [bz, bId] of ranchBenches) {
+      for (let bx = benchOutX - 1; bx <= benchOutX + 1; bx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          world.setBlock(bx, rY - 1, bz + dz, BLOCK_IDS.PACKED_RANCH_DIRT, false);
+          for (let hy = 0; hy <= 3; hy++) world.setBlock(bx, rY + hy, bz + dz, BLOCK_IDS.AIR, false);
+        }
+      }
+      world.setBlock(benchOutX, rY, bz, bId, false);
+      world.setBlockFacing(benchOutX, rY, bz, 3);
+    }
     registerContainer(
       makeContainer('dresser', 'Ranch Bedroom Dresser', (rx1 - 0.55) * VOXEL_SIZE, rY * VOXEL_SIZE, (rz0 + 5.5) * VOXEL_SIZE, -Math.PI * 0.5, 'civilian'),
     );
@@ -1790,7 +1824,15 @@ export function generateWyomingWorld(
         }
       }
     }
-    world.setBlock(bx0 + 2, bY, bz0 + 2, BLOCK_IDS.SMITHING_FORGE, false);
+    // Place barn forge neatly outside along the east side wall facing outward (+X / East = 2)
+    for (let bx = bx1 + 1; bx <= bx1 + 3; bx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        world.setBlock(bx, bY - 1, bz0 + 3 + dz, getApronTopBlock(bx, bz0 + 3 + dz, bY - 1), false);
+        for (let hy = 0; hy <= 3; hy++) world.setBlock(bx, bY + hy, bz0 + 3 + dz, BLOCK_IDS.AIR, false);
+      }
+    }
+    world.setBlock(bx1 + 2, bY, bz0 + 3, BLOCK_IDS.SMITHING_FORGE, false);
+    world.setBlockFacing(bx1 + 2, bY, bz0 + 3, 2);
 
     // Ground guns & survival supplies at the Ranch porch, interior & Red Barn!
     registerLoot(
@@ -1923,8 +1965,12 @@ export function generateWyomingWorld(
         }
       }
     }
-    world.setBlock(sx0 + 2, townY, sz0 + 2, BLOCK_IDS.RELOADING_BENCH, false);
-    world.setBlock(sx1 - 2, townY, sz0 + 2, BLOCK_IDS.SMITHING_FORGE, false);
+    // Sheriff ceiling lights + workbenches lined up outside west wall facing outward (-X / 3)
+    world.setBlock(sx0 + 7, townY + 5, sz0 + 6, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(sx0 - 2, townY, sz0 + 3, BLOCK_IDS.RELOADING_BENCH, false);
+    world.setBlockFacing(sx0 - 2, townY, sz0 + 3, 3);
+    world.setBlock(sx0 - 2, townY, sz0 + 7, BLOCK_IDS.SMITHING_FORGE, false);
+    world.setBlockFacing(sx0 - 2, townY, sz0 + 7, 3);
 
     registerDecal({
       id: `sheriff_poster_${lm.key}`,
@@ -1997,8 +2043,12 @@ export function generateWyomingWorld(
     for (let x = gx0 + 4; x <= gx1 - 4; x++) {
       world.setBlock(x, townY, gz0 + 4, BLOCK_IDS.STORE_COUNTER, false);
     }
-    world.setBlock(gx0 + 2, townY, gz0 + 2, BLOCK_IDS.CARPENTRY_BENCH, false);
-    world.setBlock(gx1 - 2, townY, gz0 + 2, BLOCK_IDS.COOKING_HERBAL_BENCH, false);
+    // General store ceiling light + workbenches lined up outside north wall facing outward (-Z / 0)
+    world.setBlock(gx0 + 8, townY + 5, gz0 + 6, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(gx0 + 4, townY, gz0 - 2, BLOCK_IDS.CARPENTRY_BENCH, false);
+    world.setBlockFacing(gx0 + 4, townY, gz0 - 2, 0);
+    world.setBlock(gx0 + 9, townY, gz0 - 2, BLOCK_IDS.COOKING_HERBAL_BENCH, false);
+    world.setBlockFacing(gx0 + 9, townY, gz0 - 2, 0);
     registerContainer(
       makeContainer('grocery_shelf', 'Frontier Grocery Shelf (Canned Goods)', (gx0 + 2.5) * VOXEL_SIZE, townY * VOXEL_SIZE, (gz0 + 6.5) * VOXEL_SIZE, 0, 'grocery'),
     );
@@ -2145,25 +2195,30 @@ export function generateWyomingWorld(
         world.setBlock(x, townY + 6, z, BLOCK_IDS.CORRUGATED_TIN_SHEET, false);
       }
     }
-    world.setBlock(mx0 + 2, townY, mz0 + 2, BLOCK_IDS.SMITHING_FORGE, false);
+    world.setBlock(mx1 + 2, townY, mz0 + 4, BLOCK_IDS.SMITHING_FORGE, false);
+    world.setBlockFacing(mx1 + 2, townY, mz0 + 4, 2);
     world.setBlock(mx1 - 2, townY, mz0 + 2, BLOCK_IDS.EXPLOSIVE_FUEL_BARREL, false);
+    // Interior ceiling lights for Gun Shop, Clinic & Mechanic Garage
+    world.setBlock(ax0 + 8, townY + 5, az0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(cx0 + 8, townY + 5, cz0 + 6, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(mx0 + 5, townY + 5, mz0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
     registerContainer(
       makeContainer('crate', 'Mechanic Tool & Parts Crate', (mx0 + 5.5) * VOXEL_SIZE, townY * VOXEL_SIZE, (mz0 + 2.5) * VOXEL_SIZE, 0, 'military'),
     );
 
-    // Town plaza picket fences + 6 warm streetlights flanking Main Street!
+    // Town plaza picket fences + 6 warm streetlights flanking Main Street (NPC-lived town ONLY -> ON at night!)
     for (let fx = cx - 32; fx <= cx + 32; fx++) {
       if (Math.abs(fx - (cx - 12)) <= 3 || Math.abs(fx - (cx + 15)) <= 3) continue;
       if (fx >= cx - 8 && fx <= cx + 6) {
         world.setBlock(fx, townY, cz - 7, BLOCK_IDS.WHITE_PICKET_FENCE, false);
       }
     }
-    registerProp(makeProp('street_lamp', (cx - 32) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5));
-    registerProp(makeProp('street_lamp', (cx - 16) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5));
-    registerProp(makeProp('street_lamp', (cx - 2) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5));
-    registerProp(makeProp('street_lamp', (cx + 12) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5));
-    registerProp(makeProp('street_lamp', (cx + 26) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5));
-    registerProp(makeProp('street_lamp', (cx + 34) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5));
+    registerProp(makeProp('street_lamp', (cx - 32) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5, undefined, 'npc_town'));
+    registerProp(makeProp('street_lamp', (cx - 16) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5, undefined, 'npc_town'));
+    registerProp(makeProp('street_lamp', (cx - 2) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5, undefined, 'npc_town'));
+    registerProp(makeProp('street_lamp', (cx + 12) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5, undefined, 'npc_town'));
+    registerProp(makeProp('street_lamp', (cx + 26) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, Math.PI * 0.5, undefined, 'npc_town'));
+    registerProp(makeProp('street_lamp', (cx + 34) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 6) * VOXEL_SIZE, -Math.PI * 0.5, undefined, 'npc_town'));
 
     registerProp(makeProp('broken_pickup', (cx - 34) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz + 10) * VOXEL_SIZE, 0.2, 'Town Utility Truck'));
     registerProp(makeProp('street_sign', (cx - 36) * VOXEL_SIZE, townY * VOXEL_SIZE, (cz - 6) * VOXEL_SIZE, 0, 'MAIN ST'));
@@ -2269,7 +2324,10 @@ export function generateWyomingWorld(
         }
       }
     }
-    world.setBlock(x0 + 2, y0, z0 + 2, BLOCK_IDS.COOKING_HERBAL_BENCH, false);
+    // Ranger cabin ceiling light + cooking bench lined up outside east side wall facing outward (+X / 2)
+    world.setBlock(lm.vx, y0 + 4, lm.vz, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+    world.setBlock(x1 + 2, y0, z0 + 4, BLOCK_IDS.COOKING_HERBAL_BENCH, false);
+    world.setBlockFacing(x1 + 2, y0, z0 + 4, 2);
     world.setBlock(x0 + 2, y0, z1 + 2, BLOCK_IDS.CAMPFIRE_HEARTH, false);
 
     registerLoot(
@@ -2498,7 +2556,7 @@ export function generateWyomingWorld(
       // Towering 2×2 Old-Growth Ponderosa Pine (22..29 half-voxels) with flared roots & tiered boughs!
       const h = Math.min(WORLD_VY - gy - 5, 22 + Math.floor(hashInt(vx, vz, effSeed + 2099) * 8));
       if (h < 18) return;
-      // Flared buttress roots gripping the ground
+      // Subtle flush root flare SLABS gripping the ground (trunk stock stays full blocks!)
       const rootOffsets: readonly [number, number][] = [
         [-1, 0],
         [-1, 1],
@@ -2510,12 +2568,11 @@ export function generateWyomingWorld(
         [1, 2],
       ];
       for (let i = 0; i < rootOffsets.length; i++) {
-        if (hashInt(vx + i * 11, vz - i * 7, effSeed + 2141) > 0.42) {
+        if (hashInt(vx + i * 11, vz - i * 7, effSeed + 2141) > 0.45) {
           const [rx, rz] = rootOffsets[i];
-          placeLogSafe(vx + rx, gy, vz + rz, BLOCK_IDS.PONDEROSA_LOG);
-          placeLogSafe(vx + rx, gy + 1, vz + rz, BLOCK_IDS.PONDEROSA_LOG);
-          if (hashInt(vx + i * 5, vz, effSeed + 2153) > 0.65) {
-            placeLogSafe(vx + rx, gy + 2, vz + rz, BLOCK_IDS.PONDEROSA_LOG);
+          const rGy = sampleInfiniteTerrainHeightVy(vx + rx, vz + rz, effSeed);
+          if (Math.abs(rGy - gy) <= 1 && rGy > WATER_LEVEL_VY) {
+            placeLogSafe(vx + rx, rGy + 1, vz + rz, BLOCK_IDS.PONDEROSA_LOG_SLAB);
           }
         }
       }
@@ -2577,6 +2634,20 @@ export function generateWyomingWorld(
                 : species === 'blue_spruce'
                   ? BLOCK_IDS.ENGELMANN_SPRUCE_LOG
                   : BLOCK_IDS.LODGEPOLE_LOG;
+    const logSlabId =
+      species === 'aspen'
+        ? BLOCK_IDS.QUAKING_ASPEN_LOG_SLAB
+        : species === 'birch'
+          ? BLOCK_IDS.SILVER_BIRCH_LOG_SLAB
+          : species === 'cedar'
+            ? BLOCK_IDS.RED_CEDAR_LOG_SLAB
+            : species === 'cottonwood'
+              ? BLOCK_IDS.COTTONWOOD_LOG_SLAB
+              : species === 'ponderosa'
+                ? BLOCK_IDS.PONDEROSA_LOG_SLAB
+                : species === 'blue_spruce'
+                  ? BLOCK_IDS.ENGELMANN_SPRUCE_LOG_SLAB
+                  : BLOCK_IDS.LODGEPOLE_LOG_SLAB;
     const leafId =
       species === 'aspen' || species === 'birch'
         ? BLOCK_IDS.QUAKING_ASPEN_LEAVES
@@ -2606,8 +2677,8 @@ export function generateWyomingWorld(
     // Occasional lightning-struck deadwood conifer snag (~7%) with jutting branches for stark frontier silhouette
     const isSnag = (species === 'lodgepole' || species === 'ponderosa') && hashInt(vx, vz, effSeed + 2909) > 0.93;
 
-    // Ground-hugging matching-species textured tree roots around trunk base (never floating on slopes)
-    const rootThreshold = species === 'ponderosa' || species === 'cedar' || species === 'cottonwood' ? 0.32 : 0.56;
+    // Ground-hugging matching-species root flare SLABS around trunk base (trunk stock remains full blocks!)
+    const rootThreshold = species === 'ponderosa' || species === 'cedar' || species === 'cottonwood' ? 0.36 : 0.58;
     for (let i = 0; i < 4; i++) {
       if (hashInt(vx + i * 13, vz, effSeed + 2917) > rootThreshold) {
         const [rdx, rdz] = sideDirs[i];
@@ -2615,17 +2686,7 @@ export function generateWyomingWorld(
         const rz = vz + rdz;
         const rGy = sampleInfiniteTerrainHeightVy(rx, rz, effSeed);
         if (Math.abs(rGy - gy) <= 1 && rGy > WATER_LEVEL_VY) {
-          placeLogSafe(rx, rGy, rz, logId); // Root embedded in soil
-          placeLogSafe(rx, rGy + 1, rz, logId); // Exposed root knuckle matching tree species bark!
-          if (hashInt(rx, rz, effSeed + 2927) > 0.55) {
-            const rx2 = vx + rdx * 2;
-            const rz2 = vz + rdz * 2;
-            const rGy2 = sampleInfiniteTerrainHeightVy(rx2, rz2, effSeed);
-            if (Math.abs(rGy2 - gy) <= 1 && rGy2 > WATER_LEVEL_VY && !isInsideAnyLandmarkClearZone(rx2, rz2, 1)) {
-              // Extended surface root flare embedded flush into earth
-              world.setBlock(rx2, rGy2, rz2, logId, false);
-            }
-          }
+          placeLogSafe(rx, rGy + 1, rz, logSlabId); // Flush half-height root slab!
         }
       }
     }
@@ -2648,7 +2709,7 @@ export function generateWyomingWorld(
       topZ = curZ;
     }
 
-    // Breakable deadwood side branches jutting from trunks (drop sticks for crafting!)
+    // Breakable deadwood side branches + higher upper-crown angled branches!
     const branchRoll = hashInt(vx, vz, effSeed + 3191);
     if ((branchRoll > 0.28 || isSnag) && h >= 7) {
       const bCount = isSnag ? 3 : branchRoll > 0.68 ? 2 : 1;
@@ -2662,6 +2723,20 @@ export function generateWyomingWorld(
           world.getBlock(trunkX + bdx, gy + by, trunkZ + bdz) === BLOCK_IDS.AIR
         ) {
           world.setBlock(trunkX + bdx, gy + by, trunkZ + bdz, BLOCK_IDS.TREE_SIDE_BRANCH, false);
+        }
+      }
+    }
+    if (!isSnag && h >= 9) {
+      // High structural branches extending outward into the upper crown for fuller natural silhouettes
+      const hiCount = 2 + (branchRoll > 0.55 ? 1 : 0);
+      for (let hb = 0; hb < hiCount; hb++) {
+        const by = Math.max(5, Math.floor(h * (0.62 + hb * 0.11)));
+        const trunkX = by >= bendY ? vx + leanDir[0] : vx;
+        const trunkZ = by >= bendY ? vz + leanDir[1] : vz;
+        const [bdx, bdz] = sideDirs[(Math.floor(hashInt(vx, vz + hb * 19, effSeed + 3343) * 4) + hb) % 4];
+        placeLogSafe(trunkX + bdx, gy + by, trunkZ + bdz, logId);
+        if (hb < 2 && by + 1 < h) {
+          placeLogSafe(trunkX + bdx * 2, gy + by + 1, trunkZ + bdz * 2, logId);
         }
       }
     }

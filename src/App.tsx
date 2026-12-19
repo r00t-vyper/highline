@@ -9,9 +9,12 @@ import { QuestNotepadModal } from './components/QuestNotepadModal';
 import { ScopeOverlay } from './components/ScopeOverlay';
 import { DeathModal, NpcDialogueModal, PauseModal } from './components/StatusModals';
 import { StartDeploymentConfig, TitleScreen, type MultiplayerConnectRequest } from './components/TitleScreen';
+import { VirtualKeyboardModal } from './components/VirtualKeyboardModal';
 import { WorldMapModal } from './components/WorldMapModal';
+import { sharedControllerInput } from './engine/controllerInput';
 import { HighlineGameEngine } from './engine/gameEngine';
 import type { MpConnectionStatus } from './engine/mpClient';
+import { useControllerMenuNav } from './engine/useControllerMenuNav';
 import { SavedCharacterProfile, SavedWorldSlot } from './sim/saves';
 import {
   GameSettings,
@@ -43,6 +46,16 @@ export default function App() {
   const [mpStatus, setMpStatus] = useState<MpConnectionStatus>('idle');
   const [mpStatusDetail, setMpStatusDetail] = useState('');
   const [mpJoinAddress, setMpJoinAddress] = useState('');
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatDraft, setChatDraft] = useState('');
+  const [vkState, setVkState] = useState<{
+    open: boolean;
+    title: string;
+    initialValue: string;
+    maxLength: number;
+    placeholder?: string;
+    onSubmit: ((val: string) => void) | null;
+  }>({ open: false, title: 'Virtual Keyboard', initialValue: '', maxLength: 120, onSubmit: null });
 
   const refreshSaveLists = useCallback(() => {
     const engine = engineRef.current;
@@ -101,10 +114,54 @@ export default function App() {
     };
   }, []);
 
-  // Keep engine's externalModalOpen synced whenever overlay changes via UI buttons
+  // Keep engine's externalModalOpen synced whenever overlay, chat, or virtual keyboard changes
   useEffect(() => {
-    engineRef.current?.setExternalModalOpen(activeOverlay !== 'none');
-  }, [activeOverlay]);
+    engineRef.current?.setExternalModalOpen(activeOverlay !== 'none' || chatOpen || vkState.open);
+  }, [activeOverlay, chatOpen, vkState.open]);
+
+  // Register controller gameplay modal toggles (Y=Inventory, DPad Left=Craft, DPad Right/Back=Map, Start=Pause)
+  useEffect(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setUiToggleCallbacks({
+      toggleInventory: () => setActiveOverlay((prev) => (prev === 'drawer' ? 'none' : 'drawer')),
+      toggleCraft: () => setActiveOverlay((prev) => (prev === 'drawer' ? 'none' : 'drawer')),
+      toggleMap: () => setActiveOverlay((prev) => (prev === 'map' ? 'none' : 'map')),
+      toggleChat: () => setChatOpen((prev) => !prev),
+      togglePause: () => engineRef.current?.pauseGame(),
+    });
+  }, [hud?.mode]);
+
+  // Global [T] hotkey to open left-side chat box during active gameplay
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyT' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
+      if (hud?.mode !== 'playing') return;
+      if (activeOverlay !== 'none' || hud?.openLootTarget || hud?.activeNpcDialogue || chatOpen || vkState.open) return;
+      e.preventDefault();
+      if (sharedControllerInput.getActiveMode() === 'controller') {
+        setVkState({
+          open: true,
+          title: hud.mpConnected ? 'Multiplayer Chat' : 'Survivor Log Chat',
+          initialValue: '',
+          maxLength: 180,
+          placeholder: 'Type message…',
+          onSubmit: (val) => {
+            if (val.trim()) engineRef.current?.sendChatMessage(val);
+            setChatOpen(false);
+            setChatDraft('');
+            engineRef.current?.resumeFromModal();
+          },
+        });
+      } else {
+        setChatOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hud?.mode, hud?.mpConnected, hud?.openLootTarget, hud?.activeNpcDialogue, activeOverlay, chatOpen, vkState.open]);
 
   // Mirror game state onto document.body.dataset.state for shell consistency & testability
   useEffect(() => {
@@ -118,7 +175,67 @@ export default function App() {
 
   const closeOverlayAndResume = useCallback(() => {
     setActiveOverlay('none');
+    setChatOpen(false);
     engineRef.current?.resumeFromModal();
+  }, []);
+
+  const handleOpenChat = useCallback(() => {
+    if (sharedControllerInput.getActiveMode() === 'controller') {
+      setVkState({
+        open: true,
+        title: hud?.mpConnected ? 'Multiplayer Chat' : 'Survivor Log Chat',
+        initialValue: chatDraft,
+        maxLength: 180,
+        placeholder: 'Type message…',
+        onSubmit: (val) => {
+          if (val.trim()) engineRef.current?.sendChatMessage(val);
+          setChatOpen(false);
+          setChatDraft('');
+          engineRef.current?.resumeFromModal();
+        },
+      });
+    } else {
+      setChatOpen(true);
+    }
+  }, [chatDraft, hud?.mpConnected]);
+
+  const handleCloseChat = useCallback(() => {
+    setChatOpen(false);
+    setChatDraft('');
+    engineRef.current?.resumeFromModal();
+  }, []);
+
+  const handleSubmitChat = useCallback(() => {
+    const trimmed = chatDraft.trim();
+    if (trimmed) engineRef.current?.sendChatMessage(trimmed);
+    setChatDraft('');
+    setChatOpen(false);
+    engineRef.current?.resumeFromModal();
+  }, [chatDraft]);
+
+  const openVirtualKeyboardForElement = useCallback((el: HTMLInputElement | HTMLTextAreaElement) => {
+    const labelText =
+      el.getAttribute('aria-label') ||
+      el.placeholder ||
+      el.name ||
+      'Text Entry';
+    const maxLen = el.maxLength > 0 ? el.maxLength : 120;
+    setVkState({
+      open: true,
+      title: labelText,
+      initialValue: el.value,
+      maxLength: maxLen,
+      placeholder: el.placeholder || 'Type here…',
+      onSubmit: (val) => {
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(el, val);
+        else el.value = val;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.focus();
+      },
+    });
   }, []);
 
   const handleUpdateSettings = useCallback((patch: Partial<GameSettings>) => {
@@ -221,6 +338,24 @@ export default function App() {
   const anySubModalOpen =
     activeOverlay !== 'none' || hasLootModal || hasDialogueModal || inspectedNote !== null;
 
+  const menuNavActive =
+    !hud || hud.mode === 'title' || hud.mode === 'paused' || hud.mode === 'dead' || anySubModalOpen;
+
+  useControllerMenuNav({
+    enabled: menuNavActive,
+    virtualKeyboardOpen: vkState.open,
+    onClose: () => {
+      if (chatOpen) {
+        handleCloseChat();
+      } else if (anySubModalOpen) {
+        closeOverlayAndResume();
+      } else if (hud?.mode === 'paused') {
+        engineRef.current?.resumeFromModal();
+      }
+    },
+    onOpenVirtualKeyboardForInput: openVirtualKeyboardForElement,
+  });
+
   const viewportFilter = hud?.psilocybinActive
     ? 'saturate(1.58) contrast(1.18) hue-rotate(-6deg)'
     : settings.normalDofEnabled && hud?.isAiming && hud?.scopeType === 'iron'
@@ -296,6 +431,12 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onPause={handlePause}
           onSelectHotbarIndex={handleSelectHotbarIndex}
+          chatOpen={chatOpen}
+          chatDraft={chatDraft}
+          onOpenChat={handleOpenChat}
+          onCloseChat={handleCloseChat}
+          onChatDraftChange={setChatDraft}
+          onSubmitChat={handleSubmitChat}
         />
       )}
 
@@ -445,6 +586,23 @@ export default function App() {
 
       {/* Toggleable F3 Performance Diagnostics */}
       <PerfOverlay stats={perfStats} />
+
+      {/* On-Screen Virtual Keyboard for XInput Controller Text Entry */}
+      <VirtualKeyboardModal
+        open={vkState.open}
+        title={vkState.title}
+        initialValue={vkState.initialValue}
+        maxLength={vkState.maxLength}
+        placeholder={vkState.placeholder}
+        onSubmit={(val) => {
+          const cb = vkState.onSubmit;
+          setVkState((prev) => ({ ...prev, open: false, onSubmit: null }));
+          cb?.(val);
+        }}
+        onCancel={() => {
+          setVkState((prev) => ({ ...prev, open: false, onSubmit: null }));
+        }}
+      />
 
       {/* Staged Progress Loading Screen */}
       <LoadingOverlay

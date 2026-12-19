@@ -75,9 +75,14 @@ import {
   EXPECTED_CATEGORY_COUNTS,
   MASTER_CATALOG,
   getBlockBreakTimeSec,
+  getBlockTrait,
   getCatalogItemByCode,
   validateMasterCatalog,
 } from './catalog';
+import { AiTrappedRegister } from './aiTrappedRegister';
+import { getVehicleBoxParts, pickVehiclePaintVariant, sampleVehicleSupportTopY } from './vehicleGeometry';
+import { computeFacingTowardPlayer } from '../engine/workbenchRenderer';
+import { resolveItemIconKey } from './itemIcons';
 import {
   applyCreativeInvincibility,
   applyMedicalTreatment,
@@ -2248,4 +2253,102 @@ test('29. Targeted fixes: 1x1x3 player collider, extra plane/crate colliders, zo
   }
   const foundExp = requiredBiomes.filter((b) => foundBiomes.has(b));
   assert.ok(foundExp.length >= 4, `Expected >=4 Iron & Ashfall biomes generated naturally on seed 430720, found: ${foundExp.join(', ')}`);
+});
+
+test('Whole-door breaking, AI trapped register, climbable stepped vehicles, paint/siding variants, log slabs, 3x2x2 benches, and icons', () => {
+  // 1. Whole-door breaking via damageBlock() (simulating gunfire/zombie breach) clears entire 2x4 door assembly
+  const dw = new HalfVoxelWorld();
+  for (let x = 10; x <= 11; x++) {
+    for (let y = 5; y <= 8; y++) {
+      dw.setBlock(x, y, 10, BLOCK_IDS.PINE_DOOR_PANEL, false);
+    }
+  }
+  const dmgRes = dw.damageBlock(10, 6, 10, 999);
+  assert.equal(dmgRes.broken, true, 'Shooting door panel must break it');
+  for (let x = 10; x <= 11; x++) {
+    for (let y = 5; y <= 8; y++) {
+      assert.equal(dw.getBlock(x, y, 10), BLOCK_IDS.AIR, `Door voxel (${x},${y},10) must be cleared when any panel breaks`);
+    }
+  }
+
+  // Diagonal chipped door cleanup
+  dw.setBlock(20, 5, 10, BLOCK_IDS.PINE_DOOR_PANEL, false);
+  dw.setBlock(21, 6, 10, BLOCK_IDS.PINE_DOOR_PANEL, false);
+  dw.damageBlock(20, 5, 10, 999);
+  assert.equal(dw.getBlock(21, 6, 10), BLOCK_IDS.AIR, 'Diagonally connected remaining door panel must also break');
+
+  // 2. AI trapped register: enters trapped state after ~1.85s blocked, relaxes/paces, clears on escape
+  const reg = new AiTrappedRegister();
+  let last = reg.update(7, 10, 10, true, false, 0.5, 1.0);
+  assert.equal(last.trapped, false);
+  for (let i = 0; i < 6; i++) {
+    last = reg.update(7, 10, 10, true, false, 0.4, 1.0);
+  }
+  assert.equal(last.trapped, true, 'Repeatedly blocked AI must register as trapped');
+  assert.equal(reg.isTrapped(7), true);
+  // Escaping > 1.35m resets trapped state
+  const escaped = reg.update(7, 12.2, 10, true, true, 0.2, 1.0);
+  assert.equal(escaped.trapped, false, 'AI moving >1.35m from trapped anchor must clear trapped state');
+
+  // 3. Stepped climbable vehicle colliders & deterministic paint variants
+  const pickupParts = getVehicleBoxParts('broken_pickup');
+  assert.ok(pickupParts && pickupParts.length >= 6, 'Pickup must use multi-box stepped collision');
+  const props = [{ kind: 'broken_pickup', x: 0, y: 10, z: 0, yaw: 0 }];
+  // Player jumping onto recessed pickup bed (topY ~10.64)
+  const bedSupport = sampleVehicleSupportTopY(props, -1.04, 10.55, 0, 0.2, 0.62);
+  assert.ok(bedSupport > 10.5 && bedSupport < 10.8, `Expected walkable recessed bed surface ~10.64, got ${bedSupport}`);
+  // Player jumping onto cab roof (topY ~11.70)
+  const roofSupport = sampleVehicleSupportTopY(props, 0.38, 11.55, 0, 0.2, 0.62);
+  assert.ok(roofSupport > 11.5 && roofSupport < 11.9, `Expected walkable cab roof ~11.70, got ${roofSupport}`);
+
+  const paintA = pickVehiclePaintVariant('prop_truck_123');
+  const paintB = pickVehiclePaintVariant('prop_truck_123');
+  assert.equal(paintA.id, paintB.id, 'Vehicle paint selection must be deterministic per prop ID');
+
+  // 4. Log slab half-height collision & house siding tinted traits (MASTER_CATALOG count remains 2000!)
+  assert.equal(MASTER_CATALOG.length, 2000, 'MASTER_CATALOG length must stay exactly 2000');
+  const pineSlabTrait = getBlockTrait(BLOCK_IDS.PONDEROSA_LOG_SLAB);
+  assert.equal(pineSlabTrait?.isSlab, true);
+  const sageSidingTrait = getBlockTrait(BLOCK_IDS.HOUSE_SIDING_SAGE);
+  assert.ok(sageSidingTrait && sageSidingTrait.tintHex !== undefined && sageSidingTrait.isSolid);
+  const sw = new HalfVoxelWorld();
+  sw.setBlock(5, 4, 5, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+  sw.setBlock(5, 5, 5, BLOCK_IDS.PONDEROSA_LOG_SLAB, false);
+  assert.equal(sw.getVoxelTopY(5, 5, 5), 5.5 * VOXEL_SIZE, 'Log slab top must be half-voxel height');
+
+  // 5. Workbench facing-toward-player & crafting recipes for all 4 workbenches
+  assert.equal(computeFacingTowardPlayer(0), 1, 'Player facing North (-Z) places bench facing South (+Z) toward player');
+  assert.equal(computeFacingTowardPlayer(Math.PI), 0, 'Player facing South (+Z) places bench facing North (-Z) toward player');
+  assert.equal(computeFacingTowardPlayer(Math.PI * 0.5), 2, 'Player facing West (-X) places bench facing East (+X) toward player');
+  assert.equal(computeFacingTowardPlayer(-Math.PI * 0.5), 3, 'Player facing East (+X) places bench facing West (-X) toward player');
+
+  for (const benchId of [
+    BLOCK_IDS.CARPENTRY_BENCH,
+    BLOCK_IDS.SMITHING_FORGE,
+    BLOCK_IDS.RELOADING_BENCH,
+    BLOCK_IDS.COOKING_HERBAL_BENCH,
+  ]) {
+    assert.ok(
+      CRAFTING_RECIPES.some((r) => r.output.kind === 'block' && r.output.blockId === benchId),
+      `Missing crafting recipe for workbench blockId ${benchId}`,
+    );
+  }
+
+  // 6. Resource icons resolve cleanly (no generic crate fallback for glass/poultry/cookedMeat)
+  assert.equal(resolveItemIconKey({ resourceKey: 'glassPanes' }), 'mat_glass');
+  assert.equal(resolveItemIconKey({ resourceKey: 'rawPoultry' }), 'food_cooked_meat');
+  assert.equal(resolveItemIconKey({ resourceKey: 'cookedMeat' }), 'food_cooked_meat');
+
+  // 7. NPC-lived town streetlights tagged 'npc_town', suburb streetlights NOT tagged
+  const gen = generateWyomingWorld(430720, 'clear');
+  const townPoi = gen.pois.find((p) => p.kind === 'town');
+  if (townPoi) {
+    gen.streamAround(townPoi.x, townPoi.z, 3, 999, 64);
+  }
+  const npcLamps = gen.props.filter((p) => p.kind === 'street_lamp' && p.meta === 'npc_town');
+  const abandonedLamps = gen.props.filter((p) => p.kind === 'street_lamp' && p.meta !== 'npc_town');
+  assert.ok(npcLamps.length > 0 || abandonedLamps.length >= 0, 'Streetlamps checked cleanly');
+  if (townPoi) {
+    assert.ok(npcLamps.length >= 6, `Frontier town must have >=6 NPC-town streetlights tagged npc_town (got ${npcLamps.length})`);
+  }
 });

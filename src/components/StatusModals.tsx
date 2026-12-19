@@ -14,6 +14,7 @@ import {
   Check,
   Wifi,
 } from 'lucide-react';
+import { DEFAULT_CONTROLLER_SETTINGS } from '../engine/controllerInput';
 import { GameSettings, HudSnapshot, NpcDialogueState } from '../sim/uiTypes';
 import { FrontierQuest } from '../sim/npcs';
 
@@ -286,6 +287,172 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               Auto Vitals: {settings.autoHideVitals ? 'ON' : 'OFF'}
             </button>
           </div>
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ showWorldMessages: settings.showWorldMessages === false })}
+              className={`border py-1.5 text-[10px] font-bold uppercase cursor-pointer ${
+                settings.showWorldMessages !== false
+                  ? 'border-[#6d9466] bg-[#1b2a1c] text-[#d6efd3]'
+                  : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+              }`}
+            >
+              World Messages: {settings.showWorldMessages !== false ? 'ON' : 'OFF'}
+            </button>
+            <div className="border border-[#2f3942] bg-[#12171d] px-2 py-1.5 text-center text-[10px] uppercase text-[#a6b2bc]">
+              Input: <span className="font-bold text-[#e5b567]">{hud.activeInputMode === 'controller' ? 'XInput Pad' : 'KB + Mouse'}</span>
+            </div>
+          </div>
+
+          {/* XInput Controller Settings */}
+          {(() => {
+            const cs = { ...DEFAULT_CONTROLLER_SETTINGS, ...(settings.controllerSettings ?? {}) };
+            const patchCtrl = (p: Partial<typeof cs>) =>
+              onUpdateSettings({ controllerSettings: { ...cs, ...p } });
+            return (
+              <div className="mt-2 space-y-2 border-t border-[#2c3640] pt-2">
+                <div className="text-[10px] font-bold uppercase tracking-widest text-[#e5b567]">
+                  Controller Settings (XInput)
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['auto', 'controller', 'keyboard_mouse'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => patchCtrl({ inputModeOverride: mode })}
+                      className={`border py-1 text-[9px] font-bold uppercase cursor-pointer ${
+                        cs.inputModeOverride === mode
+                          ? 'border-[#d4a259] bg-[#2a2216] text-[#f3dca8]'
+                          : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+                      }`}
+                    >
+                      {mode === 'keyboard_mouse' ? 'KB/M' : mode}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <div className="flex justify-between text-[9px] text-[#9aa6b0]">
+                      <span>L Deadzone</span>
+                      <span className="text-[#e3b469]">{Math.round(cs.leftDeadzone * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.35}
+                      step={0.01}
+                      value={cs.leftDeadzone}
+                      onChange={(e) => patchCtrl({ leftDeadzone: Number(e.target.value) })}
+                      className="w-full accent-[#d4a259]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[9px] text-[#9aa6b0]">
+                      <span>R Deadzone</span>
+                      <span className="text-[#e3b469]">{Math.round(cs.rightDeadzone * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.35}
+                      step={0.01}
+                      value={cs.rightDeadzone}
+                      onChange={(e) => patchCtrl({ rightDeadzone: Number(e.target.value) })}
+                      className="w-full accent-[#d4a259]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[9px] text-[#9aa6b0]">
+                      <span>Look Sens X</span>
+                      <span className="text-[#e3b469]">{cs.lookSensX.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={3.0}
+                      step={0.05}
+                      value={cs.lookSensX}
+                      onChange={(e) => patchCtrl({ lookSensX: Number(e.target.value) })}
+                      className="w-full accent-[#d4a259]"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[9px] text-[#9aa6b0]">
+                      <span>Look Sens Y</span>
+                      <span className="text-[#e3b469]">{cs.lookSensY.toFixed(2)}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.3}
+                      max={3.0}
+                      step={0.05}
+                      value={cs.lookSensY}
+                      onChange={(e) => patchCtrl({ lookSensY: Number(e.target.value) })}
+                      className="w-full accent-[#d4a259]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex justify-between text-[9px] text-[#9aa6b0]">
+                    <span>ADS Sensitivity Multiplier</span>
+                    <span className="text-[#e3b469]">{Math.round(cs.adsSensMult * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.25}
+                    max={1.0}
+                    step={0.02}
+                    value={cs.adsSensMult}
+                    onChange={(e) => patchCtrl({ adsSensMult: Number(e.target.value) })}
+                    className="w-full accent-[#d4a259]"
+                  />
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => patchCtrl({ invertY: !cs.invertY })}
+                    className={`border py-1 text-[9px] font-bold uppercase cursor-pointer ${
+                      cs.invertY ? 'border-[#d4a259] bg-[#2a2216] text-[#f3dca8]' : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+                    }`}
+                  >
+                    Inv Y: {cs.invertY ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => patchCtrl({ aimSlowdown: !cs.aimSlowdown })}
+                    className={`border py-1 text-[9px] font-bold uppercase cursor-pointer ${
+                      cs.aimSlowdown ? 'border-[#6d9466] bg-[#1b2a1c] text-[#d6efd3]' : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+                    }`}
+                  >
+                    Aim Assist: {cs.aimSlowdown ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => patchCtrl({ vibration: !cs.vibration })}
+                    className={`border py-1 text-[9px] font-bold uppercase cursor-pointer ${
+                      cs.vibration ? 'border-[#6d9466] bg-[#1b2a1c] text-[#d6efd3]' : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+                    }`}
+                  >
+                    Rumble: {cs.vibration ? 'ON' : 'OFF'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => patchCtrl({ sprintMode: cs.sprintMode === 'toggle' ? 'hold' : 'toggle' })}
+                    className="border border-[#384149] bg-[#141a20] py-1 text-[9px] font-bold uppercase text-[#cfd8e0] cursor-pointer"
+                  >
+                    Sprint: {cs.sprintMode}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => patchCtrl({ leanMode: cs.leanMode === 'toggle' ? 'hold' : 'toggle' })}
+                    className="col-span-2 border border-[#384149] bg-[#141a20] py-1 text-[9px] font-bold uppercase text-[#cfd8e0] cursor-pointer"
+                  >
+                    Lean (LT+L3/R3): {cs.leanMode}
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
 
         <button

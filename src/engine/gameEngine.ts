@@ -265,6 +265,13 @@ import { RaiderSceneRenderer } from './raiderRenderer';
 import { WyomingSkyAndClouds } from './skyAndClouds';
 import { FirstPersonLegsRig, HotbarSlotMode, ViewmodelRig } from './viewmodel';
 import {
+  PlacedWorkbench,
+  WorkbenchSceneRenderer,
+  blockIdToWorkbenchKind,
+  computeFacingTowardPlayer,
+} from './workbenchRenderer';
+import { getVehicleBoxParts } from '../sim/vehicleGeometry';
+import {
   ATLAS_COLS,
   ATLAS_ROWS,
   LOD_TIER_SPECS,
@@ -537,7 +544,12 @@ export class HighlineGameEngine {
   private readonly raiderRenderer: RaiderSceneRenderer;
   private readonly npcRenderer: NpcSceneRenderer;
   private readonly doorRenderer: DoorSceneRenderer;
+  private readonly workbenchRenderer: WorkbenchSceneRenderer;
   private readonly bicycleRenderer: BicycleSceneRenderer;
+  private placedWorkbenches: PlacedWorkbench[] = [];
+  private workbenchScanAccum = 0;
+  private lastWorkbenchSig = '';
+  private nightCeilingLights: Array<{ x: number; y: number; z: number }> = [];
 
   private readonly terrainGroup = new THREE.Group();
   private readonly lodGroup = new THREE.Group();
@@ -900,6 +912,8 @@ export class HighlineGameEngine {
     this.raiderRenderer = new RaiderSceneRenderer(this.scene);
     this.npcRenderer = new NpcSceneRenderer(this.scene);
     this.doorRenderer = new DoorSceneRenderer(this.scene);
+    this.workbenchRenderer = new WorkbenchSceneRenderer();
+    this.scene.add(this.workbenchRenderer.group);
     this.bicycleRenderer = new BicycleSceneRenderer(this.scene);
     this.remotePlayerRenderer = new RemotePlayerRenderer(this.scene);
     this.decalManager = new WorldDecalManager(this.scene);
@@ -2366,26 +2380,47 @@ export class HighlineGameEngine {
     const py = this.player.y;
     const pz = this.player.z;
 
-    // 1. Solid Vehicle, Street Sign & Lamp Prop Collisions
+    // 1. Solid Vehicle (stepped climbable parts!), Street Sign & Lamp Prop Collisions
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
-      if (Math.abs(p.y - py) > 2.4) continue;
+      if (Math.abs(p.y - py) > 2.6) continue;
+      const vehParts = getVehicleBoxParts(p.kind);
+      if (vehParts) {
+        const dx = this.player.x - p.x;
+        const dz = this.player.z - p.z;
+        const c = Math.cos(-p.yaw);
+        const s = Math.sin(-p.yaw);
+        const cw = Math.cos(p.yaw);
+        const sw = Math.sin(p.yaw);
+        let lx = dx * c - dz * s;
+        let lz = dx * s + dz * c;
+        let pushed = false;
+        for (let k = 0; k < vehParts.length; k++) {
+          const part = vehParts[k];
+          if (py >= p.y + part.topY - 0.14) continue; // Climbable top surface!
+          if (py + 1.68 < p.y + part.bottomY) continue;
+          const ox = part.halfX + pRad - Math.abs(lx - part.cx);
+          const oz = part.halfZ + pRad - Math.abs(lz - part.cz);
+          if (ox > 0 && oz > 0) {
+            if (ox < oz) {
+              lx += lx >= part.cx ? ox : -ox;
+            } else {
+              lz += lz >= part.cz ? oz : -oz;
+            }
+            pushed = true;
+          }
+        }
+        if (pushed) {
+          this.player.x = p.x + lx * cw - lz * sw;
+          this.player.z = p.z + lx * sw + lz * cw;
+        }
+        continue;
+      }
+
       let halfX = 0;
       let halfZ = 0;
       let topY = 0;
-      if (p.kind === 'broken_ambulance') {
-        halfX = 1.25;
-        halfZ = 2.65;
-        topY = 2.35;
-      } else if (p.kind === 'broken_pickup') {
-        halfX = 1.08;
-        halfZ = 2.35;
-        topY = 1.85;
-      } else if (p.kind === 'broken_sedan') {
-        halfX = 0.98;
-        halfZ = 2.15;
-        topY = 1.5;
-      } else if (p.kind === 'street_sign' || p.kind === 'street_lamp') {
+      if (p.kind === 'street_sign' || p.kind === 'street_lamp') {
         halfX = 0.22;
         halfZ = 0.22;
         topY = 3.2;
@@ -4182,6 +4217,9 @@ export class HighlineGameEngine {
     } else {
       this.world.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
       this.recordVoxelDelta(vx, vy, vz, BLOCK_IDS.AIR);
+      if (tr?.workstationKind || blockId === BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK) {
+        this.workbenchScanAccum = 99;
+      }
     }
 
     // Pop any grass/flowers directly above
@@ -4433,7 +4471,15 @@ export class HighlineGameEngine {
     }
 
     this.world.setBlock(px, py, pz, blockId, true);
+    const placeTrait = getBlockTrait(blockId);
+    if (placeTrait?.workstationKind || placeTrait?.isStair) {
+      this.world.setBlockFacing(px, py, pz, computeFacingTowardPlayer(this.player.yaw));
+    }
     this.recordVoxelDelta(px, py, pz, blockId);
+    if (placeTrait?.workstationKind || blockId === BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK) {
+      this.workbenchScanAccum = 99;
+      this.scanNearbyWorkbenchesAndLights();
+    }
     if (this.playMode !== 'creative') {
       removeItemCodeFromGrid(this.inventory.slots, blkCode, 1);
     }
@@ -6286,6 +6332,12 @@ export class HighlineGameEngine {
     this.npcRenderer.sync(this.npcs, this.quests, this.player.x, this.player.z, this.simTime);
     this.doorRenderer.syncAndAnimate(this.world, this.player.x, this.player.z, dt);
     this.doorScanAccum = 0;
+    this.workbenchScanAccum += dt;
+    if (this.workbenchScanAccum >= 0.9) {
+      this.workbenchScanAccum = 0;
+      this.scanNearbyWorkbenchesAndLights();
+    }
+    this.workbenchRenderer.update(this.simTime);
     this.bicycleRenderer.sync(this.bicycles);
     this.syncCampfireMeshes();
     this.updateDistantLodRings(false);
@@ -6955,11 +7007,31 @@ export class HighlineGameEngine {
       const dSq = (cave.x - px) ** 2 + (cave.y + 1.2 - py) ** 2 + (cave.z - pz) ** 2;
       if (dSq <= maxRangeSq) candidates.push({ x: cave.x, y: cave.y + 1.2, z: cave.z, color: 0x5ee05c, intensity: 1.65, dist: 11, dSq });
     }
+    const isNightLight = this.climate.timeOfDayHours < 6.0 || this.climate.timeOfDayHours >= 19.2;
     for (let i = 0; i < this.props.length; i++) {
       const p = this.props[i];
-      if (p.kind !== 'street_lamp') continue;
+      // Streetlights ONLY turn ON at night AND ONLY in NPC-lived towns (not abandoned suburbs/trailer parks)!
+      if (p.kind !== 'street_lamp' || !isNightLight || p.meta !== 'npc_town') continue;
       const dSq = (p.x - px) ** 2 + (p.y + 3.2 - py) ** 2 + (p.z - pz) ** 2;
-      if (dSq <= maxRangeSq) candidates.push({ x: p.x, y: p.y + 3.2, z: p.z, color: 0xffb963, intensity: 2.0, dist: 14, dSq });
+      if (dSq <= maxRangeSq) candidates.push({ x: p.x, y: p.y + 3.2, z: p.z, color: 0xffb963, intensity: 2.2, dist: 15, dSq });
+    }
+    // Interior house ceiling lights turn ON at night; underground bunker/vault lights stay ON always!
+    for (let i = 0; i < this.nightCeilingLights.length; i++) {
+      const nl = this.nightCeilingLights[i];
+      const isUnderground = nl.y < 16.5;
+      if (!isNightLight && !isUnderground) continue;
+      const dSq = (nl.x - px) ** 2 + (nl.y - py) ** 2 + (nl.z - pz) ** 2;
+      if (dSq <= maxRangeSq) {
+        candidates.push({
+          x: nl.x,
+          y: nl.y - 0.35,
+          z: nl.z,
+          color: isUnderground ? 0xcfe8ff : 0xffdfab,
+          intensity: isUnderground ? 1.8 : 1.9,
+          dist: 11,
+          dSq,
+        });
+      }
     }
 
     candidates.sort((a, b) => a.dSq - b.dSq);
@@ -7125,8 +7197,70 @@ export class HighlineGameEngine {
     }
   }
 
+  private scanNearbyWorkbenchesAndLights(): void {
+    const pvx = Math.floor(this.player.x / VOXEL_SIZE);
+    const pvy = Math.floor(this.player.y / VOXEL_SIZE);
+    const pvz = Math.floor(this.player.z / VOXEL_SIZE);
+    const radiusChunks = 4; // ~32m around player
+    const pcx = Math.floor(pvx / 16);
+    const pcz = Math.floor(pvz / 16);
+    const pcy = Math.floor(pvy / 16);
+    const nextBenches: PlacedWorkbench[] = [];
+    const nextLights: Array<{ x: number; y: number; z: number }> = [];
+    let sig = '';
+
+    for (let cx = pcx - radiusChunks; cx <= pcx + radiusChunks; cx++) {
+      for (let cz = pcz - radiusChunks; cz <= pcz + radiusChunks; cz++) {
+        for (let cy = Math.max(0, pcy - 2); cy <= Math.min(7, pcy + 2); cy++) {
+          const sc = this.world.getSubchunk(cx, cy, cz);
+          if (!sc || sc.isHomogeneous()) continue;
+          const bvx = cx * 16;
+          const bvy = cy * 16;
+          const bvz = cz * 16;
+          for (let ly = 0; ly < 16; ly++) {
+            for (let lz = 0; lz < 16; lz++) {
+              for (let lx = 0; lx < 16; lx++) {
+                const bid = sc.getBlock(lx, ly, lz);
+                if (bid === BLOCK_IDS.AIR) continue;
+                const wk = blockIdToWorkbenchKind(bid);
+                if (wk) {
+                  const vx = bvx + lx;
+                  const vy = bvy + ly;
+                  const vz = bvz + lz;
+                  const facing = this.world.getBlockFacing(vx, vy, vz) ?? 1;
+                  const key = `${vx},${vy},${vz}`;
+                  nextBenches.push({ key, vx, vy, vz, kind: wk, facing });
+                  sig += `${key}:${wk}:${facing}|`;
+                } else if (bid === BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK) {
+                  nextLights.push({
+                    x: (bvx + lx + 0.5) * VOXEL_SIZE,
+                    y: (bvy + ly + 0.25) * VOXEL_SIZE,
+                    z: (bvz + lz + 0.5) * VOXEL_SIZE,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    this.nightCeilingLights = nextLights;
+    if (sig !== this.lastWorkbenchSig) {
+      this.lastWorkbenchSig = sig;
+      this.placedWorkbenches = nextBenches;
+      this.workbenchRenderer.sync(this.placedWorkbenches);
+      this.syncExtraColliders();
+    }
+  }
+
   private syncExtraColliders(): void {
-    this.world.setExtraColliders(buildPropAndContainerColliders(this.props, this.containers));
+    const baseBoxes = buildPropAndContainerColliders(this.props, this.containers);
+    if (this.placedWorkbenches.length > 0) {
+      const benchBoxes = WorkbenchSceneRenderer.buildColliders(this.placedWorkbenches);
+      for (let i = 0; i < benchBoxes.length; i++) baseBoxes.push(benchBoxes[i]);
+    }
+    this.world.setExtraColliders(baseBoxes);
   }
 
   /**
@@ -7266,25 +7400,52 @@ export class HighlineGameEngine {
 
   private stepFallingLeaves(dt: number): void {
     this.leafSpawnAccum += dt;
-    if (this.leafSpawnAccum >= 0.14) {
+    if (this.leafSpawnAccum >= 0.36) {
       this.leafSpawnAccum = 0;
-      const lx = this.player.x + (Math.random() - 0.5) * 26;
-      const lz = this.player.z + (Math.random() - 0.5) * 26;
-      const ly = this.player.y + 7 + Math.random() * 6;
-      const f = this.fallingLeaves[this.leafCursor];
-      this.leafCursor = (this.leafCursor + 1) % MAX_FALLING_LEAVES;
-      f.active = true;
-      f.x = lx;
-      f.y = ly;
-      f.z = lz;
-      f.vy = -0.55 - Math.random() * 0.4;
-      f.phase = Math.random() * 6.28;
-      f.spinX = (Math.random() - 0.5) * 2.2;
-      f.spinY = (Math.random() - 0.5) * 2.2;
-      f.spinZ = (Math.random() - 0.5) * 2.2;
-      f.life = 0;
-      f.maxLife = 5.5;
-      f.colorHex = Math.random() < 0.35 ? 0xb09644 : 0x527345;
+      const lx = this.player.x + (Math.random() - 0.5) * 20;
+      const lz = this.player.z + (Math.random() - 0.5) * 20;
+      const lvx = Math.floor(lx / VOXEL_SIZE);
+      const lvz = Math.floor(lz / VOXEL_SIZE);
+      const startVy = Math.floor((this.player.y + 3.0) / VOXEL_SIZE);
+      let foundLeafId = 0;
+      let foundLeafY = 0;
+      for (let dy = 0; dy <= 18; dy++) {
+        const bid = this.world.getBlock(lvx, startVy + dy, lvz);
+        if (getBlockTrait(bid)?.isTreeLeaf) {
+          foundLeafId = bid;
+          foundLeafY = (startVy + dy) * VOXEL_SIZE;
+          break;
+        }
+      }
+      if (foundLeafId !== 0) {
+        const f = this.fallingLeaves[this.leafCursor];
+        this.leafCursor = (this.leafCursor + 1) % MAX_FALLING_LEAVES;
+        f.active = true;
+        f.x = lx;
+        f.y = foundLeafY;
+        f.z = lz;
+        f.vy = -0.42 - Math.random() * 0.25;
+        f.phase = Math.random() * 6.28;
+        f.spinX = (Math.random() - 0.5) * 1.6;
+        f.spinY = (Math.random() - 0.5) * 1.6;
+        f.spinZ = (Math.random() - 0.5) * 1.6;
+        f.life = 0;
+        f.maxLife = 4.6;
+        // Exact color matching the canopy species overhead!
+        if (foundLeafId === BLOCK_IDS.QUAKING_ASPEN_LEAVES) {
+          f.colorHex = Math.random() < 0.5 ? 0xd2b34e : 0xc19f3d;
+        } else if (foundLeafId === BLOCK_IDS.PLAINS_COTTONWOOD_LEAVES) {
+          f.colorHex = Math.random() < 0.5 ? 0x8ea04e : 0x7a8d42;
+        } else if (foundLeafId === BLOCK_IDS.BLUE_SPRUCE_NEEDLES) {
+          f.colorHex = 0x4b7470;
+        } else if (foundLeafId === BLOCK_IDS.DOUGLAS_FIR_NEEDLES) {
+          f.colorHex = 0x3f6142;
+        } else if (foundLeafId === BLOCK_IDS.PONDEROSA_NEEDLES) {
+          f.colorHex = 0x476b3b;
+        } else {
+          f.colorHex = 0x4f7044;
+        }
+      }
     }
 
     for (let i = 0; i < MAX_FALLING_LEAVES; i++) {
@@ -7587,6 +7748,7 @@ export class HighlineGameEngine {
     this.raiderRenderer.dispose();
     this.npcRenderer.dispose();
     this.doorRenderer.dispose();
+    this.workbenchRenderer.dispose();
     this.disconnectMultiplayer(false);
     this.bicycleRenderer.dispose();
     this.remotePlayerRenderer.dispose();

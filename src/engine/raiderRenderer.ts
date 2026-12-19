@@ -20,6 +20,7 @@ interface RaiderVisualNode {
   hitMeshes: THREE.Mesh[];
   alertPip: THREE.Mesh;
   muzzleFlash: THREE.Mesh;
+  shadow: THREE.Mesh;
   ownedTextures: THREE.CanvasTexture[];
   ownedMaterials: THREE.Material[];
   ownedGeos: THREE.BufferGeometry[];
@@ -387,6 +388,7 @@ export class RaiderSceneRenderer {
       hitMeshes,
       alertPip,
       muzzleFlash,
+      shadow,
       ownedTextures,
       ownedMaterials,
       ownedGeos,
@@ -423,10 +425,15 @@ export class RaiderSceneRenderer {
 
       if (!r.alive) {
         const e = 1 - (1 - r.koTimer) * (1 - r.koTimer);
-        node.bodyGroup.rotation.x = -e * (Math.PI / 2 - 0.08);
+        const fallAng = -e * (Math.PI / 2 - 0.08);
+        node.bodyGroup.rotation.x = fallAng;
         node.bodyGroup.position.y = e * 0.18;
         node.alertPip.visible = false;
         node.muzzleFlash.visible = false;
+        node.shadow.visible = true;
+        node.shadow.position.set(0, 0.018, Math.sin(fallAng) * 0.74);
+        node.shadow.rotation.set(-Math.PI * 0.5, 0, 0);
+        node.shadow.scale.set(1.15, 2.35 * Math.max(0.42, e), 1);
         continue;
       }
 
@@ -437,6 +444,10 @@ export class RaiderSceneRenderer {
       node.bodyGroup.rotation.x = (inCover ? 0.22 : 0) + (r.stumbleZone === 'head' ? -stumble * 1.4 : stumble);
       node.bodyGroup.rotation.z = r.stumbleZone === 'limbs' ? stumble * 1.3 : 0;
       node.bodyGroup.position.y = inCover ? -0.32 : 0;
+      node.shadow.visible = true;
+      node.shadow.position.set(0, 0.016, 0);
+      node.shadow.rotation.set(-Math.PI * 0.5, 0, 0);
+      node.shadow.scale.set(1, 1, 1);
 
       const spd = Math.sqrt(r.vx * r.vx + r.vz * r.vz);
       const s = Math.sin(r.stridePhase) * Math.min(1, spd / 1.9);

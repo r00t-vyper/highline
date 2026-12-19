@@ -310,9 +310,9 @@ export class VoxelPropagationSystem {
         }
       }
 
-      // 1. Flow downward first (gravity waterfall at level 8)
+      // 1. Flow downward first (gravity waterfall at level 8), stopping above unbreakable Bedrock (vy = 2)
       let fellDown = false;
-      if (cell.vy > 1) {
+      if (cell.vy > 2) {
         const belowId = world.getBlock(cell.vx, cell.vy - 1, cell.vz);
         if (hasWaterAt(cell.vx, cell.vy - 1, cell.vz)) {
           const bLvl = world.getWaterLevel(cell.vx, cell.vy - 1, cell.vz);
@@ -331,9 +331,9 @@ export class VoxelPropagationSystem {
       }
 
       // Falling streams in mid-air don't burst sideways until landing on a floor (except source blocks)
-      const belowIsSolid = cell.vy <= 1 || world.isSolid(cell.vx, cell.vy - 1, cell.vz);
+      const belowIsSolid = cell.vy <= 2 || world.isSolid(cell.vx, cell.vy - 1, cell.vz);
       const belowIsSource =
-        cell.vy > 1 &&
+        cell.vy > 2 &&
         hasWaterAt(cell.vx, cell.vy - 1, cell.vz) &&
         world.getWaterLevel(cell.vx, cell.vy - 1, cell.vz) === 7;
       if (fellDown && lvl !== 7 && !belowIsSolid && !belowIsSource) continue;

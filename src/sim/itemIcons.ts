@@ -76,6 +76,7 @@ export type ItemIconKey =
   | 'mat_herb'
   | 'mat_hide'
   | 'mat_feathers'
+  | 'mat_glass'
   | 'quest_case'
   | 'generic_crate';
 
@@ -225,6 +226,16 @@ function drawSpritePixels(key: ItemIconKey): PixelGrid {
       g.rect(13, 5, 2, 9, '#ebbf99');
       g.rect(16, 6, 2, 8, '#e5b790');
       g.rect(19, 9, 2, 6, '#d6a47c');
+      break;
+    }
+
+    case 'mat_glass': {
+      g.rect(7, 7, 18, 18, '#88a8b8');
+      g.rect(8, 8, 16, 16, '#b8d8e6');
+      g.line(9, 19, 19, 9, '#eef8ff', 2);
+      g.line(13, 21, 21, 13, '#d6eef8', 1);
+      g.rect(7, 7, 18, 2, '#5c7280');
+      g.rect(7, 23, 18, 2, '#5c7280');
       break;
     }
 
@@ -891,6 +902,9 @@ export function resolveItemIconKey(target: ItemIconTarget | string): ItemIconKey
       rawVenison: 'food_cooked_meat',
       hide: 'mat_hide',
       feathers: 'mat_feathers',
+      glassPanes: 'mat_glass',
+      rawPoultry: 'food_cooked_meat',
+      cookedMeat: 'food_cooked_meat',
       mushrooms: 'food_psilocybin',
       sticks: 'mat_wood',
       thatch: 'mat_hemp',

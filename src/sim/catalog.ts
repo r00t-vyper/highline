@@ -72,6 +72,8 @@ export interface VoxelBlockTrait {
   isTrapdoor?: boolean;
   trapdoorOpen?: boolean;
   isStair?: boolean;
+  isSlab?: boolean;
+  tintHex?: number;
   isPickupNode?: boolean;
   isCrop?: boolean;
   isBurntCrop?: boolean;
@@ -605,6 +607,21 @@ export const BLOCK_IDS = {
   WET_LIMESTONE: 167,
   DRIPSTONE_PILLAR: 168,
   CAVE_CRYSTAL: 169,
+  // Half-height log slabs for organic tree root flares & timber trim (extra traits, outside 2k catalog count)
+  LODGEPOLE_LOG_SLAB: 401,
+  PONDEROSA_LOG_SLAB: 402,
+  QUAKING_ASPEN_LOG_SLAB: 403,
+  SILVER_BIRCH_LOG_SLAB: 404,
+  RED_CEDAR_LOG_SLAB: 405,
+  COTTONWOOD_LOG_SLAB: 406,
+  ENGELMANN_SPRUCE_LOG_SLAB: 407,
+  // Realistic painted house siding color variants for procedural structure gen
+  HOUSE_SIDING_SAGE: 408,
+  HOUSE_SIDING_SLATE: 409,
+  HOUSE_SIDING_CREAM: 410,
+  HOUSE_SIDING_BARN_RED: 411,
+  HOUSE_SIDING_SAND: 412,
+  HOUSE_SIDING_CHARCOAL: 413,
 } as const;
 
 // Tile IDs matching wytex.ts procedural 16x16 material generator (104 tiles = 8x13 atlas)
@@ -2397,12 +2414,105 @@ for (const item of MASTER_CATALOG) {
   }
 }
 
+function makeLogSlabTrait(wytexTileId: number, tintHex?: number): VoxelBlockTrait {
+  return {
+    densityKgM3: 520,
+    compressiveLimitKpa: 18000,
+    shearLimitKpa: 4400,
+    tensileTransferRatio: 0.45,
+    frictionMu: 0.78,
+    thermalConductivity: 0.14,
+    ignitionTempK: 560,
+    fuelEnergyKj: 9500,
+    radiationMu: 0.08,
+    isSolid: true,
+    isSlab: true,
+    isTreeLog: true,
+    tintHex,
+    wytexTileId,
+    maxHp: 90,
+    penetrationResistanceJ: 420,
+    ricochetFactor: 0.05,
+  };
+}
+
+function makeHouseSidingTrait(wytexTileId: number, tintHex: number): VoxelBlockTrait {
+  return {
+    densityKgM3: 590,
+    compressiveLimitKpa: 21000,
+    shearLimitKpa: 4800,
+    tensileTransferRatio: 0.48,
+    frictionMu: 0.74,
+    thermalConductivity: 0.15,
+    ignitionTempK: 580,
+    fuelEnergyKj: 10500,
+    radiationMu: 0.11,
+    isSolid: true,
+    tintHex,
+    wytexTileId,
+    maxHp: 145,
+    penetrationResistanceJ: 720,
+    ricochetFactor: 0.08,
+  };
+}
+
+const EXTRA_BLOCK_TRAITS = new Map<number, VoxelBlockTrait>([
+  [BLOCK_IDS.LODGEPOLE_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.LODGEPOLE_BARK)],
+  [BLOCK_IDS.PONDEROSA_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.LODGEPOLE_BARK, 0xc8a98e)],
+  [BLOCK_IDS.QUAKING_ASPEN_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.ASPEN_BARK)],
+  [BLOCK_IDS.SILVER_BIRCH_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.SILVER_BIRCH_BARK)],
+  [BLOCK_IDS.RED_CEDAR_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.RED_CEDAR_BARK)],
+  [BLOCK_IDS.COTTONWOOD_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.LODGEPOLE_BARK, 0xbab09f)],
+  [BLOCK_IDS.ENGELMANN_SPRUCE_LOG_SLAB, makeLogSlabTrait(WYTEX_TILES.LODGEPOLE_BARK, 0x9c8e82)],
+  [BLOCK_IDS.HOUSE_SIDING_SAGE, makeHouseSidingTrait(WYTEX_TILES.SHIPLAP, 0x8ea38b)],
+  [BLOCK_IDS.HOUSE_SIDING_SLATE, makeHouseSidingTrait(WYTEX_TILES.SHIPLAP, 0x7e92a6)],
+  [BLOCK_IDS.HOUSE_SIDING_CREAM, makeHouseSidingTrait(WYTEX_TILES.SHIPLAP, 0xdfd5bc)],
+  [BLOCK_IDS.HOUSE_SIDING_BARN_RED, makeHouseSidingTrait(WYTEX_TILES.BARN_SIDING, 0x9d4e42)],
+  [BLOCK_IDS.HOUSE_SIDING_SAND, makeHouseSidingTrait(WYTEX_TILES.SHIPLAP, 0xcbb592)],
+  [BLOCK_IDS.HOUSE_SIDING_CHARCOAL, makeHouseSidingTrait(WYTEX_TILES.SHIPLAP, 0x6b7075)],
+]);
+
+const EXTRA_BLOCK_NAMES = new Map<number, string>([
+  [BLOCK_IDS.LODGEPOLE_LOG_SLAB, 'Lodgepole Root Slab'],
+  [BLOCK_IDS.PONDEROSA_LOG_SLAB, 'Ponderosa Root Slab'],
+  [BLOCK_IDS.QUAKING_ASPEN_LOG_SLAB, 'Aspen Root Slab'],
+  [BLOCK_IDS.SILVER_BIRCH_LOG_SLAB, 'Birch Root Slab'],
+  [BLOCK_IDS.RED_CEDAR_LOG_SLAB, 'Red Cedar Root Slab'],
+  [BLOCK_IDS.COTTONWOOD_LOG_SLAB, 'Cottonwood Root Slab'],
+  [BLOCK_IDS.ENGELMANN_SPRUCE_LOG_SLAB, 'Spruce Root Slab'],
+  [BLOCK_IDS.HOUSE_SIDING_SAGE, 'Sage Painted Siding'],
+  [BLOCK_IDS.HOUSE_SIDING_SLATE, 'Slate Blue Siding'],
+  [BLOCK_IDS.HOUSE_SIDING_CREAM, 'Cream Clapboard Siding'],
+  [BLOCK_IDS.HOUSE_SIDING_BARN_RED, 'Barn Red Wood Siding'],
+  [BLOCK_IDS.HOUSE_SIDING_SAND, 'Sandstone Painted Siding'],
+  [BLOCK_IDS.HOUSE_SIDING_CHARCOAL, 'Charcoal Timber Siding'],
+]);
+
 export function getBlockCatalogItem(blockId: number): CatalogItem | undefined {
-  return blockByBlockId.get(blockId);
+  const existing = blockByBlockId.get(blockId);
+  if (existing) return existing;
+  const extraTrait = EXTRA_BLOCK_TRAITS.get(blockId);
+  const extraName = EXTRA_BLOCK_NAMES.get(blockId);
+  if (!extraTrait || !extraName) return undefined;
+  return {
+    id: 10000 + blockId,
+    code: `ext_blk_${blockId}`,
+    name: extraName,
+    category: 'architectural_blocks',
+    subcategory: extraTrait.isSlab ? 'Log Slabs & Trim' : 'Painted House Siding',
+    massKg: extraTrait.isSlab ? 32 : 74,
+    volumeL: extraTrait.isSlab ? 62 : 125,
+    durability: extraTrait.maxHp,
+    thermalInsulationClo: 0.42,
+    hardness: 3.4,
+    acousticLossDb: extraTrait.radiationMu * 20,
+    summary: extraName,
+    voxelBlock: extraTrait,
+  };
 }
 
 export function getBlockTrait(blockId: number): VoxelBlockTrait | undefined {
-  return blockByBlockId.get(blockId)?.voxelBlock;
+  return blockByBlockId.get(blockId)?.voxelBlock ?? EXTRA_BLOCK_TRAITS.get(blockId);
 }
 
 export function getCatalogItemByCode(code: string): CatalogItem | undefined {

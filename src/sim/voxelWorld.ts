@@ -652,6 +652,13 @@ export class HalfVoxelWorld {
     const nextHp = curHp - damage;
     if (nextHp <= 0) {
       const triggeredExplosion = Boolean(trait?.isExplosive);
+      if (getDoorFamily(oldBlockId)) {
+        const doorVoxels = collectConnectedDoorVoxels(this, vx, vy, vz);
+        for (const dv of doorVoxels) {
+          this.setBlock(dv.vx, dv.vy, dv.vz, BLOCK_IDS.AIR, true);
+        }
+        return { broken: true, oldBlockId, poppedFoliage: [], collapsedLeaves: 0, triggeredExplosion: false };
+      }
       this.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
       const poppedFoliage = this.breakUnsupportedFoliageAbove(vx, vy, vz);
       let collapsedLeaves = 0;
@@ -1030,7 +1037,12 @@ export class HalfVoxelWorld {
    */
   getVoxelTopY(vx: number, vy: number, vz: number): number {
     if (vy < 0 || vy >= this.sizeY) return -1;
-    if (this.isSolid(vx, vy, vz)) return (vy + 1) * VOXEL_SIZE;
+    const id = this.getBlock(vx, vy, vz);
+    if (id !== BLOCK_IDS.AIR) {
+      const tr = getBlockTrait(id);
+      if (tr?.isSlab) return (vy + 0.5) * VOXEL_SIZE;
+      if (this.isSolid(vx, vy, vz)) return (vy + 1) * VOXEL_SIZE;
+    }
     if (this.getDynamicTerrainSlabBlock(vx, vy, vz) !== BLOCK_IDS.AIR) {
       return (vy + 0.5) * VOXEL_SIZE;
     }
@@ -1130,7 +1142,16 @@ export class HalfVoxelWorld {
       for (let vz = minVz; vz <= maxVz; vz++) {
         for (let vx = minVx; vx <= maxVx; vx++) {
           if (vy < 0 || vy >= this.sizeY) return true;
-          if (this.isSolid(vx, vy, vz)) return true;
+          const id = this.getBlock(vx, vy, vz);
+          if (id !== BLOCK_IDS.AIR) {
+            const tr = getBlockTrait(id);
+            if (tr?.isSlab) {
+              const slabTop = (vy + 0.5) * VOXEL_SIZE;
+              if (botY < slabTop - 0.02) return true;
+            } else if (this.isSolid(vx, vy, vz)) {
+              return true;
+            }
+          }
           if (vy === minVy && this.getDynamicTerrainSlabBlock(vx, vy, vz) !== BLOCK_IDS.AIR) {
             const slabTop = (vy + 0.5) * VOXEL_SIZE;
             if (botY < slabTop - 0.02) return true;
@@ -1368,6 +1389,9 @@ export function collectConnectedDoorVoxels(
     [0, -1, 0],
     [0, 0, 1],
     [0, 0, -1],
+    // Diagonal vertical steps inside the same door leaf so already-chipped doors still break cleanly!
+    [1, 1, 0], [-1, 1, 0], [1, -1, 0], [-1, -1, 0],
+    [0, 1, 1], [0, 1, -1], [0, -1, 1], [0, -1, -1],
   ];
 
   while (queue.length > 0 && result.length < maxVoxels) {

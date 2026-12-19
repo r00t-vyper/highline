@@ -14,6 +14,7 @@ import { InfectedEntity, applyInfectedBallisticHit } from './infected';
 import { InventorySlotItem } from './inventory';
 import { HalfVoxelWorld, VOXEL_SIZE, findSafeTerrainSpawnY } from './voxelWorld';
 import { generateCorpseLootGrid } from './worldLoot';
+import { sharedRaiderTrappedRegister } from './aiTrappedRegister';
 
 export type RaiderAIState = 'patrol' | 'suspicious' | 'investigate' | 'combat';
 
@@ -720,13 +721,21 @@ export function stepRaidersAI(
     const tz = r.targetZ - r.z;
     const tDist = Math.hypot(tx, tz);
     if (tDist > 0.7 && moveSpeed > 0.45) {
-      const baseAng = Math.atan2(tx, tz);
+      const trapState = sharedRaiderTrappedRegister.get(r.id);
+      if (trapState?.trapped && trapState.relaxTimerSec > 0) {
+        sharedRaiderTrappedRegister.update(r.id, r.x, r.z, false, false, dt, 2.7);
+        r.vx = 0;
+        r.vz = 0;
+        continue;
+      }
+      const effSpeed = trapState?.trapped ? Math.min(moveSpeed, 0.78) : moveSpeed;
+      const baseAng = trapState?.trapped ? trapState.paceAngleRad : Math.atan2(tx, tz);
       const steerAngles = [0, 0.55, -0.55, 1.15, -1.15, 1.7, -1.7];
       let moved = false;
       for (const off of steerAngles) {
         const ang = baseAng + off;
-        const nx = r.x + Math.sin(ang) * moveSpeed * dt;
-        const nz = r.z + Math.cos(ang) * moveSpeed * dt;
+        const nx = r.x + Math.sin(ang) * effSpeed * dt;
+        const nz = r.z + Math.cos(ang) * effSpeed * dt;
         world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
         let floorY = world.getSupportFloorY(nx, r.y + 0.06, nz, 0.28, 1.08);
         const waterY = world.getWaterSurfaceY(nx, r.y + 0.4, nz);
@@ -757,26 +766,28 @@ export function stepRaidersAI(
             r.y = floorY;
             r.vy = 0;
           }
-          r.vx = Math.sin(ang) * moveSpeed;
-          r.vz = Math.cos(ang) * moveSpeed;
+          r.vx = Math.sin(ang) * effSpeed;
+          r.vz = Math.cos(ang) * effSpeed;
           if (r.state !== 'combat') {
             let dy = ang - r.yaw;
             while (dy > Math.PI) dy -= Math.PI * 2;
             while (dy < -Math.PI) dy += Math.PI * 2;
             r.yaw += dy * Math.min(1, dt * 5.8);
           }
-          r.stridePhase += moveSpeed * dt * 2.4;
+          r.stridePhase += effSpeed * dt * 2.4;
           moved = true;
           break;
         }
       }
-      if (!moved) {
+      const trRes = sharedRaiderTrappedRegister.update(r.id, r.x, r.z, true, moved, dt, 2.7);
+      if (!moved || (trRes.trapped && trRes.relax)) {
         r.vx = 0;
         r.vz = 0;
         r.strafeDir *= -1;
-        if (r.state === 'patrol') r.patrolTimer = 0.2;
+        if (!trRes.trapped && r.state === 'patrol') r.patrolTimer = 0.2;
       }
     } else {
+      sharedRaiderTrappedRegister.update(r.id, r.x, r.z, false, false, dt, 2.7);
       r.vx = 0;
       r.vz = 0;
       const floorY = world.getSupportFloorY(r.x, r.y + 0.06, r.z, 0.28, 0.54);

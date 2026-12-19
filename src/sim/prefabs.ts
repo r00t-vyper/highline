@@ -8,6 +8,7 @@
 
 import { BLOCK_IDS } from './catalog';
 import { HalfVoxelWorld, SolidColliderBox, VOXEL_SIZE } from './voxelWorld';
+import { getVehicleBoxParts } from './vehicleGeometry';
 
 export type ContainerKind =
   | 'luggage'
@@ -67,6 +68,7 @@ export interface WorldPropPlacement {
   z: number;
   yaw: number;
   label?: string;
+  meta?: string;
 }
 
 export interface PrefabCallbacks {
@@ -114,6 +116,7 @@ export function makeProp(
   z: number,
   yaw: number,
   label?: string,
+  meta?: string,
 ): WorldPropPlacement {
   return {
     id: `prop_${propSeq++}_${Math.round(x)}_${Math.round(z)}`,
@@ -123,6 +126,7 @@ export function makeProp(
     z,
     yaw,
     label,
+    meta,
   };
 }
 
@@ -198,6 +202,7 @@ export function stampBackyardShed(
   floorY: number,
   callbacks: PrefabCallbacks,
   hideVaultHatch = false,
+  groundBlock: number = BLOCK_IDS.PACKED_RANCH_DIRT,
 ): { hatchVx: number; hatchVz: number } {
   const x1 = x0 + 6;
   const z1 = z0 + 6;
@@ -253,7 +258,7 @@ export function stampBackyardShed(
     world.setBlock(lx, floorY - 1, z1 + 2, BLOCK_IDS.PINE_STAIRS, false);
     world.setBlockFacing(lx, floorY - 1, z1 + 2, 0);
   }
-  clearDoorApproach(world, x0 + 3, floorY, z1, 0, 1, 2, 5);
+  clearDoorApproach(world, x0 + 3, floorY, z1, 0, 1, 2, 5, groundBlock);
 
   // Upgrade vault trapdoor opening to a spacious 2x2 (1m x 1m) hatch so player climbs easily!
   const hatchVx = x0 + 2;
@@ -291,15 +296,22 @@ export function stampSuburbHouse(
   floorY: number,
   variant: number,
   callbacks: PrefabCallbacks,
+  groundBlock: number = BLOCK_IDS.HIGH_PLAINS_LOAM,
 ): void {
   const x1 = x0 + 12;
   const z1 = z0 + 10;
-  const wallBlock =
-    variant % 3 === 0
-      ? BLOCK_IDS.WEATHERED_SHIPLAP
-      : variant % 3 === 1
-        ? BLOCK_IDS.CRACKED_BRICK_WALL
-        : BLOCK_IDS.PINE_LUMBER_WALL;
+  const sidingPalette = [
+    BLOCK_IDS.HOUSE_SIDING_SAGE,
+    BLOCK_IDS.HOUSE_SIDING_SLATE,
+    BLOCK_IDS.HOUSE_SIDING_CREAM,
+    BLOCK_IDS.HOUSE_SIDING_BARN_RED,
+    BLOCK_IDS.HOUSE_SIDING_SAND,
+    BLOCK_IDS.HOUSE_SIDING_CHARCOAL,
+    BLOCK_IDS.WEATHERED_SHIPLAP,
+    BLOCK_IDS.CRACKED_BRICK_WALL,
+  ];
+  const colorHash = ((Math.floor(x0) * 19 + Math.floor(z0) * 37 + variant * 13) >>> 0) % sidingPalette.length;
+  const wallBlock = sidingPalette[colorHash];
   const roofBlock = variant % 2 === 0 ? BLOCK_IDS.SLATE_ROOF_TILE : BLOCK_IDS.CEDAR_SHINGLE_ROOF;
 
   for (let x = x0; x <= x1; x++) {
@@ -346,6 +358,9 @@ export function stampSuburbHouse(
       world.setBlock(x0 + 6, floorY + y, z, BLOCK_IDS.PINE_LUMBER_WALL, false);
     }
   }
+  // Interior ceiling lights (turn ON at night via engine night-lighting pass)
+  world.setBlock(x0 + 3, floorY + 5, z0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
+  world.setBlock(x1 - 3, floorY + 5, z0 + 5, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
 
   const roofStair = variant % 2 === 0 ? BLOCK_IDS.SLATE_ROOF_STAIRS : BLOCK_IDS.CEDAR_ROOF_STAIRS;
   const ridgeZ = Math.floor((z0 + z1) * 0.5);
@@ -385,7 +400,7 @@ export function stampSuburbHouse(
   world.setBlockFacing(doorX, floorY - 1, z1 + 3, 0);
   world.setBlock(doorX + 1, floorY - 1, z1 + 3, BLOCK_IDS.PINE_STAIRS, false);
   world.setBlockFacing(doorX + 1, floorY - 1, z1 + 3, 0);
-  clearDoorApproach(world, doorX, floorY, z1, 0, 1, 2, 6);
+  clearDoorApproach(world, doorX, floorY, z1, 0, 1, 2, 6, groundBlock);
 
   // Bookshelf flush along the back interior wall
   world.setBlock(x0 + 1, floorY, z0 + 1, BLOCK_IDS.BOOKSHELF_CABINET, false);
@@ -400,65 +415,63 @@ export function stampSuburbHouse(
     world.setBlock(x1 + 3, floorY, fz, BLOCK_IDS.WHITE_PICKET_FENCE, false);
   }
 
-  // Wall-flush bedroom & pantry furniture + central living room couch & coffee table
-  callbacks.registerContainer(
-    makeContainer(
-      'bed',
-      'Dusty Cot Bed',
-      (x1 - 1.65) * VOXEL_SIZE,
-      floorY * VOXEL_SIZE,
-      (z0 + 2.15) * VOXEL_SIZE,
-      0,
-      'civilian',
-      false,
-    ),
-  );
-  callbacks.registerContainer(
-    makeContainer(
-      'dresser',
-      'Bedroom Dresser',
-      (x1 - 0.52) * VOXEL_SIZE,
-      floorY * VOXEL_SIZE,
-      (z1 - 1.45) * VOXEL_SIZE,
-      -Math.PI * 0.5,
-      'civilian',
-    ),
-  );
-  callbacks.registerContainer(
-    makeContainer(
-      'crate',
-      'Pantry Supply Box',
-      (x0 + 1.35) * VOXEL_SIZE,
-      floorY * VOXEL_SIZE,
-      (z0 + 2.55) * VOXEL_SIZE,
-      0,
-      'grocery',
-    ),
-  );
-  callbacks.registerContainer(
-    makeContainer(
-      'couch',
-      'Faded Living Room Sofa',
-      (x0 + 3.4) * VOXEL_SIZE,
-      floorY * VOXEL_SIZE,
-      (z0 + 4.4) * VOXEL_SIZE,
-      0,
-      'civilian',
-      false,
-    ),
-  );
-  callbacks.registerContainer(
-    makeContainer(
-      'coffee_table',
-      'Oak Coffee Table',
-      (x0 + 3.4) * VOXEL_SIZE,
-      floorY * VOXEL_SIZE,
-      (z0 + 6.1) * VOXEL_SIZE,
-      0,
-      'civilian',
-      false,
-    ),
-  );
+  // Deterministic dynamic interior furniture layouts (3 distinct arrangements per house seed)
+  const layoutIdx = ((Math.floor(x0) * 17 + Math.floor(z0) * 31 + variant * 7) >>> 0) % 3;
+  if (layoutIdx === 0) {
+    callbacks.registerContainer(
+      makeContainer('bed', 'Dusty Cot Bed', (x1 - 1.65) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 2.15) * VOXEL_SIZE, 0, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('dresser', 'Bedroom Dresser', (x1 - 0.52) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z1 - 1.45) * VOXEL_SIZE, -Math.PI * 0.5, 'civilian'),
+    );
+    callbacks.registerContainer(
+      makeContainer('crate', 'Pantry Supply Box', (x0 + 1.35) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 2.55) * VOXEL_SIZE, 0, 'grocery'),
+    );
+    callbacks.registerContainer(
+      makeContainer('couch', 'Faded Living Room Sofa', (x0 + 3.4) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 4.4) * VOXEL_SIZE, 0, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('coffee_table', 'Oak Coffee Table', (x0 + 3.4) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 6.1) * VOXEL_SIZE, 0, 'civilian', false),
+    );
+  } else if (layoutIdx === 1) {
+    callbacks.registerContainer(
+      makeContainer('bed', 'Quilted Twin Bed', (x1 - 2.35) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z1 - 2.0) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('dresser', 'Pine Bedroom Dresser', (x1 - 2.0) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 1.15) * VOXEL_SIZE, 0, 'civilian'),
+    );
+    callbacks.registerContainer(
+      makeContainer('footlocker', 'Hallway Storage Chest', (x0 + 8.1) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 1.55) * VOXEL_SIZE, 0, 'civilian'),
+    );
+    callbacks.registerContainer(
+      makeContainer('couch', 'Worn Plaid Sofa', (x0 + 1.55) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 5.8) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('coffee_table', 'Painted Side Table', (x0 + 3.2) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 5.8) * VOXEL_SIZE, Math.PI * 0.5, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('crate', 'Kitchen Ration Crate', (x0 + 2.2) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 2.0) * VOXEL_SIZE, 0.2, 'grocery'),
+    );
+  } else {
+    callbacks.registerContainer(
+      makeContainer('bedroll', 'Abandoned Floor Bedroll', (x1 - 2.2) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 3.2) * VOXEL_SIZE, 0.12, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('dresser', 'Scratched Oak Dresser', (x1 - 1.35) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z1 - 1.25) * VOXEL_SIZE, Math.PI, 'civilian'),
+    );
+    callbacks.registerContainer(
+      makeContainer('crate', 'Cellar Surplus Box', (x1 - 3.6) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 1.55) * VOXEL_SIZE, 0.05, 'civilian'),
+    );
+    callbacks.registerContainer(
+      makeContainer('couch', 'Leather Corner Sofa', (x0 + 3.0) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 2.4) * VOXEL_SIZE, 0, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('table', 'Dining Table', (x0 + 3.2) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z0 + 6.5) * VOXEL_SIZE, 0, 'civilian', false),
+    );
+    callbacks.registerContainer(
+      makeContainer('crate', 'Pantry Canned Goods', (x0 + 1.2) * VOXEL_SIZE, floorY * VOXEL_SIZE, (z1 - 1.45) * VOXEL_SIZE, 0, 'grocery'),
+    );
+  }
 }
 
 /**
@@ -516,10 +529,25 @@ export function buildPropAndContainerColliders(
       pushRotatedBox(p.x, p.y, p.z, p.yaw, -3.12, 1.66, -0.28, 1.12, 1.48, 0.34);
       pushRotatedBox(p.x, p.y, p.z, p.yaw, -3.18, 1.10, -0.28, 0.92, 0.24, 2.52);
     } else if (p.kind === 'broken_pickup' || p.kind === 'broken_sedan' || p.kind === 'broken_ambulance') {
-      const len = p.kind === 'broken_ambulance' ? 4.8 : p.kind === 'broken_pickup' ? 4.5 : 4.1;
-      const wid = p.kind === 'broken_ambulance' ? 2.1 : 1.85;
-      const h = p.kind === 'broken_ambulance' ? 2.15 : 1.55;
-      pushRotatedBox(p.x, p.y, p.z, p.yaw, 0, h * 0.5, 0, wid, h, len);
+      const parts = getVehicleBoxParts(p.kind);
+      if (parts) {
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i];
+          const h = part.topY - part.bottomY;
+          pushRotatedBox(
+            p.x,
+            p.y,
+            p.z,
+            p.yaw,
+            part.cx,
+            part.bottomY + h * 0.5,
+            part.cz,
+            part.halfX * 2,
+            h,
+            part.halfZ * 2,
+          );
+        }
+      }
     }
   }
 

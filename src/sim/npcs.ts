@@ -13,6 +13,7 @@ import { BLOCK_IDS } from './catalog';
 import { InfectedEntity, applyInfectedBallisticHit } from './infected';
 import { RaiderEntity, applyRaiderHit } from './raiders';
 import { HalfVoxelWorld, VOXEL_SIZE, findSafeTerrainSpawnY } from './voxelWorld';
+import { sharedNpcTrappedRegister } from './aiTrappedRegister';
 
 export type QuestStatus = 'available' | 'active' | 'completed';
 
@@ -610,8 +611,15 @@ export function stepTownNpcsCombat(
     const dz = npc.targetZ - npc.z;
     const dist = Math.hypot(dx, dz);
     if (dist > 0.55) {
-      const baseAng = Math.atan2(dx, dz);
-      const speed = 1.18;
+      const trapState = sharedNpcTrappedRegister.get(npc.id);
+      if (trapState?.trapped && trapState.relaxTimerSec > 0) {
+        sharedNpcTrappedRegister.update(npc.id, npc.x, npc.z, false, false, dt, 1.3);
+        npc.moveSpeed = 0;
+        npc.routineState = 'pause';
+        continue;
+      }
+      const baseAng = trapState?.trapped ? trapState.paceAngleRad : Math.atan2(dx, dz);
+      const speed = trapState?.trapped ? 0.65 : 1.18;
       const steerOffsets = [0, 0.55, -0.55, 1.15, -1.15, 1.75, -1.75];
       let moved = false;
       for (const off of steerOffsets) {
@@ -651,12 +659,14 @@ export function stepTownNpcsCombat(
           break;
         }
       }
-      if (!moved) {
+      const trRes = sharedNpcTrappedRegister.update(npc.id, npc.x, npc.z, true, moved, dt, 1.3);
+      if (!moved || (trRes.trapped && trRes.relax)) {
         npc.moveSpeed = 0;
         npc.routineState = 'pause';
-        npc.patrolTimer = 1.4;
+        if (!trRes.trapped) npc.patrolTimer = 1.4;
       }
     } else {
+      sharedNpcTrappedRegister.update(npc.id, npc.x, npc.z, false, false, dt, 1.3);
       npc.moveSpeed = 0;
       npc.routineState = 'pause';
       npc.patrolTimer = 2.2 + Math.random() * 3.0;

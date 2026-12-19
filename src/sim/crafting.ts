@@ -283,6 +283,14 @@ export const CRAFTING_RECIPES: CraftingRecipe[] = [
     cost: { wood: 6, iron: 3, brass: 2 },
     output: { kind: 'block', blockId: BLOCK_IDS.RELOADING_BENCH, amount: 1 },
   },
+  {
+    id: 'carp_smithing_forge',
+    name: 'Build Smithing Forge',
+    station: 'carpentry',
+    description: 'Placeable stone & brick smithing forge for iron doors, tools, and smelting glass.',
+    cost: { stone: 8, iron: 3, coal: 2 },
+    output: { kind: 'block', blockId: BLOCK_IDS.SMITHING_FORGE, amount: 1 },
+  },
 
   // Smithing Forge
   {

@@ -11,6 +11,17 @@ import { FrontierQuest } from './npcs';
 import { EquipablesState, MoonPhaseInfo, SkillsState } from './progression';
 import { BiomeId, WeatherPreset, WorldPoiMetadata } from './worldGen';
 import { MeleeWeaponId, ScopeType } from './catalog';
+import type { ControllerSettings, InputDeviceMode } from '../engine/controllerInput';
+
+export type { ControllerSettings, InputDeviceMode };
+
+export interface ChatLogEntry {
+  id: number;
+  kind: 'world' | 'chat';
+  sender?: string;
+  text: string;
+  timestampMs: number;
+}
 
 export type GameMode = 'title' | 'playing' | 'paused' | 'dead';
 export type PlayMode = 'survival' | 'creative';
@@ -50,6 +61,8 @@ export interface GameSettings {
   hudScale: number; // 0.8..1.25
   hudOpacity: number; // 0.35..1.0
   autoHideVitals: boolean;
+  showWorldMessages?: boolean; // Show automated world/combat feed in left-side chat box
+  controllerSettings?: ControllerSettings;
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
@@ -64,6 +77,7 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   hudScale: 1.0,
   hudOpacity: 0.92,
   autoHideVitals: true,
+  showWorldMessages: true,
 };
 
 export interface HotbarWheelItem {
@@ -235,6 +249,10 @@ export interface HudSnapshot {
   interactPrompt: string | null; // STRICT crosshair-only prompt
   activeBanner: string | null;
   feedLog: string[];
+  chatLog?: ChatLogEntry[];
+  activeInputMode?: InputDeviceMode;
+  controllerConnected?: boolean;
+  leanSide?: -1 | 0 | 1;
   activeQuestsCount: number;
   quests: FrontierQuest[];
   openLootTarget: OpenLootTarget | null;

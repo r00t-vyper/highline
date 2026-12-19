@@ -1470,6 +1470,75 @@ export function buildSubchunkGeometry(
           continue;
         }
 
+        // 2c-0. Half-height Root Flare & Timber Log Slabs (VOXEL_SIZE * 0.5 tall, tinted via trait.tintHex)
+        if (trait.isSlab) {
+          const wx = vx * VOXEL_SIZE;
+          const wy = vy * VOXEL_SIZE;
+          const wz = vz * VOXEL_SIZE;
+          const slabH = VOXEL_SIZE * 0.5;
+          const svMid = v0 + (v1 - v0) * 0.5;
+          const tR = trait.tintHex !== undefined ? ((trait.tintHex >> 16) & 255) / 255 : 1;
+          const tG = trait.tintHex !== undefined ? ((trait.tintHex >> 8) & 255) / 255 : 1;
+          const tB = trait.tintHex !== undefined ? (trait.tintHex & 255) / 255 : 1;
+          const env = unpackEnvField(sc.getEnvPacked(lx, ly, lz));
+          const integrity = sc.getIntegrity(lx, ly, lz);
+          const meta = archive.tileMeta[tileId] ?? { basePorosity: 0.5 };
+          const effWet = Math.max(env.moisture, globalWetness * 0.85);
+          const wetDark = 1 - effWet * meta.basePorosity * 0.34;
+          const charDark = 1 - env.char * 0.72;
+          const dmgDark = 0.65 + integrity * 0.35;
+
+          for (let fIdx = 0; fIdx < 6; fIdx++) {
+            const face = FACES[fIdx];
+            const nx = vx + face.dir[0];
+            const ny = vy + face.dir[1];
+            const nz = vz + face.dir[2];
+            if (fIdx !== 0 && isOpaquePadded(world, baseVx, baseVy, baseVz, nx, ny, nz)) continue;
+            if (fIdx !== 0 && fIdx !== 1) {
+              const nbId = getPaddedBlock(world, baseVx, baseVy, baseVz, nx, ny, nz);
+              const nbTr = getBlockTrait(nbId);
+              if (nbTr?.isSlab) continue;
+            }
+            const snowBlend = fIdx === 0 ? Math.min(0.72, globalSnowDust * 0.7) : 0;
+            const baseBright = face.shade * wetDark * charDark * dmgDark;
+            const cr = baseBright * tR * (1 - snowBlend) + 0.96 * snowBlend;
+            const cg = baseBright * tG * (1 - snowBlend) + 0.97 * snowBlend;
+            const cb = baseBright * tB * (1 - snowBlend) + 0.99 * snowBlend;
+
+            padBlendDefaults(solid);
+            let ao0 = 1, ao1 = 1, ao2 = 1, ao3 = 1;
+            for (let c = 0; c < 4; c++) {
+              const corner = face.corners[c];
+              solid.positions.push(
+                wx + corner[0] * VOXEL_SIZE,
+                wy + corner[1] * slabH,
+                wz + corner[2] * VOXEL_SIZE,
+              );
+              solid.normals.push(face.dir[0], face.dir[1], face.dir[2]);
+              const ao = fIdx === 0 ? sampleCornerAOPadded(world, baseVx, baseVy, baseVz, vx, vy, vz, face, corner) : 0.9;
+              if (c === 0) ao0 = ao;
+              else if (c === 1) ao1 = ao;
+              else if (c === 2) ao2 = ao;
+              else ao3 = ao;
+              solid.colors.push(cr * ao, cg * ao, cb * ao);
+            }
+            if (fIdx === 0 || fIdx === 1) {
+              solid.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
+            } else {
+              solid.uvs.push(u0, v0, u1, v0, u1, svMid, u0, svMid);
+            }
+            const base = solid.vCount;
+            if (ao0 + ao2 > ao1 + ao3) {
+              solid.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            } else {
+              solid.indices.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
+            }
+            solid.vCount += 4;
+            padBlendDefaults(solid);
+          }
+          continue;
+        }
+
         // 2c-i. True 3D Non-Block Cave Formations (Tapered Stalagmites, Hanging Stalactites & 3-Shard Quartz Clusters!)
         // Exact 32 px/m world-matched UV scaling + water-permeable so cave streams flow right around & through them!
         if (
@@ -1794,6 +1863,11 @@ export function buildSubchunkGeometry(
           continue;
         }
 
+        // 3b. Bespoke 3x2x2 Workbenches are rendered by WorkbenchSceneRenderer
+        if (trait.workstationKind) {
+          continue;
+        }
+
         // 4. Fancy See-Through Tree Leaves, Translucent Glass, or Standard Solid Block
         const isLeaf = Boolean(trait.isTreeLeaf);
         const isGlass = Boolean(trait.isGlass);
@@ -1831,10 +1905,13 @@ export function buildSubchunkGeometry(
               ? Math.min(0.82, globalSnowDust * (isLeaf ? 0.6 : 0.78))
               : 0;
 
+          const tR = trait.tintHex !== undefined ? ((trait.tintHex >> 16) & 255) / 255 : 1;
+          const tG = trait.tintHex !== undefined ? ((trait.tintHex >> 8) & 255) / 255 : 1;
+          const tB = trait.tintHex !== undefined ? (trait.tintHex & 255) / 255 : 1;
           const baseBright = (isLeaf ? 0.82 + (isTop ? 0.18 : 0.06) : face.shade) * wetDark * charDark * dmgDark * (trait.emitsLight ? 1.42 : 1.0);
-          const cr = baseBright * (1 - snowBlend) + 0.96 * snowBlend;
-          const cg = baseBright * (1 - snowBlend) + 0.97 * snowBlend;
-          const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
+          const cr = baseBright * tR * (1 - snowBlend) + 0.96 * snowBlend;
+          const cg = baseBright * tG * (1 - snowBlend) + 0.97 * snowBlend;
+          const cb = baseBright * tB * (1 - snowBlend) + 0.99 * snowBlend;
 
           // Only blend strictly coplanar top terrain faces (zero vertical cliff smearing or seam fighting!)
           const solidBlendTile =

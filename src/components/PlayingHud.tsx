@@ -19,6 +19,7 @@ import { GameSettings, HudSnapshot } from '../sim/uiTypes';
 import { getOverallHealthPercent } from '../sim/character';
 import { getItemIconUrl } from '../sim/itemIcons';
 import { HANDHELD_LIGHTS } from '../sim/progression';
+import { ControllerLegendBar, XboxGlyph } from './XboxGlyph';
 
 interface PlayingHudProps {
   hud: HudSnapshot;
@@ -34,6 +35,12 @@ interface PlayingHudProps {
   onToggleMute: () => void;
   onPause: () => void;
   onSelectHotbarIndex: (index: number) => void;
+  chatOpen?: boolean;
+  chatDraft?: string;
+  onOpenChat?: () => void;
+  onCloseChat?: () => void;
+  onChatDraftChange?: (val: string) => void;
+  onSubmitChat?: () => void;
 }
 
 const COMPASS_LABELS: Array<{ deg: number; label: string }> = [
@@ -68,6 +75,12 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
   onToggleMute,
   onPause,
   onSelectHotbarIndex,
+  chatOpen = false,
+  chatDraft = '',
+  onOpenChat,
+  onCloseChat,
+  onChatDraftChange,
+  onSubmitChat,
 }) => {
   const { bio, equipables, moonPhase, hotbar, activeHotbarIndex } = hud;
   const activeSlot = hotbar[activeHotbarIndex];
@@ -875,18 +888,118 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </div>
       )}
 
-      {/* Subtle Bottom-Center Survival Feed (only last 2 messages, fades unobtrusively) */}
-      {!hud.hudMinimalF1 && hud.feedLog.length > 0 && (
-        <div className="fixed bottom-20 left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
-          {hud.feedLog.slice(0, 2).map((msg, idx) => (
-            <div
-              key={`${msg}-${idx}`}
-              className="bg-[#0d1115]/75 px-2.5 py-0.5 font-mono text-[10px] text-[#d9d4c9]"
-              style={{ opacity: idx === 0 ? 0.92 : 0.6 }}
-            >
-              {msg}
-            </div>
-          ))}
+      {/* Left-Side Chat Box (supports Singleplayer + Multiplayer typing & World Messages toggle) */}
+      {!hud.hudMinimalF1 && (() => {
+        const showWorld = settings.showWorldMessages !== false;
+        const entries = (hud.chatLog ?? []).filter((e) => e.kind === 'chat' || showWorld).slice(-6);
+        const showPanel = chatOpen || entries.length > 0;
+        if (!showPanel && !onOpenChat) return null;
+        return (
+          <div
+            className="fixed bottom-[126px] left-3.5 flex w-80 max-w-[42vw] flex-col gap-1"
+            style={{ opacity: chatOpen ? 1 : hudOpacity * 0.92 }}
+          >
+            {entries.length > 0 && (
+              <div className="flex flex-col gap-0.5 border border-[#2d363e]/75 bg-[#0c1116]/72 px-2 py-1.5 font-mono text-[10px] leading-snug">
+                {entries.map((entry) => (
+                  <div key={entry.id} className="break-words">
+                    {entry.kind === 'chat' ? (
+                      <>
+                        <span className="font-bold text-[#e5b567]">{entry.sender ?? 'You'}:</span>{' '}
+                        <span className="text-[#f3efe6]">{entry.text}</span>
+                      </>
+                    ) : (
+                      <span className="text-[#b8c1c8]">{entry.text}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {chatOpen && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onSubmitChat?.();
+                }}
+                className="pointer-events-auto flex items-center gap-1 border border-[#d4a259]/85 bg-[#0c1116]/94 px-2 py-1"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={140}
+                  value={chatDraft}
+                  placeholder={hud.mpConnected ? 'Message co-op chat…' : 'Type local chat…'}
+                  onChange={(e) => onChatDraftChange?.(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onCloseChat?.();
+                    }
+                  }}
+                  className="min-w-0 flex-1 bg-transparent font-mono text-[11px] text-[#f3efe6] outline-none placeholder:text-[#6f7b85]"
+                />
+                <button
+                  type="submit"
+                  className="border border-[#8c6b35] bg-[#2a2114] px-2 py-0.5 font-mono text-[9px] font-bold uppercase text-[#f3dca8] hover:border-[#d4a259] cursor-pointer"
+                >
+                  Send
+                </button>
+              </form>
+            )}
+            {!chatOpen && onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="pointer-events-auto self-start border border-[#2c353d]/70 bg-[#0d1217]/60 px-1.5 py-0.5 font-mono text-[9px] uppercase text-[#8f9ca6] hover:border-[#6e7b86] hover:text-[#dce4ea] cursor-pointer"
+              >
+                [T] Chat
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Minimal Tactical Lean Indicator */}
+      {!hud.hudMinimalF1 && hud.leanSide !== undefined && hud.leanSide !== 0 && (
+        <div className="fixed left-1/2 top-[56%] -translate-x-1/2 border border-[#d4a259]/75 bg-[#0d1217]/75 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-widest text-[#f3dca8]">
+          {hud.leanSide < 0 ? '◄ LEAN L' : 'LEAN R ►'}
+        </div>
+      )}
+
+      {/* Controller-Only Subtle Bottom Action Legend Bar */}
+      {!hud.hudMinimalF1 && hud.activeInputMode === 'controller' && (
+        <div className="fixed bottom-1 left-1/2 -translate-x-1/2">
+          <ControllerLegendBar
+            items={[
+              { glyph: 'LS', label: 'Move' },
+              { glyph: 'A', label: 'Jump' },
+              { glyph: 'X', label: 'Interact/Reload' },
+              { glyph: 'Y', label: 'Inventory' },
+              { glyph: 'LT', label: hud.isAiming ? 'ADS' : 'Aim/Place' },
+              { glyph: 'RT', label: 'Fire/Mine' },
+              { glyph: 'LB', label: 'Slot' },
+              { glyph: 'RB', label: 'Slot' },
+              ...(hud.isAiming
+                ? [
+                    { glyph: 'L3' as const, label: 'Lean L' },
+                    { glyph: 'R3' as const, label: 'Lean R' },
+                  ]
+                : []),
+              { glyph: 'START', label: 'Pause' },
+            ]}
+          />
+        </div>
+      )}
+
+      {/* Active Controller Badge Top-Center Helper */}
+      {!hud.hudMinimalF1 && hud.activeInputMode === 'controller' && (
+        <div className="fixed right-3.5 bottom-[112px] flex items-center gap-1 border border-[#3a434b]/75 bg-[#0e1318]/80 px-2 py-0.5 font-mono text-[9px] text-[#9eb1bf]">
+          <XboxGlyph glyph="DPAD_LEFT" size={12} /> Craft
+          <span className="text-[#4a545d]">|</span>
+          <XboxGlyph glyph="DPAD_RIGHT" size={12} /> Map
+          <span className="text-[#4a545d]">|</span>
+          <XboxGlyph glyph="DPAD_UP" size={12} /> Light
         </div>
       )}
 

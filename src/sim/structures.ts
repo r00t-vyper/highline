@@ -436,7 +436,8 @@ export function stampGrainSilo(ctx: StructureContext, cx: number, cz: number, ti
 export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, title: string): void {
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
-  ctx.levelPad(cx - 20, cz - 16, cx + 20, cz + 16, baseY, 14, BLOCK_IDS.PACKED_RANCH_DIRT);
+  const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.PACKED_RANCH_DIRT;
+  ctx.levelPad(cx - 20, cz - 16, cx + 20, cz + 16, baseY, 14, naturalGround);
 
   // Cracked central lane
   for (let x = cx - 19; x <= cx + 19; x++) {
@@ -450,10 +451,18 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
     [cx + 4, cz - 14],
     [cx - 7, cz + 7],
   ];
+  const trailerSidingVariants = [
+    BLOCK_IDS.TRAILER_SIDING,
+    BLOCK_IDS.HOUSE_SIDING_CREAM,
+    BLOCK_IDS.HOUSE_SIDING_SAGE,
+    BLOCK_IDS.HOUSE_SIDING_SAND,
+    BLOCK_IDS.HOUSE_SIDING_SLATE,
+  ];
   for (let t = 0; t < trailerCoords.length; t++) {
     const [tx0, tz0] = trailerCoords[t];
     const tx1 = tx0 + 12;
     const tz1 = tz0 + 5;
+    const sidingBlock = trailerSidingVariants[((cx + cz + t * 3) >>> 0) % trailerSidingVariants.length];
     for (let x = tx0; x <= tx1; x++) {
       for (let z = tz0; z <= tz1; z++) {
         world.setBlock(x, baseY, z, BLOCK_IDS.CINDERBLOCK_WALL, false);
@@ -467,7 +476,7 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
           } else if (y === 3 && (x === tx0 + 2 || x === tx1 - 2) && (z === tz0 || z === tz1)) {
             world.setBlock(x, baseY + y, z, t === 1 ? BLOCK_IDS.BOARDED_WINDOW : BLOCK_IDS.GLASS_CLEAR, false);
           } else {
-            world.setBlock(x, baseY + y, z, BLOCK_IDS.TRAILER_SIDING, false);
+            world.setBlock(x, baseY + y, z, sidingBlock, false);
           }
         }
         // Slanted metal roof: SLATE_ROOF_STAIRS strictly on outer eaves (tz0/tz1), solid CORRUGATED_TIN_SHEET in middle!
@@ -482,13 +491,14 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
         }
       }
     }
+    world.setBlock(tx0 + 6, baseY + 5, tz0 + 2, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
     const stairZ = t < 2 ? tz1 + 1 : tz0 - 1;
     const stairFacing: 0 | 1 = t < 2 ? 0 : 1;
     world.setBlock(tx0 + 5, baseY, stairZ, BLOCK_IDS.CONCRETE_STAIRS, false);
     world.setBlockFacing(tx0 + 5, baseY, stairZ, stairFacing);
     world.setBlock(tx0 + 6, baseY, stairZ, BLOCK_IDS.CONCRETE_STAIRS, false);
     world.setBlockFacing(tx0 + 6, baseY, stairZ, stairFacing);
-    clearDoorApproach(world, tx0 + 5, baseY + 1, t < 2 ? tz1 : tz0, 0, t < 2 ? 1 : -1, 2, 5);
+    clearDoorApproach(world, tx0 + 5, baseY + 1, t < 2 ? tz1 : tz0, 0, t < 2 ? 1 : -1, 2, 5, naturalGround);
 
     // Wall-flush trailer furniture
     ctx.registerContainer(
@@ -522,7 +532,8 @@ export function stampTrailerPark(ctx: StructureContext, cx: number, cz: number, 
 export function stampSuburbNeighborhood(ctx: StructureContext, cx: number, cz: number, title: string): void {
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
-  ctx.levelPad(cx - 32, cz - 26, cx + 32, cz + 26, baseY, 16, BLOCK_IDS.HIGH_PLAINS_LOAM);
+  const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.HIGH_PLAINS_LOAM;
+  ctx.levelPad(cx - 32, cz - 26, cx + 32, cz + 26, baseY, 16, naturalGround);
 
   // Cracked suburban avenue
   for (let x = cx - 31; x <= cx + 31; x++) {
@@ -531,10 +542,10 @@ export function stampSuburbNeighborhood(ctx: StructureContext, cx: number, cz: n
     }
   }
 
-  stampSuburbHouse(world, cx - 26, cz - 22, baseY, 0, ctx);
-  stampSuburbHouse(world, cx + 8, cz - 22, baseY, 1, ctx);
-  stampSuburbHouse(world, cx - 26, cz + 9, baseY, 2, ctx);
-  stampBackyardShed(world, cx + 13, cz + 12, baseY, ctx, false);
+  stampSuburbHouse(world, cx - 26, cz - 22, baseY, 0, ctx, naturalGround);
+  stampSuburbHouse(world, cx + 8, cz - 22, baseY, 1, ctx, naturalGround);
+  stampSuburbHouse(world, cx - 26, cz + 9, baseY, 2, ctx, naturalGround);
+  stampBackyardShed(world, cx + 13, cz + 12, baseY, ctx, false, naturalGround);
 
   ctx.registerProp(makeProp('broken_sedan', (cx - 6) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz - 1) * VOXEL_SIZE, 0.15, 'Abandoned Sedan'));
   ctx.registerProp(makeProp('broken_pickup', (cx + 14) * VOXEL_SIZE, baseY * VOXEL_SIZE, (cz + 1) * VOXEL_SIZE, 2.9, 'Stalled 4x4 Pickup'));
@@ -702,10 +713,13 @@ export function stampVaultBunker(
     world.setBlock(bx1, y, bz1, BLOCK_IDS.REINFORCED_CONCRETE, false);
   }
 
-  // Workbenches & High-Tier Vault Lockers
-  world.setBlock(bx0 + 1, bunkerFloorY, bz1 - 1, BLOCK_IDS.RELOADING_BENCH, false);
-  world.setBlock(bx1 - 1, bunkerFloorY, bz1 - 1, BLOCK_IDS.SMITHING_FORGE, false);
+  // Workbenches & High-Tier Vault Lockers (spaced & faced inward cleanly)
+  world.setBlock(bx0 + 2, bunkerFloorY, bz1 - 1, BLOCK_IDS.RELOADING_BENCH, false);
+  world.setBlockFacing(bx0 + 2, bunkerFloorY, bz1 - 1, 0);
+  world.setBlock(bx1 - 2, bunkerFloorY, bz1 - 1, BLOCK_IDS.SMITHING_FORGE, false);
+  world.setBlockFacing(bx1 - 2, bunkerFloorY, bz1 - 1, 0);
   world.setBlock(bx1 - 2, bunkerFloorY, bz0 + 1, BLOCK_IDS.CARPENTRY_BENCH, false);
+  world.setBlockFacing(bx1 - 2, bunkerFloorY, bz0 + 1, 1);
 
   // Airlock / Entry Bay furnishings (north chamber around shaft)
   ctx.registerContainer(
@@ -852,6 +866,7 @@ export function stampUraniumSludgeCave(ctx: StructureContext, mX: number, mZ: nu
   world.setBlock(mX + 4, vaultY, cz + 2, BLOCK_IDS.URANIUM_WASTE_DRUM, false);
   world.setBlock(mX + 4, vaultY, cz - 3, BLOCK_IDS.EXPLOSIVE_FUEL_BARREL, false);
   world.setBlock(mX - 4, vaultY, cz + 3, BLOCK_IDS.RELOADING_BENCH, false);
+  world.setBlockFacing(mX - 4, vaultY, cz + 3, 2);
   world.setBlock(mX - 2, vaultY + 5, cz - 2, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
   world.setBlock(mX + 2, vaultY + 5, cz + 2, BLOCK_IDS.FLUORESCENT_LIGHT_BLOCK, false);
 

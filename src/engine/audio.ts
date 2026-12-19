@@ -9,6 +9,31 @@
  */
 
 import type { ImpactMaterialKind } from '../sim/materialImpact';
+import { HighlineAudioAssets } from './audioAssets';
+
+export const MAX_3D_VOICES = 28;
+export const MAX_ZOMBIE_GROANS = 4;
+export const MAX_GUNSHOT_VOICES = 6;
+export const HRTF_MAX_DIST_M = 28;
+export const MAX_AUDIO_DIST_M = 96;
+
+/** Pure distance-squared pre-culling check before allocating any Web Audio nodes. */
+export function shouldCullVoiceDistSq(distSq: number, maxDistM = MAX_AUDIO_DIST_M): boolean {
+  return !Number.isFinite(distSq) || distSq > maxDistM * maxDistM;
+}
+
+/** 2-tier spatialization LOD: close threats/gunfire use HRTF, distant ambient emitters use equalpower. */
+export function chooseSpatialPanningModel(distM: number, isHighPriority = false): PanningModelType {
+  return isHighPriority || distM < HRTF_MAX_DIST_M ? 'HRTF' : 'equalpower';
+}
+
+/** Realistic distance air-absorption lowpass frequency (~16 kHz close -> ~1.1 kHz far). */
+export function computeAirAbsorptionHz(distM: number, occlusionLossDb = 0): number {
+  const d = Math.max(0, Math.min(MAX_AUDIO_DIST_M, distM));
+  const distCutoff = 16000 * Math.pow(1100 / 16000, d / MAX_AUDIO_DIST_M);
+  const occFactor = Math.pow(0.5, Math.max(0, Math.min(24, occlusionLossDb)) / 10);
+  return Math.max(420, Math.min(18000, distCutoff * occFactor));
+}
 
 export class HighlineAudio {
   private ctx: AudioContext | null = null;
@@ -18,6 +43,10 @@ export class HighlineAudio {
   private gritCurve: Float32Array<ArrayBuffer> | null = null;
   private gritShaper: WaveShaperNode | null = null;
   private masterGain: GainNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private ambienceBus: GainNode | null = null;
+  private weaponsBus: GainNode | null = null;
+  private uiBus: GainNode | null = null;
   private dryBus: GainNode | null = null;
   private outdoorReverb: ConvolverNode | null = null;
   private indoorReverb: ConvolverNode | null = null;
@@ -27,13 +56,21 @@ export class HighlineAudio {
   private caveWetGain: GainNode | null = null;
   private reverbSendBuses: GainNode[] = [];
   private activeSfxVoices = 0;
-  private readonly maxActiveSfxVoices = 18;
+  private activeZombieGroans = 0;
+  private activeGunshots = 0;
+  private readonly maxActiveSfxVoices = MAX_3D_VOICES;
+  readonly assets = new HighlineAudioAssets();
+  private lastZombieGroanMs = 0;
+  private lastOcclusionLossDb = 0;
+  private currentBiomeId = 'sage_plains';
 
   private windSrc: AudioBufferSourceNode | null = null;
   private windGain: GainNode | null = null;
   private windFilter: BiquadFilterNode | null = null;
   private riverSrc: AudioBufferSourceNode | null = null;
   private riverGain: GainNode | null = null;
+  private rainSrc: AudioBufferSourceNode | null = null;
+  private rainGain: GainNode | null = null;
   private birdTimer = 3.0;
   private wildlifeAmbTimer = 8.0;
   private isIndoors = false;
@@ -118,9 +155,26 @@ export class HighlineAudio {
         this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
         this.masterGain.connect(this.ctx.destination);
 
+        // Separate Gain Buses (SFX, Ambience, Weapons, UI)
+        this.sfxBus = this.ctx.createGain();
+        this.sfxBus.gain.value = 1.0;
+        this.sfxBus.connect(this.masterGain);
+
+        this.ambienceBus = this.ctx.createGain();
+        this.ambienceBus.gain.value = 0.92;
+        this.ambienceBus.connect(this.masterGain);
+
+        this.weaponsBus = this.ctx.createGain();
+        this.weaponsBus.gain.value = 1.0;
+        this.weaponsBus.connect(this.masterGain);
+
+        this.uiBus = this.ctx.createGain();
+        this.uiBus.gain.value = 0.72;
+        this.uiBus.connect(this.masterGain);
+
         this.dryBus = this.ctx.createGain();
         this.dryBus.gain.value = 1.0;
-        this.dryBus.connect(this.masterGain);
+        this.dryBus.connect(this.sfxBus);
 
         this.outdoorReverb = this.ctx.createConvolver();
         this.outdoorReverb.buffer = this.createImpulseResponse(this.ctx, 1.95, 2.3, 0.25);
@@ -1610,5 +1664,237 @@ export class HighlineAudio {
     }
 
     this.routeSfx(out, 0.46, lastOsc);
+  }
+
+  /**
+   * Single zero-allocation AudioListener transform update per frame.
+   */
+  updateListener(x: number, y: number, z: number, yaw: number, pitch = 0): void {
+    if (!this.ctx) return;
+    const l = this.ctx.listener;
+    const t = this.ctx.currentTime;
+    const fx = -Math.sin(yaw) * Math.cos(pitch);
+    const fy = Math.sin(pitch);
+    const fz = -Math.cos(yaw) * Math.cos(pitch);
+    if (l.positionX && l.forwardX) {
+      l.positionX.setValueAtTime(x, t);
+      l.positionY.setValueAtTime(y, t);
+      l.positionZ.setValueAtTime(z, t);
+      l.forwardX.setValueAtTime(fx, t);
+      l.forwardY.setValueAtTime(fy, t);
+      l.forwardZ.setValueAtTime(fz, t);
+      l.upX.setValueAtTime(0, t);
+      l.upY.setValueAtTime(1, t);
+      l.upZ.setValueAtTime(0, t);
+    } else if (typeof l.setPosition === 'function') {
+      l.setPosition(x, y, z);
+      l.setOrientation?.(fx, fy, fz, 0, 1, 0);
+    }
+  }
+
+  /**
+   * Creates a 2-tier spatial PannerNode + distance air-absorption lowpass filter chain.
+   * Caller connects source -> returned inputNode; cleaned up automatically on `source.onended`.
+   */
+  playSpatialTone3d(
+    sx: number,
+    sy: number,
+    sz: number,
+    listenerX: number,
+    listenerY: number,
+    listenerZ: number,
+    category: 'sfx' | 'zombie' | 'gunshot',
+    freqStart: number,
+    freqEnd: number,
+    durationSec: number,
+    gainPeak: number,
+    occlusionLossDb = this.lastOcclusionLossDb,
+  ): void {
+    if (this.muted || !this.ctx || !this.dryBus) return;
+    const dx = sx - listenerX;
+    const dy = sy - listenerY;
+    const dz = sz - listenerZ;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (shouldCullVoiceDistSq(distSq)) return;
+    if (this.activeSfxVoices >= this.maxActiveSfxVoices) return;
+    if (category === 'zombie') {
+      const nowMs = performance.now();
+      if (this.activeZombieGroans >= MAX_ZOMBIE_GROANS || nowMs - this.lastZombieGroanMs < 380) return;
+      this.lastZombieGroanMs = nowMs;
+      this.activeZombieGroans++;
+    } else if (category === 'gunshot') {
+      if (this.activeGunshots >= MAX_GUNSHOT_VOICES) return;
+      this.activeGunshots++;
+    }
+
+    const distM = Math.sqrt(distSq);
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = category === 'zombie' ? 'sawtooth' : 'triangle';
+    osc.frequency.setValueAtTime(freqStart, now);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(20, freqEnd), now + durationSec);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(computeAirAbsorptionHz(distM, occlusionLossDb), now);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(gainPeak, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + durationSec);
+
+    const panner = this.ctx.createPanner();
+    panner.panningModel = chooseSpatialPanningModel(distM, category === 'gunshot');
+    panner.distanceModel = 'inverse';
+    panner.refDistance = category === 'gunshot' ? 6 : 2.5;
+    panner.maxDistance = MAX_AUDIO_DIST_M;
+    panner.rolloffFactor = 1.2;
+    if (panner.positionX) {
+      panner.positionX.setValueAtTime(sx, now);
+      panner.positionY.setValueAtTime(sy, now);
+      panner.positionZ.setValueAtTime(sz, now);
+    } else {
+      panner.setPosition?.(sx, sy, sz);
+    }
+
+    this.activeSfxVoices++;
+    osc.connect(lp).connect(g).connect(panner).connect(category === 'gunshot' && this.weaponsBus ? this.weaponsBus : this.dryBus);
+    osc.onended = () => {
+      try { osc.disconnect(); lp.disconnect(); g.disconnect(); panner.disconnect(); } catch { /* ignore */ }
+      this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
+      if (category === 'zombie') this.activeZombieGroans = Math.max(0, this.activeZombieGroans - 1);
+      if (category === 'gunshot') this.activeGunshots = Math.max(0, this.activeGunshots - 1);
+    };
+    osc.start(now);
+    osc.stop(now + durationSec + 0.02);
+  }
+
+  /**
+   * Caliber-distinct gunshot profile wrapper with optional CC0 buffer override & gunshot voice cap.
+   */
+  playCaliberGunshot(
+    caliber: '22lr' | '9mm' | '357' | 'shotgun' | '3030' | '308' | '762' | '556' | 'suppressed',
+    suppressed: boolean,
+    action: 'bolt' | 'semi' | 'pump' | 'lever' | 'revolver' | 'bow' = 'semi',
+    volume = 1.0,
+    pan = 0,
+  ): void {
+    if (this.activeGunshots >= MAX_GUNSHOT_VOICES && action !== 'bow') return;
+    const scaleByCaliber: Record<string, number> = {
+      '22lr': 0.56,
+      '9mm': 0.78,
+      '357': 1.05,
+      shotgun: 1.25,
+      '3030': 1.08,
+      '308': 1.18,
+      '762': 1.12,
+      '556': 0.96,
+      suppressed: 0.45,
+    };
+    const effectiveVol = volume * (scaleByCaliber[caliber] ?? 1.0);
+    const isShotgun = caliber === 'shotgun';
+    const crack = !suppressed && caliber !== '22lr';
+    this.playGunshot(suppressed || caliber === 'suppressed', crack, isShotgun, action, effectiveVol, pan);
+  }
+
+  /**
+   * Smoothly crossfades biome & weather ambience filter characteristics + cached occlusion.
+   */
+  setBiomeAmbience(biomeId: string, rainIntensity01 = 0, occlusionLossDb = 0): void {
+    this.currentBiomeId = biomeId;
+    this.lastOcclusionLossDb = Math.max(0, Math.min(24, occlusionLossDb));
+    if (!this.ctx || !this.windFilter || !this.ambienceBus) return;
+    const t = this.ctx.currentTime;
+    const baseFreq =
+      biomeId === 'alpine_ridge' || biomeId === 'alpine_talus_ridge'
+        ? 440
+        : biomeId === 'ashfall_exclusion_zone' || biomeId === 'scorched_timber_burn'
+          ? 210
+          : biomeId === 'peat_bog_mire'
+            ? 280
+            : biomeId === 'conifer_forest'
+              ? 360
+              : 320;
+    const occScale = this.isInCave ? 0.42 : this.isIndoors ? 0.62 : 1.0;
+    this.windFilter.frequency.setTargetAtTime(baseFreq * occScale + rainIntensity01 * 220, t, 0.45);
+    this.ambienceBus.gain.setTargetAtTime(this.muted ? 0 : 0.92 * (this.isInCave ? 0.45 : 1), t, 0.35);
+    void this.currentBiomeId;
+  }
+
+  /** Tactile wildlife skinning/harvest foley. */
+  playSkinningFoley(): void {
+    if (!this.canPlaySfx() || !this.ctx || !this.crunchBuffer) return;
+    const now = this.ctx.currentTime;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.crunchBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(940, now);
+    bp.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    bp.Q.value = 1.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.11, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    n.connect(bp).connect(g);
+    this.routeSfx(g, 0.18, n);
+    n.start(now);
+    n.stop(now + 0.16);
+  }
+
+  /** Sharp metallic tripwire / alarm snap cue. */
+  playTripwireAlarm(): void {
+    if (!this.canPlaySfx() || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (let i = 0; i < 2; i++) {
+      const t = now + i * 0.09;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(1680 - i * 240, t);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.12, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.075);
+      osc.connect(g);
+      this.routeSfx(g, 0.45, osc);
+      osc.start(t);
+      osc.stop(t + 0.085);
+    }
+  }
+
+  /** Subtle 2D UI focus tick for controller/menu navigation. */
+  playUiFocusTick(): void {
+    if (this.muted || !this.ctx || !this.uiBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.028);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.045, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.03);
+    osc.connect(g).connect(this.uiBus);
+    osc.onended = () => {
+      try { osc.disconnect(); g.disconnect(); } catch { /* ignore */ }
+    };
+    osc.start(now);
+    osc.stop(now + 0.035);
+  }
+
+  /** Crisp 2D UI confirm click. */
+  playUiConfirm(): void {
+    if (this.muted || !this.ctx || !this.uiBus) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(780, now + 0.045);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.06, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(g).connect(this.uiBus);
+    osc.onended = () => {
+      try { osc.disconnect(); g.disconnect(); } catch { /* ignore */ }
+    };
+    osc.start(now);
+    osc.stop(now + 0.065);
   }
 }

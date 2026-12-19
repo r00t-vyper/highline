@@ -18,6 +18,7 @@ interface NpcVisualNode {
   rightLeg: THREE.Group;
   muzzleFlash: THREE.Mesh;
   questPip: THREE.Mesh;
+  shadow: THREE.Mesh;
   ownedTextures: THREE.CanvasTexture[];
   ownedMaterials: THREE.Material[];
   ownedGeos: THREE.BufferGeometry[];
@@ -427,7 +428,7 @@ export class NpcSceneRenderer {
     root.add(questPip);
 
     this.parentGroup.add(root);
-    return { root, head, leftArm, rightArm, leftLeg, rightLeg, muzzleFlash, questPip, ownedTextures, ownedMaterials, ownedGeos };
+    return { root, head, leftArm, rightArm, leftLeg, rightLeg, muzzleFlash, questPip, shadow, ownedTextures, ownedMaterials, ownedGeos };
   }
 
   sync(npcs: FrontierNpc[], quests: FrontierQuest[], playerX: number, playerZ: number, timeSec: number): void {
@@ -452,7 +453,20 @@ export class NpcSceneRenderer {
         node.root.rotation.set(Math.PI * 0.48, npc.yaw, 0.12);
         node.muzzleFlash.visible = false;
         node.questPip.visible = false;
+        if (node.shadow) {
+          node.shadow.visible = true;
+          // In root's rotated frame (rotation.x ≈ +PI/2), local Y lies flat along world Z and local Z points straight down toward ground!
+          node.shadow.rotation.set(0, 0, 0);
+          node.shadow.position.set(0, 0.72, 0.158);
+          node.shadow.scale.set(1.18, 2.35, 1);
+        }
         continue;
+      }
+      if (node.shadow) {
+        node.shadow.visible = true;
+        node.shadow.rotation.set(-Math.PI * 0.5, 0, 0);
+        node.shadow.position.set(0, 0.016, 0);
+        node.shadow.scale.set(1, 1, 1);
       }
       node.root.rotation.set(0, 0, 0);
       const dx = playerX - npc.x;

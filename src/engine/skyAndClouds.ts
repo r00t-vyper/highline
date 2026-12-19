@@ -233,7 +233,7 @@ export class WyomingSkyAndClouds {
 
       const cx = -40 + r1 * 210;
       const cz = -40 + r2 * 210;
-      const cy = 78 + r3 * 24;
+      const cy = 118 + r3 * 34;
 
       const puffCount = 5 + (i % 4);
       for (let p = 0; p < puffCount; p++) {

@@ -12,6 +12,7 @@ import { CharacterState, HitZoneId, applyPlayerTrauma } from './character';
 import { InventorySlotItem } from './inventory';
 import { HalfVoxelWorld, VOXEL_SIZE } from './voxelWorld';
 import { ClimateState } from './worldGen';
+import { sharedInfectedTrappedRegister } from './aiTrappedRegister';
 
 export type InfectedArchetypeId =
   | 'fresh_sprinter'
@@ -1599,20 +1600,25 @@ export function stepInfectedAI(
             : 1.0;
 
       // Hysteresis-stabilized 3D voxel steering (favors persistent steerBias side so zombies NEVER oscillate left/right!)
+      const infTrap = sharedInfectedTrappedRegister.get(inf.id);
+      const isRelaxingTrapped = Boolean(infTrap?.trapped && infTrap.relaxTimerSec > 0 && !(spec.breachesWood && inf.state === 'chase'));
+      const activeBaseAngle = infTrap?.trapped && !(spec.breachesWood && inf.state === 'chase') ? infTrap.paceAngleRad : baseAngle;
+      const effMoveSpeed = infTrap?.trapped && !(spec.breachesWood && inf.state === 'chase') ? Math.min(moveSpeed, 0.68) : moveSpeed;
       if (inf.steerHoldTimer > 0) inf.steerHoldTimer = Math.max(0, inf.steerHoldTimer - dt);
       const b = inf.steerBias >= 0 ? 1 : -1;
-      const steerAngles =
-        inf.steerHoldTimer > 0
+      const steerAngles = isRelaxingTrapped
+        ? []
+        : inf.steerHoldTimer > 0
           ? [0.62 * b, 1.15 * b, 0, -0.62 * b, 1.7 * b, -1.15 * b]
           : [0, 0.62 * b, -0.62 * b, 1.15 * b, -1.15 * b, 1.7 * b, -1.7 * b];
       let moved = false;
       let blockedDoorInfo: { vx: number; vy: number; vz: number; reinforced: boolean; isWood: boolean } | null = null;
 
       for (const offsetAng of steerAngles) {
-        const ang = baseAngle + offsetAng;
+        const ang = activeBaseAngle + offsetAng;
         const dirX = Math.sin(ang);
         const dirZ = Math.cos(ang);
-        const targetSpeed = moveSpeed * terrainSlow;
+        const targetSpeed = effMoveSpeed * terrainSlow;
         const stepDist = targetSpeed * dt;
         const stepX = inf.x + dirX * stepDist;
         const stepZ = inf.z + dirZ * stepDist;
@@ -1734,6 +1740,10 @@ export function stepInfectedAI(
           inf.y = Math.max(standFloor, inf.y + inf.vy * dt);
         }
       }
+      const breachingWoodNow = Boolean(
+        blockedDoorInfo && blockedDoorInfo.isWood && !blockedDoorInfo.reinforced && spec.breachesWood && inf.state === 'chase',
+      );
+      sharedInfectedTrappedRegister.update(inf.id, inf.x, inf.z, !breachingWoodNow && !isRelaxingTrapped, moved, dt, 4.1);
 
       // Crawler terrain-slope pitch conformance so prone limbs rest naturally on slopes
       if (inf.archetype === 'crawler') {

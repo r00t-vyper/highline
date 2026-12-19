@@ -492,9 +492,12 @@ export class InfectedSceneRenderer {
         node.rightHip.rotation.set(-0.24 * eased, 0, 0.28 * eased);
         node.leftKnee.rotation.x = (0.65 + (inf.id % 3) * 0.18) * eased;
         node.rightKnee.rotation.x = (0.28 + (inf.id % 2) * 0.3) * eased;
+        const torsoShiftX = sideDir * 0.12 * eased;
+        const torsoShiftZ = Math.sin(backRoll * eased) * 0.74;
         node.shadowDisc.visible = true;
-        node.shadowDisc.position.set(0, 0.025, (backRoll > 0 ? 0.38 : -0.42) * eased);
-        node.shadowDisc.scale.set(1.25, 1.65, 1);
+        node.shadowDisc.rotation.set(-Math.PI / 2, 0, -sideDir * 0.28 * eased);
+        node.shadowDisc.position.set(torsoShiftX, 0.02, torsoShiftZ);
+        node.shadowDisc.scale.set(1.18, 1.72, 1);
         continue;
       }
 
