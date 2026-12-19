@@ -445,10 +445,12 @@ export class RaiderSceneRenderer {
 
       const aiming = r.state === 'combat' || r.state === 'suspicious';
       const recoilLift = fireFlash ? -0.14 : 0;
-      node.rightArm.rotation.x = (aiming ? -1.42 : -0.58) + recoilLift;
-      node.rightArm.rotation.y = aiming ? 0.12 : 0;
-      node.leftArm.rotation.x = (aiming ? -1.28 : -0.35 + s * 0.25) + recoilLift * 0.7;
-      node.leftArm.rotation.z = aiming ? 0.36 : 0;
+      const aimPitch = r.pitch ?? 0;
+      node.rightArm.rotation.x = (aiming ? -aimPitch : 0.42) + recoilLift;
+      node.rightArm.rotation.y = aiming ? -0.06 : 0.08;
+      node.leftArm.rotation.x = (aiming ? -aimPitch - 0.08 : 0.28 + s * 0.25) + recoilLift * 0.7;
+      node.leftArm.rotation.y = aiming ? -0.22 : 0;
+      node.leftArm.rotation.z = aiming ? 0.35 : 0.12;
 
       node.alertPip.visible = r.detectionMeter > 0.15;
       if (node.alertPip.visible) {

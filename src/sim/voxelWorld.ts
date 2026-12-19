@@ -1062,6 +1062,23 @@ export class HalfVoxelWorld {
   }
 
   /**
+   * Returns top water surface elevation (meters) if there is water at (worldX, worldZ)
+   * around currentY, or -1 if dry.
+   */
+  getWaterSurfaceY(worldX: number, currentY: number, worldZ: number, searchRangeM = 3.2): number {
+    const vx = Math.floor(worldX / VOXEL_SIZE);
+    const vz = Math.floor(worldZ / VOXEL_SIZE);
+    const maxVy = Math.min(this.sizeY - 1, Math.floor((currentY + searchRangeM) / VOXEL_SIZE));
+    const minVy = Math.max(0, Math.floor((currentY - searchRangeM) / VOXEL_SIZE));
+    for (let vy = maxVy; vy >= minVy; vy--) {
+      if (this.getBlock(vx, vy, vz) === BLOCK_IDS.SNOWMELT_WATER) {
+        return (vy + 1) * VOXEL_SIZE;
+      }
+    }
+    return -1;
+  }
+
+  /**
    * Full 3D AABB/cylinder mesh collision awareness check for player, zombies, and wildlife!
    * Respects exact 0.25m dynamic terrain slab heights so walking over slabs never snags.
    */

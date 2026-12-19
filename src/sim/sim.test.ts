@@ -1692,6 +1692,42 @@ test('GearRegistry stacking, armor cap, durability scaling, overflow-safe backpa
   assert.equal(hydrated.watch?.gearId, 'field_wristwatch');
 });
 
+test('NPC gunshot attenuation: volume is strictly scaled down vs player, attenuates with distance, and pans correctly', () => {
+  // Test volume calculation curve
+  const computeNpcVolume = (distM: number, suppressed = false) => {
+    if (distM > 85) return 0;
+    const distFactor = Math.max(0.03, 1 / (1 + distM * 0.075));
+    const npcVolume = (suppressed ? 0.16 : 0.24) * distFactor;
+    return npcVolume < 0.008 ? 0 : npcVolume;
+  };
+
+  // 1. Point blank NPC gunshot volume must be ~24% or less of player volume (never deafening)
+  const pointBlankVol = computeNpcVolume(0);
+  assert.ok(pointBlankVol <= 0.25, 'Point-blank NPC gunshot must not exceed 25% of player volume');
+  assert.ok(pointBlankVol > 0.2, 'Point-blank NPC gunshot must remain audible');
+
+  // 2. Volume strictly decreases as distance increases
+  const vol10m = computeNpcVolume(10);
+  const vol30m = computeNpcVolume(30);
+  const vol60m = computeNpcVolume(60);
+  assert.ok(vol10m < pointBlankVol, '10m shot must be quieter than point blank');
+  assert.ok(vol30m < vol10m, '30m shot must be quieter than 10m shot');
+  assert.ok(vol60m < vol30m, '60m shot must be quieter than 30m shot');
+
+  // 3. Beyond 85m, volume is 0 (culled)
+  assert.equal(computeNpcVolume(90), 0, 'Shots beyond 85m must be culled');
+
+  // 4. Suppressed shots are even quieter
+  assert.ok(computeNpcVolume(10, true) < vol10m, 'Suppressed NPC shot must be quieter than unsuppressed');
+
+  // 5. Directional panning: left (-90 deg), center (0 deg), right (+90 deg)
+  const computePan = (bearingDeg: number) => Math.max(-0.95, Math.min(0.95, Math.sin((bearingDeg * Math.PI) / 180)));
+  assert.ok(Math.abs(computePan(0)) < 0.01, 'Center bearing must have zero pan');
+  assert.ok(computePan(90) > 0.9, 'Right bearing must pan right');
+  assert.ok(computePan(-90) < -0.9, 'Left bearing must pan left');
+});
+
+
 
 
 

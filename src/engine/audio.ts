@@ -193,7 +193,12 @@ export class HighlineAudio {
     return !this.muted && this.ctx !== null && this.activeSfxVoices < this.maxActiveSfxVoices;
   }
 
-  private routeSfx(node: AudioNode, reverbSend = 0.45, sourceNode?: AudioScheduledSourceNode): void {
+  private routeSfx(
+    node: AudioNode,
+    reverbSend = 0.45,
+    sourceNode?: AudioScheduledSourceNode,
+    pan = 0,
+  ): void {
     if (!this.ctx || !this.dryBus) return;
     if (this.activeSfxVoices >= this.maxActiveSfxVoices) {
       // Softly shed excess overlapping foley voices so rapid gunfire/footsteps never stall Web Audio
@@ -203,16 +208,31 @@ export class HighlineAudio {
       return;
     }
     this.activeSfxVoices++;
-    node.connect(this.dryBus);
+    let outNode: AudioNode = node;
+    let panner: StereoPannerNode | undefined;
+    if (pan !== 0 && typeof this.ctx.createStereoPanner === 'function') {
+      try {
+        panner = this.ctx.createStereoPanner();
+        panner.pan.setValueAtTime(Math.max(-1, Math.min(1, pan)), this.ctx.currentTime);
+        node.connect(panner);
+        outNode = panner;
+      } catch {
+        outNode = node;
+      }
+    }
+    outNode.connect(this.dryBus);
     if (reverbSend > 0 && this.reverbSendBuses.length === 4) {
       const idx = reverbSend < 0.36 ? 0 : reverbSend < 0.62 ? 1 : reverbSend < 0.84 ? 2 : 3;
-      node.connect(this.reverbSendBuses[idx]);
+      outNode.connect(this.reverbSendBuses[idx]);
     }
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
       try { node.disconnect(); } catch { /* already disconnected */ }
+      if (panner) {
+        try { panner.disconnect(); } catch { /* already disconnected */ }
+      }
       this.activeSfxVoices = Math.max(0, this.activeSfxVoices - 1);
     };
     if (sourceNode) {
@@ -595,9 +615,10 @@ export class HighlineAudio {
     n.stop(now + 0.065);
   }
 
-  playExplosionBoom(): void {
+  playExplosionBoom(volume = 1.0, pan = 0): void {
     if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    const v = Math.max(0, Math.min(2, volume));
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
     const lp = this.ctx.createBiquadFilter();
@@ -605,10 +626,10 @@ export class HighlineAudio {
     lp.frequency.setValueAtTime(620, now);
     lp.frequency.exponentialRampToValueAtTime(55, now + 0.95);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.85, now);
+    g.gain.setValueAtTime(0.85 * v, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
     n.connect(lp).connect(g);
-    this.routeSfx(g, 0.95, n);
+    this.routeSfx(g, 0.95, n, pan);
     n.start(now);
     n.stop(now + 1.1);
 
@@ -617,10 +638,10 @@ export class HighlineAudio {
     osc.frequency.setValueAtTime(110, now);
     osc.frequency.exponentialRampToValueAtTime(24, now + 0.45);
     const og = this.ctx.createGain();
-    og.gain.setValueAtTime(0.72, now);
+    og.gain.setValueAtTime(0.72 * v, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
     osc.connect(og);
-    this.routeSfx(og, 0.65, osc);
+    this.routeSfx(og, 0.65, osc, pan);
     osc.start(now);
     osc.stop(now + 0.52);
   }
@@ -741,16 +762,20 @@ export class HighlineAudio {
     supersonicCrack: boolean,
     shotgun: boolean,
     action: 'bolt' | 'semi' | 'pump' | 'lever' | 'revolver' | 'bow' = 'bolt',
+    volume = 1.0,
+    pan = 0,
   ): void {
     if (action === 'bow') {
       this.playBowRelease();
       return;
     }
+    if (volume <= 0.001) return;
     if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
     const pitchJitter = 0.93 + Math.random() * 0.14;
     const isRevolver = action === 'revolver';
     const isLever = action === 'lever';
+    const v = Math.max(0, Math.min(2, volume));
 
     // 1. Saturated Raw Chamber Bark (Waveshaper grit + bandpass punch)
     const noise = this.ctx.createBufferSource();
@@ -766,7 +791,7 @@ export class HighlineAudio {
     filter.Q.value = suppressed ? 0.85 : 0.62;
 
     const gain = this.ctx.createGain();
-    const peak = suppressed ? 0.26 : shotgun ? 0.72 : isRevolver ? 0.56 : 0.62;
+    const peak = (suppressed ? 0.26 : shotgun ? 0.72 : isRevolver ? 0.56 : 0.62) * v;
     gain.gain.setValueAtTime(peak, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.12 : shotgun ? 0.38 : 0.29));
 
@@ -778,7 +803,7 @@ export class HighlineAudio {
     } else {
       noise.connect(filter).connect(gain);
     }
-    this.routeSfx(gain, suppressed ? 0.24 : 0.94, noise);
+    this.routeSfx(gain, suppressed ? 0.24 : 0.94, noise, pan);
     noise.start(now);
     noise.stop(now + 0.4);
 
@@ -791,11 +816,11 @@ export class HighlineAudio {
       cFilter.frequency.setValueAtTime((suppressed ? 1050 : shotgun ? 1320 : 1980) * pitchJitter, now);
       cFilter.Q.value = 1.15;
       const cGain = this.ctx.createGain();
-      const cPeak = suppressed ? 0.14 : shotgun ? 0.34 : 0.26;
+      const cPeak = (suppressed ? 0.14 : shotgun ? 0.34 : 0.26) * v;
       cGain.gain.setValueAtTime(cPeak, now);
       cGain.gain.exponentialRampToValueAtTime(0.001, now + (suppressed ? 0.055 : shotgun ? 0.15 : 0.095));
       crunch.connect(cFilter).connect(cGain);
-      this.routeSfx(cGain, suppressed ? 0.15 : 0.5, crunch);
+      this.routeSfx(cGain, suppressed ? 0.15 : 0.5, crunch, pan);
       crunch.start(now);
       crunch.stop(now + 0.16);
     }
@@ -806,10 +831,10 @@ export class HighlineAudio {
     osc.frequency.setValueAtTime((suppressed ? 110 : shotgun ? 142 : isRevolver ? 185 : 168) * pitchJitter, now);
     osc.frequency.exponentialRampToValueAtTime(28, now + (shotgun ? 0.16 : 0.12));
     const oGain = this.ctx.createGain();
-    oGain.gain.setValueAtTime(suppressed ? 0.2 : shotgun ? 0.68 : 0.56, now);
+    oGain.gain.setValueAtTime((suppressed ? 0.2 : shotgun ? 0.68 : 0.56) * v, now);
     oGain.gain.exponentialRampToValueAtTime(0.001, now + (shotgun ? 0.17 : 0.13));
     osc.connect(oGain);
-    this.routeSfx(oGain, 0.5, osc);
+    this.routeSfx(oGain, 0.5, osc, pan);
     osc.start(now);
     osc.stop(now + 0.18);
 
@@ -822,10 +847,10 @@ export class HighlineAudio {
       hp.frequency.setValueAtTime(2550, now + 0.01);
       const cGain = this.ctx.createGain();
       cGain.gain.setValueAtTime(0.001, now);
-      cGain.gain.setValueAtTime(0.36, now + 0.01);
+      cGain.gain.setValueAtTime(0.36 * v, now + 0.01);
       cGain.gain.exponentialRampToValueAtTime(0.001, now + 0.085);
       crack.connect(hp).connect(cGain);
-      this.routeSfx(cGain, 0.8, crack);
+      this.routeSfx(cGain, 0.8, crack, pan);
       crack.start(now + 0.01);
       crack.stop(now + 0.095);
     }
@@ -839,13 +864,43 @@ export class HighlineAudio {
       shell.frequency.exponentialRampToValueAtTime(2600, tShell + 0.032);
       const sg = this.ctx.createGain();
       sg.gain.setValueAtTime(0.001, tShell);
-      sg.gain.linearRampToValueAtTime(0.024, tShell + 0.004);
+      sg.gain.linearRampToValueAtTime(0.024 * v, tShell + 0.004);
       sg.gain.exponentialRampToValueAtTime(0.0005, tShell + 0.042);
       shell.connect(sg);
-      this.routeSfx(sg, 0.25, shell);
+      this.routeSfx(sg, 0.25, shell, pan);
       shell.start(tShell);
       shell.stop(tShell + 0.048);
     }
+  }
+
+  /**
+   * Distance-attenuated, stereo-panned gunshot for NPCs (raiders, town guards, remote players).
+   * Noticeably lower volume than first-person player gunshots, with natural distance roll-off
+   * and stereo spatialization so distant firefights add atmosphere without deafening the player.
+   */
+  playNpcGunshot(
+    distM: number,
+    relativeBearingDeg = 0,
+    suppressed = false,
+    shotgun = false,
+    action: 'bolt' | 'semi' | 'pump' | 'lever' | 'revolver' = 'semi',
+  ): void {
+    if (distM > 85) return;
+    // NPC gunshots base scale is ~0.24 of player first-person volume at close range
+    const distFactor = Math.max(0.03, 1 / (1 + distM * 0.075));
+    const npcVolume = (suppressed ? 0.16 : 0.24) * distFactor;
+    if (npcVolume < 0.008) return;
+
+    // Stereo panning based on relative bearing to player (-90 = left, +90 = right)
+    const pan = Math.max(-0.95, Math.min(0.95, Math.sin((relativeBearingDeg * Math.PI) / 180)));
+
+    // Distant shots (> 16m) soften/skip supersonic crack unless nearby
+    const playCrack = !suppressed && distM < 16;
+
+    // Spent brass casing audio only audible within 8m
+    const effectiveAction = distM < 8 ? action : 'bolt';
+
+    this.playGunshot(suppressed, playCrack, shotgun, effectiveAction, npcVolume, pan);
   }
 
   playDryClick(): void {
@@ -1015,9 +1070,10 @@ export class HighlineAudio {
     osc.stop(now + 0.17);
   }
 
-  playImpact(kind: 'wood' | 'stone' | 'flesh' | 'collapse'): void {
+  playImpact(kind: 'wood' | 'stone' | 'flesh' | 'collapse', volume = 1.0, pan = 0): void {
     if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
+    const v = Math.max(0, Math.min(2, volume));
     const noise = this.ctx.createBufferSource();
     noise.buffer = kind === 'flesh' || kind === 'collapse' ? (this.brownNoiseBuffer ?? this.noiseBuffer) : this.noiseBuffer;
     const f = this.ctx.createBiquadFilter();
@@ -1026,10 +1082,10 @@ export class HighlineAudio {
     f.Q.value = kind === 'flesh' ? 1.2 : 1.8;
     const g = this.ctx.createGain();
     const dur = kind === 'collapse' ? 0.58 : kind === 'flesh' ? 0.13 : 0.11;
-    g.gain.setValueAtTime(kind === 'collapse' ? 0.44 : kind === 'flesh' ? 0.24 : 0.18, now);
+    g.gain.setValueAtTime((kind === 'collapse' ? 0.44 : kind === 'flesh' ? 0.24 : 0.18) * v, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     noise.connect(f).connect(g);
-    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.36, noise);
+    this.routeSfx(g, kind === 'collapse' ? 0.85 : 0.36, noise, pan);
     noise.start(now);
     noise.stop(now + dur + 0.02);
 
@@ -1040,10 +1096,10 @@ export class HighlineAudio {
       osc.frequency.setValueAtTime(kind === 'flesh' ? 128 : 195, now);
       osc.frequency.exponentialRampToValueAtTime(kind === 'flesh' ? 42 : 78, now + 0.085);
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime(kind === 'flesh' ? 0.22 : 0.14, now);
+      og.gain.setValueAtTime((kind === 'flesh' ? 0.22 : 0.14) * v, now);
       og.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
       osc.connect(og);
-      this.routeSfx(og, 0.22, osc);
+      this.routeSfx(og, 0.22, osc, pan);
       osc.start(now);
       osc.stop(now + 0.1);
     }
@@ -1320,9 +1376,10 @@ export class HighlineAudio {
     hiss.stop(now + 0.3);
   }
 
-  playZombieAmbientRasp(distanceM: number): void {
+  playZombieAmbientRasp(distanceM: number, relativeBearingDeg = 0): void {
     if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer || distanceM > 36) return;
     const atten = Math.max(0.08, 1 - distanceM / 36);
+    const pan = Math.max(-0.95, Math.min(0.95, Math.sin((relativeBearingDeg * Math.PI) / 180)));
     const now = this.ctx.currentTime;
     const pitch = 84 + Math.random() * 34;
 
@@ -1340,14 +1397,15 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.072 * atten, now + 0.09);
     g.gain.exponentialRampToValueAtTime(0.0008, now + 0.52);
     osc.connect(bp).connect(g);
-    this.routeSfx(g, 0.68, osc);
+    this.routeSfx(g, 0.68, osc, pan);
     osc.start(now);
     osc.stop(now + 0.54);
   }
 
-  playZombieFeed(distanceM: number): void {
+  playZombieFeed(distanceM: number, relativeBearingDeg = 0): void {
     if (!this.canPlaySfx() || !this.ctx || !this.noiseBuffer || distanceM > 28) return;
     const atten = Math.max(0.08, 1 - distanceM / 28);
+    const pan = Math.max(-0.95, Math.min(0.95, Math.sin((relativeBearingDeg * Math.PI) / 180)));
     const now = this.ctx.currentTime;
     const n = this.ctx.createBufferSource();
     n.buffer = this.crunchBuffer ?? this.noiseBuffer;
@@ -1361,7 +1419,7 @@ export class HighlineAudio {
     g.gain.linearRampToValueAtTime(0.095 * atten, now + 0.03);
     g.gain.exponentialRampToValueAtTime(0.0008, now + 0.3);
     n.connect(bp).connect(g);
-    this.routeSfx(g, 0.52, n);
+    this.routeSfx(g, 0.52, n, pan);
     n.start(now);
     n.stop(now + 0.32);
   }
@@ -1369,9 +1427,10 @@ export class HighlineAudio {
   /**
    * Distance-attenuated haunting Timber Wolf pack howl (dual-harmonic pitch contour).
    */
-  playWolfHowl(distanceM: number): void {
+  playWolfHowl(distanceM: number, relativeBearingDeg = 0): void {
     if (!this.canPlaySfx() || !this.ctx || distanceM > 82) return;
     const atten = Math.max(0.12, 1 - distanceM / 82);
+    const pan = Math.max(-0.95, Math.min(0.95, Math.sin((relativeBearingDeg * Math.PI) / 180)));
     const now = this.ctx.currentTime;
     const base = 245 + Math.random() * 48;
     for (let h = 0; h < 2; h++) {
@@ -1393,7 +1452,7 @@ export class HighlineAudio {
       g.gain.linearRampToValueAtTime((h === 0 ? 0.085 : 0.032) * atten, now + 0.42);
       g.gain.exponentialRampToValueAtTime(0.0006, now + 2.45);
       osc.connect(bp).connect(g);
-      this.routeSfx(g, 0.92, osc);
+      this.routeSfx(g, 0.92, osc, pan);
       osc.start(now);
       osc.stop(now + 2.5);
     }

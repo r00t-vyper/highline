@@ -2022,9 +2022,15 @@ export function buildLodTerrainRing(
   const spanM = step * VOXEL_SIZE;
 
   const sampleCache = _lodSampleCache;
-  sampleCache.clear();
+  if (sampleCache.size > 24000) {
+    let evicted = 0;
+    for (const oldKey of sampleCache.keys()) {
+      sampleCache.delete(oldKey);
+      if (++evicted >= 6000) break;
+    }
+  }
   const sampleCached = (sx: number, sz: number) => {
-    const key = ((sx + 32768) << 16) | ((sz + 32768) & 0xffff);
+    const key = (sx + 2097152) * 4194304 + (sz + 2097152);
     let hit = sampleCache.get(key);
     if (!hit) {
       hit = sampleHeightAndTile(sx, sz);
@@ -2294,15 +2300,33 @@ export function buildLodFoliageAndStructures(
     }
   };
 
-  // 1. LOD Trees across the ring (skipping already-loaded LOD0 chunk columns!)
+  // Pre-filter landmarks once for this LOD ring so the tree loop doesn't scan every landmark in the world
+  let maxLmRadius = 0;
+  for (const lm of landmarks) {
+    if (lm.radiusVx > maxLmRadius) maxLmRadius = lm.radiusVx;
+  }
   const step = Math.max(6, treeStepVox);
+  const nearbySearchR = outerRadiusVox + maxLmRadius + step + 8;
+  const nearbySearchRSq = nearbySearchR * nearbySearchR;
+  const nearbyLandmarks: LodStructureHint[] = [];
+  for (const lm of landmarks) {
+    const ldx = lm.vx - centerVx;
+    const ldz = lm.vz - centerVz;
+    if (ldx * ldx + ldz * ldz <= nearbySearchRSq) {
+      nearbyLandmarks.push(lm);
+    }
+  }
+
+  // 1. LOD Trees across the ring (skipping already-loaded LOD0 chunk columns!)
   const alignedX = Math.floor(centerVx / step) * step;
   const alignedZ = Math.floor(centerVz / step) * step;
+  const innerRadiusSq = innerRadiusVox * innerRadiusVox;
+  const outerRadiusSq = outerRadiusVox * outerRadiusVox;
   for (let dz = -outerRadiusVox; dz < outerRadiusVox; dz += step) {
     const vz = alignedZ + dz;
     for (let dx = -outerRadiusVox; dx < outerRadiusVox; dx += step) {
-      const dist = Math.hypot(dx, dz);
-      if (dist < innerRadiusVox || dist >= outerRadiusVox) continue;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < innerRadiusSq || distSq >= outerRadiusSq) continue;
       const vx = alignedX + dx;
       const cx = Math.floor(vx / SUBCHUNK_SIZE);
       const cz = Math.floor(vz / SUBCHUNK_SIZE);
@@ -2312,8 +2336,11 @@ export function buildLodFoliageAndStructures(
       if (!hint) continue;
       // Avoid planting LOD trees right on top of a landmark site
       let onLandmark = false;
-      for (const lm of landmarks) {
-        if (Math.hypot(vx - lm.vx, vz - lm.vz) < lm.radiusVx + 6) {
+      for (const lm of nearbyLandmarks) {
+        const ldx = vx - lm.vx;
+        const ldz = vz - lm.vz;
+        const clearR = lm.radiusVx + 6;
+        if (ldx * ldx + ldz * ldz < clearR * clearR) {
           onLandmark = true;
           break;
         }
@@ -2353,10 +2380,12 @@ export function buildLodFoliageAndStructures(
   }
 
   // 2. LOD Structures / Distant Landmark Silhouettes (barns, towns, watchtowers, cabins, silos, suburbs!)
-  for (const lm of landmarks) {
-    const dist = Math.hypot(lm.vx - centerVx, lm.vz - centerVz);
-    if (dist >= outerRadiusVox) continue;
-    if (dist < innerRadiusVox) {
+  for (const lm of nearbyLandmarks) {
+    const ldx = lm.vx - centerVx;
+    const ldz = lm.vz - centerVz;
+    const distSq = ldx * ldx + ldz * ldz;
+    if (distSq >= outerRadiusSq) continue;
+    if (distSq < innerRadiusSq) {
       // Innermost ring covers unloaded structures right at the streaming boundary so buildings NEVER pop out
       if (!includeInnerUnloaded) continue;
       if (isLandmarkLoaded && isLandmarkLoaded(lm)) continue;

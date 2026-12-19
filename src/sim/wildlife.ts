@@ -1031,26 +1031,34 @@ export function stepWildlifeAndBirds(
             const candX = a.x + stepX;
             const candZ = a.z + stepZ;
             world.ensureColumn(Math.floor(candX / (16 * VOXEL_SIZE)), Math.floor(candZ / (16 * VOXEL_SIZE)));
-            const floorY = world.getSupportFloorY(candX, a.y + 0.08, candZ, probeRad, maxStepUp);
+            const maxStepUp = 0.54;
+            let floorY = world.getSupportFloorY(candX, a.y + 0.08, candZ, probeRad, maxStepUp);
+            const waterY = world.getWaterSurfaceY(candX, a.y + 0.4, candZ);
+            const inWater = waterY > 0;
+            if (inWater) {
+              const swimDepth = spec.bodyHeight * 0.55;
+              const swimFloor = waterY - swimDepth;
+              if (swimFloor > floorY) floorY = swimFloor;
+            }
             const climb = floorY - a.y;
             const drop = a.y - floorY;
 
-            // Pass 0 strictly avoids water (and cliffs) even when fleeing; Pass 1 only allows shallow water if cornered
-            const fVx = Math.floor(candX / VOXEL_SIZE);
-            const fVy = Math.max(0, Math.floor((floorY - 0.05) / VOXEL_SIZE));
-            const fVz = Math.floor(candZ / VOXEL_SIZE);
-            const inWater = world.getBlock(fVx, fVy + 1, fVz) === BLOCK_IDS.SNOWMELT_WATER;
-            if (inWater && (a.state !== 'flee' || pass === 0)) continue;
+            // In pass 0 wander, prefer dry land unless fleeing or swimming
+            if (inWater && a.state === 'idle' && pass === 0) continue;
 
             if (
               climb <= maxStepUp &&
-              drop <= 2.8 &&
+              (drop <= 2.8 || inWater) &&
               !world.collidesBox(candX, Math.max(a.y, floorY) + 0.04, candZ, Math.min(0.38, spec.bodyRadius * 0.85), spec.bodyHeight)
             ) {
               a.x = candX;
               a.z = candZ;
-              if (floorY > a.y + 0.02) {
-                // Crisp climb over half-blocks, slopes, and full 1m blocks
+              if (inWater) {
+                // Buoyant swimming across lakes and rivers
+                a.y += (floorY - a.y) * Math.min(1, dt * 7.5);
+                a.vy = 0;
+              } else if (floorY > a.y + 0.02) {
+                // Crisp climb over half-blocks, slopes, and full 0.5m blocks
                 a.y += (floorY - a.y) * Math.min(1, dt * 15);
                 a.vy = 0;
               } else if (a.y > floorY + 0.06) {

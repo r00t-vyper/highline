@@ -1639,13 +1639,20 @@ export function stepInfectedAI(
           }
         }
 
-        // Exact footprint slab-aware support floor: 1.04m step-up + smooth gravity drop-down
-        const maxClimb = inf.archetype === 'crawler' ? 0.54 : 1.04;
-        const localFloor = world.getSupportFloorY(stepX, inf.y + 0.06, stepZ, npcRadius * 0.72, maxClimb);
+        // Exact footprint slab-aware support floor: 0.54m (1-block) step-up + smooth gravity drop-down & buoyant swimming
+        const maxClimb = 0.54;
+        let localFloor = world.getSupportFloorY(stepX, inf.y + 0.06, stepZ, npcRadius * 0.72, maxClimb);
+        const waterY = world.getWaterSurfaceY(stepX, inf.y + 0.4, stepZ);
+        const inWater = waterY > 0;
+        if (inWater) {
+          const swimDepth = inf.archetype === 'crawler' ? 0.35 : 1.0;
+          const swimFloor = waterY - swimDepth;
+          if (swimFloor > localFloor) localFloor = swimFloor;
+        }
         const drop = inf.y - localFloor;
         const climb = localFloor - inf.y;
 
-        if (climb <= maxClimb && drop <= 3.6) {
+        if (climb <= maxClimb && (drop <= 3.6 || inWater)) {
           if (!world.collidesBox(stepX, Math.max(inf.y, localFloor) + 0.03, stepZ, npcRadius, npcHeight)) {
             // Smooth velocity integration so direction changes glide instead of snapping!
             const vBlend = 1 - Math.exp(-9.5 * dt);
@@ -1653,7 +1660,13 @@ export function stepInfectedAI(
             inf.vz += (dirZ * targetSpeed - inf.vz) * vBlend;
             const tryX = inf.x + inf.vx * dt;
             const tryZ = inf.z + inf.vz * dt;
-            const tryFloor = world.getSupportFloorY(tryX, inf.y + 0.06, tryZ, npcRadius * 0.72, maxClimb);
+            let tryFloor = world.getSupportFloorY(tryX, inf.y + 0.06, tryZ, npcRadius * 0.72, maxClimb);
+            const tryWaterY = world.getWaterSurfaceY(tryX, inf.y + 0.4, tryZ);
+            if (tryWaterY > 0) {
+              const swimDepth = inf.archetype === 'crawler' ? 0.35 : 1.0;
+              const trySwimFloor = tryWaterY - swimDepth;
+              if (trySwimFloor > tryFloor) tryFloor = trySwimFloor;
+            }
             let activeFloor = localFloor;
             if (tryFloor - inf.y <= maxClimb && !world.collidesBox(tryX, Math.max(inf.y, tryFloor) + 0.03, tryZ, npcRadius, npcHeight)) {
               inf.x = tryX;
@@ -1665,7 +1678,11 @@ export function stepInfectedAI(
               inf.vx = dirX * targetSpeed;
               inf.vz = dirZ * targetSpeed;
             }
-            if (activeFloor > inf.y + 0.02) {
+            if (inWater) {
+              // Smooth buoyant swimming float
+              inf.y += (activeFloor - inf.y) * (1 - Math.exp(-7.5 * dt));
+              inf.vy = 0;
+            } else if (activeFloor > inf.y + 0.02) {
               inf.y += (activeFloor - inf.y) * (1 - Math.exp(-13 * dt));
               inf.vy = 0;
             } else if (inf.y > activeFloor + 0.06) {

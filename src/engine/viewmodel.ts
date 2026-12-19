@@ -87,10 +87,39 @@ function makePixelMatTex(baseHex: number, accentHex: number, pattern: 'steel' | 
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
   tex.generateMipmaps = false;
   return tex;
+}
+
+function applyBoxUVs(
+  geo: THREE.BoxGeometry,
+  w: number,
+  h: number,
+  d: number,
+  metersPerTile = 0.12,
+): THREE.BoxGeometry {
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  const scales: Array<[number, number]> = [
+    [d / metersPerTile, h / metersPerTile], // +X
+    [d / metersPerTile, h / metersPerTile], // -X
+    [w / metersPerTile, d / metersPerTile], // +Y
+    [w / metersPerTile, d / metersPerTile], // -Y
+    [w / metersPerTile, h / metersPerTile], // +Z
+    [w / metersPerTile, h / metersPerTile], // -Z
+  ];
+  for (let f = 0; f < 6; f++) {
+    const [su, sv] = scales[f];
+    for (let k = 0; k < 4; k++) {
+      const idx = f * 4 + k;
+      uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
 }
 
 export interface ViewmodelUpdateParams {
@@ -492,10 +521,10 @@ export class ViewmodelRig {
 
     // --- Melee & Tools ---
     const crowbar = new THREE.Group();
-    const cbShaft = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.54, 0.026), crowbarRed);
+    const cbShaft = new THREE.Mesh(applyBoxUVs(new THREE.BoxGeometry(0.026, 0.54, 0.026), 0.026, 0.54, 0.026), crowbarRed);
     cbShaft.position.set(0, 0.02, -0.22);
     cbShaft.rotation.x = -0.25;
-    const cbHook = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.04, 0.14), bluedSteel);
+    const cbHook = new THREE.Mesh(applyBoxUVs(new THREE.BoxGeometry(0.028, 0.04, 0.14), 0.028, 0.04, 0.14), bluedSteel);
     cbHook.position.set(0, 0.28, -0.32);
     cbHook.rotation.x = 0.4;
     crowbar.add(cbShaft, cbHook);
@@ -781,19 +810,19 @@ export class ViewmodelRig {
     const rows = 14; // Synced to 112-tile .wytex atlas!
     const col = tileId % cols;
     const row = Math.floor(tileId / cols);
-    const pad = 0.002;
+    const pad = 0.0012;
     const u0 = col / cols + pad;
     const u1 = (col + 1) / cols - pad;
-    const v0 = row / rows + pad;
-    const v1 = (row + 1) / rows - pad;
+    const v0 = (rows - 1 - row) / rows + pad;
+    const v1 = (rows - row) / rows - pad;
 
     const uvAttr = this.buildCube.geometry.getAttribute('uv') as THREE.BufferAttribute;
     for (let f = 0; f < 6; f++) {
       const base = f * 4;
-      uvAttr.setXY(base + 0, u0, v0);
-      uvAttr.setXY(base + 1, u1, v0);
-      uvAttr.setXY(base + 2, u0, v1);
-      uvAttr.setXY(base + 3, u1, v1);
+      uvAttr.setXY(base + 0, u0, v1);
+      uvAttr.setXY(base + 1, u1, v1);
+      uvAttr.setXY(base + 2, u0, v0);
+      uvAttr.setXY(base + 3, u1, v0);
     }
     uvAttr.needsUpdate = true;
 

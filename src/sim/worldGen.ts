@@ -1171,6 +1171,12 @@ export function generateWyomingWorld(
     const k = `${cx},${cz}`;
     let list = landmarkCache.get(k);
     if (!list) {
+      if (landmarkCache.size > 64) {
+        for (const oldKey of landmarkCache.keys()) {
+          if (landmarkCache.size <= 48) break;
+          landmarkCache.delete(oldKey);
+        }
+      }
       list = computeCellLandmarks(cx, cz, effSeed);
       landmarkCache.set(k, list);
     }
@@ -2338,7 +2344,10 @@ export function generateWyomingWorld(
     const nearby = getNearbyLandmarks(centerVx, centerVz);
     for (const lm of nearby) {
       if (placedLandmarks.has(lm.key)) continue;
-      if (Math.hypot(centerVx - lm.vx, centerVz - lm.vz) <= lm.radiusVx + 28) {
+      const lmDx = centerVx - lm.vx;
+      const lmDz = centerVz - lm.vz;
+      const lmMaxDist = lm.radiusVx + 28;
+      if (lmDx * lmDx + lmDz * lmDz <= lmMaxDist * lmMaxDist) {
         const b = getStructureFootprintBounds(lm.kind);
         // Authoritative 2D Reserved Footprint Registry check — prevents ANY overlapping structures or ambulances inside buildings!
         const fpX0 = lm.vx + b.minX - 2;
@@ -2705,12 +2714,17 @@ export function generateWyomingWorld(
     const startVz = cz * SUBCHUNK_SIZE;
 
     // 1. Stratified Geology, Rivers & Surface Soils (strictly using effSeed so biomes & landmarks match 100%!)
+    const colGy = new Int16Array(256);
+    const colBiome = new Array<BiomeId>(256);
     for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
       const vz = startVz + lz;
       for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
         const vx = startVx + lx;
+        const colIdx = (lz << 4) | lx;
         const gy = sampleInfiniteTerrainHeightVy(vx, vz, effSeed);
         const biome = getBiomeAt(vx, vz, effSeed);
+        colGy[colIdx] = gy;
+        colBiome[colIdx] = biome;
 
         world.setBlock(vx, 0, vz, BLOCK_IDS.WIND_RIVER_GRANITE, false);
         world.setBlock(vx, 1, vz, BLOCK_IDS.WIND_RIVER_GRANITE, false);
@@ -2888,13 +2902,17 @@ export function generateWyomingWorld(
         const vx = startVx + cellX + jx;
         const vz = startVz + cellZ + jz;
         if (isInsideAnyLandmarkClearZone(vx, vz)) continue;
-        const gy = sampleInfiniteTerrainHeightVy(vx, vz, effSeed);
+        const localLx = vx - startVx;
+        const localLz = vz - startVz;
+        const inCol = localLx >= 0 && localLx < SUBCHUNK_SIZE && localLz >= 0 && localLz < SUBCHUNK_SIZE;
+        const colIdx = inCol ? (localLz << 4) | localLx : -1;
+        const gy = inCol ? colGy[colIdx] : sampleInfiniteTerrainHeightVy(vx, vz, effSeed);
         if (gy <= WATER_LEVEL_VY || gy >= WATER_LEVEL_VY + 18) continue;
         if (world.getBlock(vx, gy + 1, vz) !== BLOCK_IDS.AIR) continue;
         // Never spawn a tree floating over a surface cave entrance!
         if (!world.isNaturalTerrainBlock(world.getBlock(vx, gy, vz))) continue;
 
-        const biome = getBiomeAt(vx, vz, effSeed);
+        const biome = inCol ? colBiome[colIdx] : getBiomeAt(vx, vz, effSeed);
         // Macro ecological grove/clearing field creates organic wooded pockets & open sunny meadows!
         const groveField =
           smoothNoise(vx * 0.032, vz * 0.032, effSeed + 6203) * 0.65 +
@@ -2943,12 +2961,13 @@ export function generateWyomingWorld(
       for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
         const vx = startVx + lx;
         if (isInsideAnyLandmarkClearZone(vx, vz)) continue;
-        const gy = sampleInfiniteTerrainHeightVy(vx, vz, effSeed);
+        const colIdx = (lz << 4) | lx;
+        const gy = colGy[colIdx];
         if (gy <= WATER_LEVEL_VY || gy >= WATER_LEVEL_VY + 15) continue;
         if (!world.isNaturalTerrainBlock(world.getBlock(vx, gy, vz))) continue;
         if (world.getBlock(vx, gy + 1, vz) !== BLOCK_IDS.AIR) continue;
 
-        const biome = getBiomeAt(vx, vz, effSeed);
+        const biome = colBiome[colIdx];
         // Organic patch waves create sweeping grass meadows, wildflower clusters, fern pockets & bare rocky glades!
         const patchMacro = smoothNoise(vx * 0.068, vz * 0.068, effSeed + 7103);
         const patchMicro = smoothNoise(vx * 0.21, vz * 0.21, effSeed + 7121);
@@ -3106,8 +3125,9 @@ export function generateWyomingWorld(
   ) => {
     const centerCx = Math.floor(worldX / (SUBCHUNK_SIZE * VOXEL_SIZE));
     const centerCz = Math.floor(worldZ / (SUBCHUNK_SIZE * VOXEL_SIZE));
-    const hasLook = lookDirX * lookDirX + lookDirZ * lookDirZ > 0.01;
-    const invLook = hasLook ? 1 / Math.hypot(lookDirX, lookDirZ) : 0;
+    const lookLenSq = lookDirX * lookDirX + lookDirZ * lookDirZ;
+    const hasLook = lookLenSq > 0.01;
+    const invLook = hasLook ? 1 / Math.sqrt(lookLenSq) : 0;
     const lx = lookDirX * invLook;
     const lz = lookDirZ * invLook;
 

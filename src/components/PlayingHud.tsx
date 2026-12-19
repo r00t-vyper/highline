@@ -812,7 +812,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
                   onSelectHotbarIndex(realIndex);
                 }}
                 title={`${slot.label} (Mouse Wheel or ${realIndex + 1})`}
-                className={`relative flex h-12 w-12 flex-col items-center justify-center border transition-all duration-150 cursor-pointer ${
+                className={`relative flex h-12 w-12 flex-col items-center justify-center border transition-transform duration-150 cursor-pointer ${
                   isActive
                     ? 'scale-105 border-[#e6b767] bg-[#2a2216] text-[#fff6e5]'
                     : 'border-[#272f36] bg-[#13181d] text-[#9aa5ae] opacity-80 hover:opacity-100'

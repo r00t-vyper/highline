@@ -55,6 +55,7 @@ export interface RaiderEntity {
   stumbleDirZ: number;
   stumbleZone: 'head' | 'torso' | 'limbs' | 'none';
   chatterCooldown: number;
+  pitch?: number;
 }
 
 const RAIDER_NAMES = [
@@ -554,6 +555,13 @@ export function stepRaidersAI(
       while (dy < -Math.PI) dy += Math.PI * 2;
       // Slew smoothly at ~4.6 rad/s so player flanking isn't tracked instantaneously
       r.yaw += dy * Math.min(1, dt * 4.6);
+      const eyeY = r.y + 1.45;
+      const tdx = aimX - r.x;
+      const tdy = aimY - eyeY;
+      const tdz = aimZ - r.z;
+      const tLen = Math.hypot(tdx, tdy, tdz) || 1;
+      const targetPitch = Math.asin(Math.max(-0.85, Math.min(0.85, tdy / tLen)));
+      r.pitch = (r.pitch ?? 0) + (targetPitch - (r.pitch ?? 0)) * Math.min(1, dt * 6.0);
 
       if (!r.inCover && r.stumbleTimer <= 0 && r.fireCooldown <= 0 && aimDist < 20 && Math.abs(dy) < 0.38) {
         r.muzzleFlashTimer = 0.08;
@@ -719,13 +727,22 @@ export function stepRaidersAI(
         const nx = r.x + Math.sin(ang) * moveSpeed * dt;
         const nz = r.z + Math.cos(ang) * moveSpeed * dt;
         world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
-        const floorY = world.getSupportFloorY(nx, r.y + 0.06, nz, 0.28, 1.04);
+        let floorY = world.getSupportFloorY(nx, r.y + 0.06, nz, 0.28, 0.54);
+        const waterY = world.getWaterSurfaceY(nx, r.y + 0.4, nz);
+        const inWater = waterY > 0;
+        if (inWater) {
+          const swimFloor = waterY - 1.0;
+          if (swimFloor > floorY) floorY = swimFloor;
+        }
         const climb = floorY - r.y;
         const drop = r.y - floorY;
-        if (climb <= 1.04 && drop <= 3.6 && !world.collidesBox(nx, Math.max(r.y, floorY) + 0.03, nz, 0.28, 1.72)) {
+        if (climb <= 0.54 && (drop <= 3.6 || inWater) && !world.collidesBox(nx, Math.max(r.y, floorY) + 0.03, nz, 0.28, 1.72)) {
           r.x = nx;
           r.z = nz;
-          if (floorY > r.y + 0.02) {
+          if (inWater) {
+            r.y += (floorY - r.y) * Math.min(1, dt * 7.5);
+            r.vy = 0;
+          } else if (floorY > r.y + 0.02) {
             r.y += (floorY - r.y) * Math.min(1, dt * 13);
             r.vy = 0;
           } else if (r.y > floorY + 0.06) {

@@ -168,7 +168,9 @@ function makeGrilleMat(): THREE.MeshStandardMaterial {
 export class WorldPropsRenderer {
   readonly group = new THREE.Group();
   private readonly meshes = new Map<string, THREE.Group>();
-  private readonly propChunkKeys = new Map<string, string>();
+  private readonly propChunkCoords = new Map<string, { cx: number; cy: number; cz: number }>();
+  private readonly aliveCampfireIds = new Set<string>();
+  private readonly alivePropIds = new Set<string>();
   private readonly campfireMeshes = new Map<string, { root: THREE.Group; flames: THREE.Mesh[] }>();
   private readonly mats: Record<string, THREE.Material>;
   private readonly boxGeoCache = new Map<string, THREE.BoxGeometry>();
@@ -185,6 +187,8 @@ export class WorldPropsRenderer {
     turnTimer: number;
     flashPhase: number;
     flashPeriod: number;
+    groundY: number;
+    groundRefreshTimer: number;
     seeded: boolean;
   }> = [];
   private readonly fireflyMat: THREE.PointsMaterial;
@@ -192,6 +196,7 @@ export class WorldPropsRenderer {
   private smokeParticles: THREE.Mesh[] = [];
   private smokeOrigin = new THREE.Vector3();
   private hasCrashPlane = false;
+  private crashPlaneId: string | null = null;
 
   private getBoxGeo(w: number, h: number, d: number): THREE.BoxGeometry {
     const key = `${w.toFixed(3)},${h.toFixed(3)},${d.toFixed(3)}`;
@@ -274,6 +279,8 @@ export class WorldPropsRenderer {
         turnTimer: Math.random() * 2.5,
         flashPhase: Math.random() * Math.PI * 2,
         flashPeriod: 2.6 + Math.random() * 3.8,
+        groundY: 0,
+        groundRefreshTimer: (i / count) * 0.25,
         seeded: false,
       });
     }
@@ -339,7 +346,7 @@ export class WorldPropsRenderer {
       box(s * 0.92, s * 0.92, width * 0.96, wx, radius, wz, this.mats.tire, 0, 0, Math.PI * 0.25);
       // Steel rim & center hubcap
       box(radius * 0.92, radius * 0.92, width + 0.03, wx, radius, wz, this.mats.rim, 0, 0, 0);
-      box(radius * 0.36, radius * 0.36, width + 0.06, wx, radius, wz + sideSign * 0.005, this.mats.chrome, 0, 0, 0);
+      box(radius * 0.36, radius * 0.36, width + 0.06, wx, radius, wz + sideSign * 0.005, this.mats.chrome, 0, 0, 0).castShadow = false;
     };
 
     const addAxle = (wx: number, radius: number, spanZ: number) => {
@@ -389,6 +396,7 @@ export class WorldPropsRenderer {
       root.add(rearHull);
 
       this.hasCrashPlane = true;
+      this.crashPlaneId = p.id;
       this.smokeOrigin.set(p.x + 2.15, p.y + 0.95, p.z + 0.1);
       if (this.smokeParticles.length === 0) {
         const smGeo = this.getBoxGeo(0.42, 0.42, 0.42);
@@ -398,6 +406,8 @@ export class WorldPropsRenderer {
           this.group.add(sm);
           this.smokeParticles.push(sm);
         }
+      } else {
+        for (const sm of this.smokeParticles) sm.visible = true;
       }
     } else if (p.kind === 'skeleton') {
       // Strictly connected, anatomically joined ground skeleton at 32 texels/m world pixel scale
@@ -424,7 +434,7 @@ export class WorldPropsRenderer {
         const mesh = new THREE.Mesh(geo, mat);
         mesh.position.set(mx, my, mz);
         mesh.lookAt(x1, y1, z1);
-        mesh.castShadow = true;
+        mesh.castShadow = false;
         mesh.receiveShadow = true;
         root.add(mesh);
       };
@@ -513,6 +523,10 @@ export class WorldPropsRenderer {
       // 7. Tattered weathered bush-pilot jacket scraps & cracked aviator goggles beside skull
       box(0.42, 0.024, 0.44, 0.0, 0.014, -0.34, this.mats.pilotCloth, 0, 0.08, 0);
       box(0.13, 0.04, 0.05, 0.22, 0.028, -0.71, this.mats.goggleBrass, 0, 0.45, 0);
+      // Disable shadow casting on tiny skeleton bone struts, joints & goggles
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) obj.castShadow = false;
+      });
     } else if (p.kind === 'canvas_tent') {
       // Blocky pixel-textured Wyoming A-Frame Canvas Survival Tent (open front so player sees & uses bedroll inside!)
       // Front & rear wooden ridge poles + ridge beam
@@ -552,13 +566,13 @@ export class WorldPropsRenderer {
       box(2.68, 0.08, 2.01, -0.78, 1.42, 0, this.mats.ambulanceRed);
       // Red cross emblems on both sides
       for (const sz of [-1.01, 1.01]) {
-        box(0.48, 0.16, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed);
-        box(0.16, 0.48, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed);
+        box(0.48, 0.16, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed).castShadow = false;
+        box(0.16, 0.48, 0.04, -0.78, 1.72, sz, this.mats.ambulanceRed).castShadow = false;
       }
       // Rear double-door frame seam & taillights
-      box(0.05, 1.26, 0.04, -2.11, 1.38, 0, this.mats.chassisDark);
-      box(0.06, 0.30, 0.20, -2.11, 0.90, -0.82, this.mats.taillight);
-      box(0.06, 0.30, 0.20, -2.11, 0.90, 0.82, this.mats.taillight);
+      box(0.05, 1.26, 0.04, -2.11, 1.38, 0, this.mats.chassisDark).castShadow = false;
+      box(0.06, 0.30, 0.20, -2.11, 0.90, -0.82, this.mats.taillight).castShadow = false;
+      box(0.06, 0.30, 0.20, -2.11, 0.90, 0.82, this.mats.taillight).castShadow = false;
       box(0.06, 0.26, 0.46, -2.11, 1.76, -0.44, this.mats.glass);
       box(0.06, 0.26, 0.46, -2.11, 1.76, 0.44, this.mats.glass);
       // Cab lower body, engine hood & grille
@@ -567,16 +581,16 @@ export class WorldPropsRenderer {
       box(0.08, 0.38, 1.02, 2.02, 0.84, 0, this.mats.grille);
       box(0.22, 0.18, 1.88, 2.06, 0.52, 0, this.mats.chrome);
       // Headlights
-      box(0.06, 0.20, 0.28, 2.03, 0.88, -0.72, this.mats.headlight);
-      box(0.06, 0.20, 0.28, 2.03, 0.88, 0.72, this.mats.headlight);
+      box(0.06, 0.20, 0.28, 2.03, 0.88, -0.72, this.mats.headlight).castShadow = false;
+      box(0.06, 0.20, 0.28, 2.03, 0.88, 0.72, this.mats.headlight).castShadow = false;
       // Cab greenhouse, windshield & roof lightbar
       box(0.82, 0.58, 1.66, 0.90, 1.38, 0, this.mats.glass);
       box(0.88, 0.12, 1.72, 0.90, 1.72, 0, this.mats.ambulanceWhite);
       box(0.10, 0.62, 0.10, 1.26, 1.40, -0.79, this.mats.ambulanceWhite, 0, 0, 0.16);
       box(0.10, 0.62, 0.10, 1.26, 1.40, 0.79, this.mats.ambulanceWhite, 0, 0, 0.16);
       // Side mirrors
-      box(0.08, 0.22, 0.12, 1.08, 1.32, -0.96, this.mats.chassisDark);
-      box(0.08, 0.22, 0.12, 1.08, 1.32, 0.96, this.mats.chassisDark);
+      box(0.08, 0.22, 0.12, 1.08, 1.32, -0.96, this.mats.chassisDark).castShadow = false;
+      box(0.08, 0.22, 0.12, 1.08, 1.32, 0.96, this.mats.chassisDark).castShadow = false;
       // Roof emergency lightbar
       box(0.26, 0.14, 0.44, 0.64, 2.26, -0.44, this.mats.ambulanceRed);
       box(0.26, 0.14, 0.28, 0.64, 2.26, 0, this.mats.chrome);
@@ -609,16 +623,16 @@ export class WorldPropsRenderer {
       box(1.82, 0.06, 0.18, -1.04, 1.06, -0.82, this.mats.chassisDark);
       box(1.82, 0.06, 0.18, -1.04, 1.06, 0.82, this.mats.chassisDark);
       // Rear red taillights
-      box(0.06, 0.24, 0.18, -1.96, 0.84, -0.74, this.mats.taillight);
-      box(0.06, 0.24, 0.18, -1.96, 0.84, 0.74, this.mats.taillight);
+      box(0.06, 0.24, 0.18, -1.96, 0.84, -0.74, this.mats.taillight).castShadow = false;
+      box(0.06, 0.24, 0.18, -1.96, 0.84, 0.74, this.mats.taillight).castShadow = false;
       // Cab lower body & long Wyoming pickup hood
       box(1.16, 0.54, 1.76, 0.40, 0.76, 0, this.mats.pickup);
       box(1.02, 0.50, 1.72, 1.44, 0.74, 0, this.mats.pickup);
       box(1.00, 0.09, 1.56, 1.42, 1.02, 0, this.mats.pickup);
       // Front grille & twin headlights
       box(0.08, 0.32, 0.96, 1.96, 0.78, 0, this.mats.grille);
-      box(0.06, 0.18, 0.26, 1.97, 0.80, -0.68, this.mats.headlight);
-      box(0.06, 0.18, 0.26, 1.97, 0.80, 0.68, this.mats.headlight);
+      box(0.06, 0.18, 0.26, 1.97, 0.80, -0.68, this.mats.headlight).castShadow = false;
+      box(0.06, 0.18, 0.26, 1.97, 0.80, 0.68, this.mats.headlight).castShadow = false;
       // Cab interior bulkhead, windshield, side windows, roof & pillars
       box(0.14, 0.62, 1.62, -0.10, 1.32, 0, this.mats.pickup);
       box(0.96, 0.54, 1.56, 0.40, 1.32, 0, this.mats.glass);
@@ -629,8 +643,8 @@ export class WorldPropsRenderer {
       box(0.10, 0.58, 0.10, -0.12, 1.32, -0.77, this.mats.pickup);
       box(0.10, 0.58, 0.10, -0.12, 1.32, 0.77, this.mats.pickup);
       // Side mirrors & subtle weathering patch
-      box(0.08, 0.18, 0.16, 0.78, 1.24, -0.94, this.mats.chassisDark);
-      box(0.08, 0.18, 0.16, 0.78, 1.24, 0.94, this.mats.chassisDark);
+      box(0.08, 0.18, 0.16, 0.78, 1.24, -0.94, this.mats.chassisDark).castShadow = false;
+      box(0.08, 0.18, 0.16, 0.78, 1.24, 0.94, this.mats.chassisDark).castShadow = false;
     } else if (p.kind === 'broken_sedan') {
       const wRad = 0.29;
       const trackZ = 0.82;
@@ -651,10 +665,10 @@ export class WorldPropsRenderer {
       box(0.84, 0.08, 1.56, -1.36, 0.90, 0, this.mats.sedan, 0, 0, 0.05);
       // Lights & grille
       box(0.08, 0.22, 0.84, 1.88, 0.66, 0, this.mats.grille);
-      box(0.06, 0.16, 0.26, 1.89, 0.66, -0.62, this.mats.headlight);
-      box(0.06, 0.16, 0.26, 1.89, 0.66, 0.62, this.mats.headlight);
-      box(0.06, 0.18, 0.30, -1.89, 0.68, -0.62, this.mats.taillight);
-      box(0.06, 0.18, 0.30, -1.89, 0.68, 0.62, this.mats.taillight);
+      box(0.06, 0.16, 0.26, 1.89, 0.66, -0.62, this.mats.headlight).castShadow = false;
+      box(0.06, 0.16, 0.26, 1.89, 0.66, 0.62, this.mats.headlight).castShadow = false;
+      box(0.06, 0.18, 0.30, -1.89, 0.68, -0.62, this.mats.taillight).castShadow = false;
+      box(0.06, 0.18, 0.30, -1.89, 0.68, 0.62, this.mats.taillight).castShadow = false;
       // Greenhouse glass, roof & A/B/C pillars
       box(1.66, 0.46, 1.48, -0.06, 1.12, 0, this.mats.glass);
       box(1.48, 0.10, 1.52, -0.08, 1.38, 0, this.mats.sedan);
@@ -663,8 +677,8 @@ export class WorldPropsRenderer {
         box(0.09, 0.48, 0.09, -0.10, 1.12, sz, this.mats.sedan);
         box(0.10, 0.50, 0.09, -0.84, 1.12, sz, this.mats.sedan, 0, 0, -0.34);
       }
-      box(0.08, 0.14, 0.14, 0.56, 1.00, -0.86, this.mats.chassisDark);
-      box(0.08, 0.14, 0.14, 0.56, 1.00, 0.86, this.mats.chassisDark);
+      box(0.08, 0.14, 0.14, 0.56, 1.00, -0.86, this.mats.chassisDark).castShadow = false;
+      box(0.08, 0.14, 0.14, 0.56, 1.00, 0.86, this.mats.chassisDark).castShadow = false;
     } else if (p.kind === 'street_sign') {
       box(0.1, 2.35, 0.1, 0, 1.175, 0, this.mats.aluminum, 0, 0, 0.06);
       box(0.95, 0.36, 0.06, 0, 2.18, 0, this.mats.signYellow, 0, 0, -0.05);
@@ -733,7 +747,8 @@ export class WorldPropsRenderer {
   }
 
   syncCampfires(campfires: Array<{ key: string; x: number; y: number; z: number }>, elapsed: number): void {
-    const alive = new Set<string>();
+    const alive = this.aliveCampfireIds;
+    alive.clear();
     for (const cf of campfires) {
       alive.add(cf.key);
       let entry = this.campfireMeshes.get(cf.key);
@@ -761,7 +776,8 @@ export class WorldPropsRenderer {
   }
 
   sync(props: WorldPropPlacement[], isSubchunkReady?: (cx: number, cy: number, cz: number) => boolean): void {
-    const alive = new Set<string>();
+    const alive = this.alivePropIds;
+    alive.clear();
     for (const p of props) {
       alive.add(p.id);
       let g = this.meshes.get(p.id);
@@ -774,8 +790,21 @@ export class WorldPropsRenderer {
       const cx = Math.floor(p.x / 8);
       const cy = Math.floor(p.y / 8);
       const cz = Math.floor(p.z / 8);
-      this.propChunkKeys.set(p.id, `${cx},${cy},${cz}`);
-      if (isSubchunkReady && p.kind !== 'crashed_plane') {
+      let coord = this.propChunkCoords.get(p.id);
+      if (!coord) {
+        coord = { cx, cy, cz };
+        this.propChunkCoords.set(p.id, coord);
+      } else {
+        coord.cx = cx;
+        coord.cy = cy;
+        coord.cz = cz;
+      }
+      if (p.kind === 'crashed_plane') {
+        this.hasCrashPlane = true;
+        this.crashPlaneId = p.id;
+        this.smokeOrigin.set(p.x + 2.15, p.y + 0.95, p.z + 0.1);
+        for (const sm of this.smokeParticles) sm.visible = true;
+      } else if (isSubchunkReady) {
         g.visible = isSubchunkReady(cx, cy, cz);
       }
     }
@@ -783,18 +812,22 @@ export class WorldPropsRenderer {
       if (!alive.has(id)) {
         this.group.remove(g);
         this.meshes.delete(id);
-        this.propChunkKeys.delete(id);
+        this.propChunkCoords.delete(id);
+        if (id === this.crashPlaneId) {
+          this.hasCrashPlane = false;
+          this.crashPlaneId = null;
+          for (const sm of this.smokeParticles) sm.visible = false;
+        }
       }
     }
   }
 
   updateVisibility(isSubchunkReady: (cx: number, cy: number, cz: number) => boolean): void {
     for (const [id, g] of this.meshes) {
-      const ck = this.propChunkKeys.get(id);
+      const ck = this.propChunkCoords.get(id);
       if (!ck) continue;
       if (g.userData.alwaysVisible) continue;
-      const parts = ck.split(',');
-      g.visible = isSubchunkReady(Number(parts[0]), Number(parts[1]), Number(parts[2]));
+      g.visible = isSubchunkReady(ck.cx, ck.cy, ck.cz);
     }
   }
 
@@ -829,17 +862,21 @@ export class WorldPropsRenderer {
     const targetOp = isNight && isCalmWeather ? 0.95 : 0;
     this.fireflyMat.opacity += (targetOp - this.fireflyMat.opacity) * Math.min(1, dt * 1.4);
     if (this.fireflyMat.opacity > 0.02) {
+      this.fireflies.visible = true;
       const maxRange = 28;
+      const maxRangeSq = maxRange * maxRange;
       for (let i = 0; i < this.fireflyAgents.length; i++) {
         const a = this.fireflyAgents[i];
-        const distFromPlayer = Math.hypot(a.x - playerX, a.z - playerZ);
-        if (!a.seeded || distFromPlayer > maxRange) {
+        const dx = a.x - playerX;
+        const dz = a.z - playerZ;
+        if (!a.seeded || dx * dx + dz * dz > maxRangeSq) {
           const ang = Math.random() * Math.PI * 2;
           const rad = 3.5 + Math.random() * (maxRange - 4.5);
           a.x = playerX + Math.cos(ang) * rad;
           a.z = playerZ + Math.sin(ang) * rad;
-          const gY = sampleGroundY ? sampleGroundY(a.x, a.z) : playerY;
-          a.y = gY + a.hoverOffset;
+          a.groundY = sampleGroundY ? sampleGroundY(a.x, a.z) : playerY;
+          a.groundRefreshTimer = 0.25 * (0.5 + Math.random());
+          a.y = a.groundY + a.hoverOffset;
           a.seeded = true;
         }
 
@@ -854,7 +891,12 @@ export class WorldPropsRenderer {
         }
         a.x += (a.vx + windX * 0.06) * dt;
         a.z += (a.vz + windZ * 0.06) * dt;
-        const gY = sampleGroundY ? sampleGroundY(a.x, a.z) : playerY;
+        a.groundRefreshTimer -= dt;
+        if (a.groundRefreshTimer <= 0) {
+          a.groundRefreshTimer = 0.25;
+          a.groundY = sampleGroundY ? sampleGroundY(a.x, a.z) : playerY;
+        }
+        const gY = sampleGroundY ? a.groundY : playerY;
         const targetY = gY + a.hoverOffset + Math.sin(elapsed * 1.45 + i * 1.9) * 0.36;
         a.y += (targetY - a.y) * Math.min(1, dt * 2.4);
 
@@ -876,6 +918,9 @@ export class WorldPropsRenderer {
       }
       this.fireflies.geometry.attributes.position.needsUpdate = true;
       this.fireflies.geometry.attributes.color.needsUpdate = true;
+    } else if (targetOp === 0) {
+      this.fireflyMat.opacity = 0;
+      this.fireflies.visible = false;
     }
   }
 
@@ -889,7 +934,14 @@ export class WorldPropsRenderer {
     this.fireflies.geometry.dispose();
     this.fireflyMat.dispose();
     this.fireflyTex.dispose();
+    for (const sm of this.smokeParticles) this.group.remove(sm);
+    this.smokeParticles.length = 0;
+    this.hasCrashPlane = false;
+    this.crashPlaneId = null;
     this.meshes.clear();
-    this.propChunkKeys.clear();
+    this.propChunkCoords.clear();
+    this.alivePropIds.clear();
+    this.aliveCampfireIds.clear();
+    this.campfireMeshes.clear();
   }
 }

@@ -1822,10 +1822,14 @@ export class HighlineGameEngine {
         });
         const dist = Math.hypot(proj.x - this.player.x, proj.z - this.player.z);
         if (dist < 110) {
-          this.audio.playGunshot(
+          const bearingDeg = computeRelativeBearingDeg(proj.x, proj.z, this.player.x, this.player.z, this.player.yaw);
+          const isShotgun = proj.weaponCode.includes('shotgun') || proj.weaponCode.includes('870');
+          this.audio.playNpcGunshot(
+            dist,
+            bearingDeg,
             Boolean(proj.suppressed),
-            !proj.suppressed,
-            proj.weaponCode.includes('shotgun') || proj.weaponCode.includes('870'),
+            isShotgun,
+            'semi',
           );
         }
       },
@@ -4962,7 +4966,6 @@ export class HighlineGameEngine {
       }
       if (streamRes.generatedCols > 0 || streamRes.evictedChunkKeys.length > 0) {
         this.updateDistantLodRings(false);
-        this.dirtyShadow = true;
       }
       if (streamRes.newWallDecals.length > 0) {
         this.decalManager.appendWallDecals(streamRes.newWallDecals);
@@ -5319,7 +5322,7 @@ export class HighlineGameEngine {
     if (this.lodDirtyFromStream && this.lodRebuildCooldown <= 0) {
       this.lodDirtyFromStream = false;
       this.lodRebuildCooldown = 0.4;
-      this.updateDistantLodRings(true);
+      this.updateDistantLodRings(false);
     }
 
     // Periodic scent node for blood tracking
@@ -5503,9 +5506,10 @@ export class HighlineGameEngine {
       }
     }
     for (const sh of raiderRes.shots) {
-      this.audio.playGunshot(false, true, false, 'semi');
-      this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2b55c, 2.8, 0.05);
+      const dist = Math.hypot(sh.fromX - this.player.x, sh.fromZ - this.player.z);
       const bearingDeg = computeRelativeBearingDeg(sh.fromX, sh.fromZ, this.player.x, this.player.z, this.player.yaw);
+      this.audio.playNpcGunshot(dist, bearingDeg, false, false, 'semi');
+      this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2b55c, 2.8, 0.05);
       if (sh.hitPlayer) {
         this.damageFlashTimer = 0.4;
         this.trauma = Math.min(1, this.trauma + 0.34);
@@ -5559,7 +5563,9 @@ export class HighlineGameEngine {
       this.player.z,
     );
     for (const sh of npcShots) {
-      this.audio.playGunshot(false, true, false, 'semi');
+      const dist = Math.hypot(sh.fromX - this.player.x, sh.fromZ - this.player.z);
+      const bearingDeg = computeRelativeBearingDeg(sh.fromX, sh.fromZ, this.player.x, this.player.z, this.player.yaw);
+      this.audio.playNpcGunshot(dist, bearingDeg, false, false, 'semi');
       this.spawnParticles(sh.fromX, sh.fromY, sh.fromZ, 4, 0xf2cb6c, 2.8, 0.05);
       if (sh.hitInfectedId !== undefined || sh.hitRaiderId !== undefined) {
         this.spawnParticles(sh.toX, sh.toY, sh.toZ, 7, 0x8f221e, 3.2, 0.055);
@@ -5909,12 +5915,16 @@ export class HighlineGameEngine {
     if (this.zombieRaspAccum <= 0) {
       this.zombieRaspAccum = 5.5 + Math.random() * 5;
       let nearestInf = 99;
+      let nearestBearing = 0;
       for (const inf of this.infected) {
         if (!inf.alive) continue;
         const d = Math.hypot(inf.x - this.player.x, inf.z - this.player.z);
-        if (d < nearestInf) nearestInf = d;
+        if (d < nearestInf) {
+          nearestInf = d;
+          nearestBearing = computeRelativeBearingDeg(inf.x, inf.z, this.player.x, this.player.z, this.player.yaw);
+        }
       }
-      if (nearestInf < 22) this.audio.playZombieAmbientRasp(nearestInf);
+      if (nearestInf < 22) this.audio.playZombieAmbientRasp(nearestInf, nearestBearing);
     }
 
     if (this.bannerTimer > 0) {
@@ -6214,7 +6224,6 @@ export class HighlineGameEngine {
     sc.dirty = false;
     this.world.dirtyKeys.delete(k);
     this.chunkRebuildsThisFrame++;
-    this.dirtyShadow = true;
     this.propsVisDirty = true;
   }
 
