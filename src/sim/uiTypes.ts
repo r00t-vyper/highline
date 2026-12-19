@@ -5,6 +5,7 @@
 
 import { CharacterBiometrics } from './character';
 import { WorkstationKind, ResourcePouch } from './crafting';
+import { AggregatedGearStats, EquippedGearLoadout } from './gearRegistry';
 import { InventorySlotItem } from './inventory';
 import { FrontierQuest } from './npcs';
 import { EquipablesState, MoonPhaseInfo, SkillsState } from './progression';
@@ -46,6 +47,9 @@ export interface GameSettings {
   shadowsEnabled: boolean;
   normalDofEnabled: boolean;
   fullscreen: boolean;
+  hudScale: number; // 0.8..1.25
+  hudOpacity: number; // 0.35..1.0
+  autoHideVitals: boolean;
 }
 
 export const DEFAULT_GAME_SETTINGS: GameSettings = {
@@ -57,6 +61,9 @@ export const DEFAULT_GAME_SETTINGS: GameSettings = {
   shadowsEnabled: true,
   normalDofEnabled: true,
   fullscreen: false,
+  hudScale: 1.0,
+  hudOpacity: 0.92,
+  autoHideVitals: true,
 };
 
 export interface HotbarWheelItem {
@@ -69,6 +76,8 @@ export interface HotbarWheelItem {
   blockId?: number;
   wytexTileId?: number;
   count?: number;
+  durability?: number;
+  maxDurability?: number;
   accentColor: string;
 }
 
@@ -148,6 +157,9 @@ export interface HudSnapshot {
   bio: CharacterBiometrics;
   skills: SkillsState;
   equipables: EquipablesState;
+  equippedGear: EquippedGearLoadout;
+  gearStats: AggregatedGearStats;
+  playerOutfitHex: number;
   moonPhase: MoonPhaseInfo;
   inventorySlots: Array<InventorySlotItem | null>;
   inventoryCapacity: number;
@@ -231,6 +243,8 @@ export interface HudSnapshot {
   characterName: string;
   worldName: string;
   worldSeed: number;
+  hudMinimalF1: boolean;
+  compassTeammates: Array<{ id: string; name: string; colorCss: string; bearingDeg: number; distM: number }>;
   mpConnected?: boolean;
   mpPingMs?: number;
   mpPlayerCount?: number;

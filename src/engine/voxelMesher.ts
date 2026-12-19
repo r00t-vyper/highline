@@ -24,6 +24,7 @@ import {
   unpackWytexChannel,
 } from '../sim/wytex';
 import {
+  CHUNKS_Y,
   HalfVoxelWorld,
   SUBCHUNK_SIZE,
   VOXEL_SIZE,
@@ -537,12 +538,12 @@ float wyValueNoise(vec2 p) {
     roughness: 1.0,
     metalness: 0.02,
     vertexColors: true,
-    alphaTest: 0.42,
+    alphaTest: 0.5,
     side: THREE.DoubleSide,
     envMapIntensity: 0.32,
   });
 
-  // Translucent stained & clear glass material
+  // Translucent stained & clear glass material (all 6 faces outward-wound FrontSide to cut overdraw)
   const glassMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: albedoTexture,
@@ -553,12 +554,11 @@ float wyValueNoise(vec2 p) {
     opacity: 0.84,
     roughness: 0.14,
     metalness: 0.16,
-    side: THREE.DoubleSide,
     depthWrite: false,
     envMapIntensity: 0.9,
   });
 
-  // Textured rippling Highline snowmelt water (polygonOffset stops shoreline Z-fighting!)
+  // Textured rippling Highline snowmelt water (outward-wound FrontSide + polygonOffset stops shoreline Z-fighting & cuts overdraw!)
   const waterMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     normalMap: waterNormalTexture,
@@ -569,7 +569,6 @@ float wyValueNoise(vec2 p) {
     vertexColors: true,
     transparent: true,
     opacity: 0.82,
-    side: THREE.DoubleSide,
     depthWrite: false,
     envMapIntensity: 0.68,
     polygonOffset: true,
@@ -642,9 +641,14 @@ const FACES: readonly FaceDef[] = [
   { dir: [0, 0, -1], tangentU: [1, 0, 0], tangentV: [0, 1, 0], corners: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]], shade: 0.50 },
 ];
 
-function isOpaqueForCulling(world: HalfVoxelWorld, vx: number, vy: number, vz: number): boolean {
-  if (vy < 0) return true;
-  const bId = world.getBlock(vx, vy, vz);
+const PAD_DIM = 18;
+const PAD_PLANE = PAD_DIM * PAD_DIM; // 324
+// Reusable 18×18×18 padded block scratch buffer eliminates thousands of world.getBlock() Map lookups per subchunk
+const _paddedBlocks = new Uint16Array(PAD_DIM * PAD_DIM * PAD_DIM);
+const _blendWeights = new Float32Array(4);
+const SLAB_FACE_IDS = [0, 2, 3, 4, 5] as const;
+
+function isBlockIdOpaqueForCulling(bId: number): boolean {
   if (bId === BLOCK_IDS.AIR) return false;
   if (bId === BLOCK_IDS.CAMPFIRE_HEARTH || bId === BLOCK_IDS.WHITE_PICKET_FENCE) return false;
   const tr = getBlockTrait(bId);
@@ -664,12 +668,69 @@ function isOpaqueForCulling(world: HalfVoxelWorld, vx: number, vy: number, vz: n
   return tr.isSolid;
 }
 
-/**
- * Exact 3-neighbor voxel Ambient Occlusion (side1, side2, corner) for ANY of the 6 block faces!
- * Creates rich natural crevice darkening in building corners, doorways, cliff ledges & forest floors.
- */
-function sampleCornerAO(
+function getPaddedBlock(
   world: HalfVoxelWorld,
+  baseVx: number,
+  baseVy: number,
+  baseVz: number,
+  vx: number,
+  vy: number,
+  vz: number,
+): number {
+  if (vy < 0 || vy >= world.sizeY) return BLOCK_IDS.AIR;
+  const lx = vx - baseVx;
+  const ly = vy - baseVy;
+  const lz = vz - baseVz;
+  if (lx >= -1 && lx <= 16 && ly >= -1 && ly <= 16 && lz >= -1 && lz <= 16) {
+    return _paddedBlocks[(ly + 1) * PAD_PLANE + (lz + 1) * PAD_DIM + (lx + 1)];
+  }
+  return world.getBlock(vx, vy, vz);
+}
+
+function isOpaquePadded(
+  world: HalfVoxelWorld,
+  baseVx: number,
+  baseVy: number,
+  baseVz: number,
+  vx: number,
+  vy: number,
+  vz: number,
+): boolean {
+  if (vy < 0) return true;
+  if (vy >= world.sizeY) return false;
+  const lx = vx - baseVx;
+  const ly = vy - baseVy;
+  const lz = vz - baseVz;
+  const bId =
+    lx >= -1 && lx <= 16 && ly >= -1 && ly <= 16 && lz >= -1 && lz <= 16
+      ? _paddedBlocks[(ly + 1) * PAD_PLANE + (lz + 1) * PAD_DIM + (lx + 1)]
+      : world.getBlock(vx, vy, vz);
+  return isBlockIdOpaqueForCulling(bId);
+}
+
+function isSolidPadded(
+  world: HalfVoxelWorld,
+  baseVx: number,
+  baseVy: number,
+  baseVz: number,
+  vx: number,
+  vy: number,
+  vz: number,
+): boolean {
+  const bId = getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy, vz);
+  if (bId === BLOCK_IDS.AIR) return false;
+  const tr = getBlockTrait(bId);
+  return tr ? tr.isSolid : true;
+}
+
+/**
+ * Exact 3-neighbor voxel Ambient Occlusion (side1, side2, corner) using the padded 18³ buffer!
+ */
+function sampleCornerAOPadded(
+  world: HalfVoxelWorld,
+  baseVx: number,
+  baseVy: number,
+  baseVz: number,
   vx: number,
   vy: number,
   vz: number,
@@ -702,12 +763,12 @@ function sampleCornerAO(
   const vdy = face.tangentV[1] * sv;
   const vdz = face.tangentV[2] * sv;
 
-  const side1 = isOpaqueForCulling(world, nx + udx, ny + udy, nz + udz) ? 1 : 0;
-  const side2 = isOpaqueForCulling(world, nx + vdx, ny + vdy, nz + vdz) ? 1 : 0;
+  const side1 = isOpaquePadded(world, baseVx, baseVy, baseVz, nx + udx, ny + udy, nz + udz) ? 1 : 0;
+  const side2 = isOpaquePadded(world, baseVx, baseVy, baseVz, nx + vdx, ny + vdy, nz + vdz) ? 1 : 0;
   const diag =
     side1 && side2
       ? 1
-      : isOpaqueForCulling(world, nx + udx + vdx, ny + udy + vdy, nz + udz + vdz)
+      : isOpaquePadded(world, baseVx, baseVy, baseVz, nx + udx + vdx, ny + udy + vdy, nz + udz + vdz)
         ? 1
         : 0;
 
@@ -823,46 +884,42 @@ export function getTerrainBlendPriority(blockId: number): number {
 const _blendIds = new Int32Array(8);
 const _blendCounts = new Int32Array(8);
 
-function computeTerrainBlendForFace(
+function computeTerrainBlendForFacePadded(
   world: HalfVoxelWorld,
+  baseVx: number,
+  baseVy: number,
+  baseVz: number,
   vx: number,
   vy: number,
   vz: number,
   selfBlockId: number,
   face: FaceDef,
-): { nbTileId: number; weights: [number, number, number, number] } | null {
-  if (!world.isNaturalTerrainBlock(selfBlockId)) return null;
+): number {
+  if (!world.isNaturalTerrainBlock(selfBlockId)) return -1;
   const selfPrio = getTerrainBlendPriority(selfBlockId);
 
-  const sampleSurfaceBlock = (x: number, y: number, z: number): number => {
-    const b0 = world.getBlock(x, y, z);
-    if (world.isNaturalTerrainBlock(b0)) return b0;
-    return BLOCK_IDS.AIR;
-  };
-
-  // Sample strictly coplanar 8 horizontal neighbors at exact elevation vy (prevents vertical cliff/slab bleed!)
   let bestBlock: number = BLOCK_IDS.AIR;
   let bestScore = -1;
   let used = 0;
   for (let oz = -1; oz <= 1; oz++) {
     for (let ox = -1; ox <= 1; ox++) {
       if (ox === 0 && oz === 0) continue;
-      const nb = sampleSurfaceBlock(vx + ox, vy, vz + oz);
-      if (nb === BLOCK_IDS.AIR || nb === selfBlockId) continue;
-      const nbPrio = getTerrainBlendPriority(nb);
+      const b0 = getPaddedBlock(world, baseVx, baseVy, baseVz, vx + ox, vy, vz + oz);
+      if (b0 === BLOCK_IDS.AIR || b0 === selfBlockId || !world.isNaturalTerrainBlock(b0)) continue;
+      const nbPrio = getTerrainBlendPriority(b0);
       // Strict one-way priority dominance eliminates seam fighting and inverted borders
       if (nbPrio <= selfPrio) continue;
       const w = ox === 0 || oz === 0 ? 2 : 1;
       let slot = -1;
       for (let i = 0; i < used; i++) {
-        if (_blendIds[i] === nb) {
+        if (_blendIds[i] === b0) {
           slot = i;
           break;
         }
       }
       if (slot === -1) {
         slot = used++;
-        _blendIds[slot] = nb;
+        _blendIds[slot] = b0;
         _blendCounts[slot] = w;
       } else {
         _blendCounts[slot] += w;
@@ -870,26 +927,25 @@ function computeTerrainBlendForFace(
       const score = nbPrio * 16 + _blendCounts[slot];
       if (score > bestScore) {
         bestScore = score;
-        bestBlock = nb;
+        bestBlock = b0;
       }
     }
   }
-  if (bestBlock === BLOCK_IDS.AIR) return null;
+  if (bestBlock === BLOCK_IDS.AIR) return -1;
   const nbTrait = getBlockTrait(bestBlock);
-  if (!nbTrait) return null;
+  if (!nbTrait) return -1;
 
-  const weights: [number, number, number, number] = [0, 0, 0, 0];
   for (let c = 0; c < 4; c++) {
     const corner = face.corners[c];
     const sx = corner[0] === 0 ? -1 : 1;
     const sz = corner[2] === 0 ? -1 : 1;
-    const n1 = sampleSurfaceBlock(vx + sx, vy, vz) === bestBlock ? 1 : 0;
-    const n2 = sampleSurfaceBlock(vx, vy, vz + sz) === bestBlock ? 1 : 0;
-    const n3 = sampleSurfaceBlock(vx + sx, vy, vz + sz) === bestBlock ? 1 : 0;
+    const n1 = getPaddedBlock(world, baseVx, baseVy, baseVz, vx + sx, vy, vz) === bestBlock ? 1 : 0;
+    const n2 = getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy, vz + sz) === bestBlock ? 1 : 0;
+    const n3 = getPaddedBlock(world, baseVx, baseVy, baseVz, vx + sx, vy, vz + sz) === bestBlock ? 1 : 0;
     const hits = n1 + n2 + n3;
-    weights[c] = hits === 0 ? 0 : hits === 1 ? 0.34 : hits === 2 ? 0.52 : 0.68;
+    _blendWeights[c] = hits === 0 ? 0 : hits === 1 ? 0.34 : hits === 2 ? 0.52 : 0.68;
   }
-  return { nbTileId: nbTrait.wytexTileId, weights };
+  return nbTrait.wytexTileId;
 }
 
 export interface SubchunkGeometries {
@@ -919,21 +975,96 @@ export function buildSubchunkGeometry(
   const baseVy = sc.cy * SUBCHUNK_SIZE;
   const baseVz = sc.cz * SUBCHUNK_SIZE;
 
+  // Populate 18×18×18 flat Uint16Array cache once per subchunk so all neighbor culling, AO, blend & water checks are zero-Map-lookup
+  _paddedBlocks.fill(BLOCK_IDS.AIR);
+  let scHasNaturalTerrain = false;
+  if (sc.isHomogeneous()) {
+    const u = sc.uniformBlockId;
+    if (u !== BLOCK_IDS.AIR) {
+      if (world.isNaturalTerrainBlock(u)) scHasNaturalTerrain = true;
+      for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
+        const pyOff = (ly + 1) * PAD_PLANE + 1;
+        for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
+          const rowOff = pyOff + (lz + 1) * PAD_DIM;
+          _paddedBlocks.fill(u, rowOff, rowOff + SUBCHUNK_SIZE);
+        }
+      }
+    }
+  } else {
+    const pal = sc.palette;
+    const indices = sc.localIndices!;
+    for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
+      const pyOff = (ly + 1) * PAD_PLANE + 1;
+      const lyIdx = ly << 8;
+      for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
+        const pOff = pyOff + (lz + 1) * PAD_DIM;
+        const lzIdx = lyIdx | (lz << 4);
+        for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
+          const b = pal[indices[lzIdx | lx]] ?? BLOCK_IDS.AIR;
+          _paddedBlocks[pOff + lx] = b;
+          if (!scHasNaturalTerrain && b !== BLOCK_IDS.AIR && world.isNaturalTerrainBlock(b)) {
+            scHasNaturalTerrain = true;
+          }
+        }
+      }
+    }
+  }
+
+  let belowHasNonAir = false;
+  for (let oy = -1; oy <= 1; oy++) {
+    const ncy = sc.cy + oy;
+    if (ncy < 0 || ncy >= CHUNKS_Y) continue;
+    const lyStart = oy === -1 ? -1 : oy === 0 ? 0 : 16;
+    const lyEnd = oy === -1 ? -1 : oy === 0 ? 15 : 16;
+    for (let oz = -1; oz <= 1; oz++) {
+      const lzStart = oz === -1 ? -1 : oz === 0 ? 0 : 16;
+      const lzEnd = oz === -1 ? -1 : oz === 0 ? 15 : 16;
+      for (let ox = -1; ox <= 1; ox++) {
+        if (ox === 0 && oy === 0 && oz === 0) continue;
+        const nbSc = world.getSubchunk(sc.cx + ox, ncy, sc.cz + oz);
+        if (!nbSc) continue;
+        if (nbSc.isHomogeneous() && nbSc.uniformBlockId === BLOCK_IDS.AIR) continue;
+        if (ox === 0 && oy === -1 && oz === 0) belowHasNonAir = true;
+        const lxStart = ox === -1 ? -1 : ox === 0 ? 0 : 16;
+        const lxEnd = ox === -1 ? -1 : ox === 0 ? 15 : 16;
+        for (let ly = lyStart; ly <= lyEnd; ly++) {
+          const nly = ((ly % 16) + 16) % 16;
+          const pyOff = (ly + 1) * PAD_PLANE;
+          for (let lz = lzStart; lz <= lzEnd; lz++) {
+            const nlz = ((lz % 16) + 16) % 16;
+            const pOff = pyOff + (lz + 1) * PAD_DIM;
+            for (let lx = lxStart; lx <= lxEnd; lx++) {
+              const nlx = ((lx % 16) + 16) % 16;
+              _paddedBlocks[pOff + (lx + 1)] = nbSc.getBlock(nlx, nly, nlz);
+            }
+          }
+        }
+      }
+    }
+  }
+  const canHaveTerrainSlabs = scHasNaturalTerrain || belowHasNonAir;
+
   const uStep = 1 / ATLAS_COLS;
   const vStep = 1 / ATLAS_ROWS;
   const pad = 0.002;
 
   for (let ly = 0; ly < SUBCHUNK_SIZE; ly++) {
     const vy = baseVy + ly;
+    const pyOff = (ly + 1) * PAD_PLANE;
+    const belowYOff = ly * PAD_PLANE;
     for (let lz = 0; lz < SUBCHUNK_SIZE; lz++) {
       const vz = baseVz + lz;
+      const pzOff = (lz + 1) * PAD_DIM;
+      const rowOff = pyOff + pzOff + 1;
       for (let lx = 0; lx < SUBCHUNK_SIZE; lx++) {
         const vx = baseVx + lx;
-        const blockId = sc.getBlock(lx, ly, lz);
+        const blockId = _paddedBlocks[rowOff + lx];
 
-        // 0. Dynamic 0.25m Half-Height Terrain Slabs bridging natural hill & slope transitions!
+        // 0. Dynamic 0.25m Half-Height Terrain Slabs (skip entirely if neither this subchunk nor the one below has non-air ground)
         if (blockId === BLOCK_IDS.AIR) {
-          const belowLocal = ly > 0 ? sc.getBlock(lx, ly - 1, lz) : world.getBlock(vx, vy - 1, vz);
+          if (!canHaveTerrainSlabs) continue;
+          if (ly === 0 && !belowHasNonAir) continue;
+          const belowLocal = _paddedBlocks[belowYOff + pzOff + lx + 1];
           if (belowLocal === BLOCK_IDS.AIR || !world.isNaturalTerrainBlock(belowLocal)) continue;
           const slabId = world.getDynamicTerrainSlabBlock(vx, vy, vz);
           if (slabId === BLOCK_IDS.AIR) continue;
@@ -962,14 +1093,13 @@ export function buildSubchunkGeometry(
           const charDark = 1 - env.char * 0.72;
 
           // Emit top (+Y) and exposed half-height side faces (0, 2, 3, 4, 5)
-          const slabFaceIds = [0, 2, 3, 4, 5];
-          for (let fi = 0; fi < slabFaceIds.length; fi++) {
-            const fIdx = slabFaceIds[fi];
+          for (let fi = 0; fi < SLAB_FACE_IDS.length; fi++) {
+            const fIdx = SLAB_FACE_IDS[fi];
             const face = FACES[fIdx];
             if (fIdx !== 0) {
               const nbx = vx + face.dir[0];
               const nbz = vz + face.dir[2];
-              if (isOpaqueForCulling(world, nbx, vy, nbz)) continue;
+              if (isOpaquePadded(world, baseVx, baseVy, baseVz, nbx, vy, nbz)) continue;
               if (world.getDynamicTerrainSlabBlock(nbx, vy, nbz) !== BLOCK_IDS.AIR) continue;
             }
             const snowBlend =
@@ -979,9 +1109,10 @@ export function buildSubchunkGeometry(
             const cg = baseBright * (1 - snowBlend) + 0.97 * snowBlend;
             const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
 
-            const aoVals = [1, 1, 1, 1];
+            let ao0 = 1, ao1 = 1, ao2 = 1, ao3 = 1;
             // Restrict slab terrain blend strictly to top face with exact slab elevation vy (no cliff/side bleed!)
-            const slabBlend = fIdx === 0 ? computeTerrainBlendForFace(world, vx, vy, vz, slabId, face) : null;
+            const slabBlendTile =
+              fIdx === 0 ? computeTerrainBlendForFacePadded(world, baseVx, baseVy, baseVz, vx, vy, vz, slabId, face) : -1;
             for (let c = 0; c < 4; c++) {
               const corner = face.corners[c];
               solid.positions.push(
@@ -990,8 +1121,11 @@ export function buildSubchunkGeometry(
                 wz + corner[2] * VOXEL_SIZE,
               );
               solid.normals.push(face.dir[0], face.dir[1], face.dir[2]);
-              const ao = fIdx === 0 ? sampleCornerAO(world, vx, vy, vz, face, corner) : 0.88;
-              aoVals[c] = ao;
+              const ao = fIdx === 0 ? sampleCornerAOPadded(world, baseVx, baseVy, baseVz, vx, vy, vz, face, corner) : 0.88;
+              if (c === 0) ao0 = ao;
+              else if (c === 1) ao1 = ao;
+              else if (c === 2) ao2 = ao;
+              else ao3 = ao;
               solid.colors.push(cr * ao, cg * ao, cb * ao);
             }
             if (fIdx === 0) {
@@ -999,10 +1133,10 @@ export function buildSubchunkGeometry(
             } else {
               solid.uvs.push(su0, sv0, su1, sv0, su1, svMid, su0, svMid);
             }
-            if (slabBlend) {
+            if (slabBlendTile >= 0) {
               padBlendDefaults(solid);
-              const bCol = slabBlend.nbTileId % ATLAS_COLS;
-              const bRow = Math.floor(slabBlend.nbTileId / ATLAS_COLS);
+              const bCol = slabBlendTile % ATLAS_COLS;
+              const bRow = Math.floor(slabBlendTile / ATLAS_COLS);
               const safePad = pad + uStep * 0.04;
               const safePadV = pad + vStep * 0.04;
               const bu0 = bCol * uStep + safePad;
@@ -1010,15 +1144,15 @@ export function buildSubchunkGeometry(
               const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + safePadV;
               const bv1 = (ATLAS_ROWS - bRow) * vStep - safePadV;
               solid.blendUvs.push(bu0, bv0, bu1, bv0, bu1, bv1, bu0, bv1);
-              solid.blendWeights.push(slabBlend.weights[0], slabBlend.weights[1], slabBlend.weights[2], slabBlend.weights[3]);
+              solid.blendWeights.push(_blendWeights[0], _blendWeights[1], _blendWeights[2], _blendWeights[3]);
             }
-            if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
+            if (ao0 + ao2 > ao1 + ao3) {
               solid.indices.push(solid.vCount, solid.vCount + 1, solid.vCount + 2, solid.vCount, solid.vCount + 2, solid.vCount + 3);
             } else {
               solid.indices.push(solid.vCount + 1, solid.vCount + 2, solid.vCount + 3, solid.vCount + 1, solid.vCount + 3, solid.vCount);
             }
             solid.vCount += 4;
-            if (!slabBlend) padBlendDefaults(solid);
+            if (slabBlendTile < 0) padBlendDefaults(solid);
           }
           continue;
         }
@@ -1036,7 +1170,7 @@ export function buildSubchunkGeometry(
           const wz = vz * VOXEL_SIZE;
           const isSludge = Boolean(trait.isSludge);
           const isLiquidAt = (qx: number, qy: number, qz: number): boolean => {
-            const qId = world.getBlock(qx, qy, qz);
+            const qId = getPaddedBlock(world, baseVx, baseVy, baseVz, qx, qy, qz);
             const qTr = getBlockTrait(qId);
             if (qTr?.isLiquid) return true;
             return isWaterPermeableBlock(qId) && world.getWaterLevel(qx, qy, qz) > 0;
@@ -1069,7 +1203,7 @@ export function buildSubchunkGeometry(
                   const w = h >= 0.87 ? 8 : 1;
                   sum += h * w;
                   weight += w;
-                } else if (!world.isSolid(nx, vy, nz)) {
+                } else if (!isSolidPadded(world, baseVx, baseVy, baseVz, nx, vy, nz)) {
                   weight += 1;
                 }
               }
@@ -1084,11 +1218,11 @@ export function buildSubchunkGeometry(
           const y00 = sampleCornerTopY(0, 0);
 
           const nearBank =
-            world.isSolid(vx + 1, vy, vz) ||
-            world.isSolid(vx - 1, vy, vz) ||
-            world.isSolid(vx, vy, vz + 1) ||
-            world.isSolid(vx, vy, vz - 1);
-          const shallow = world.isSolid(vx, vy - 1, vz);
+            isSolidPadded(world, baseVx, baseVy, baseVz, vx + 1, vy, vz) ||
+            isSolidPadded(world, baseVx, baseVy, baseVz, vx - 1, vy, vz) ||
+            isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz + 1) ||
+            isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz - 1);
+          const shallow = isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy - 1, vz);
           const rCol = isSludge ? 0.36 : nearBank ? 0.42 : shallow ? 0.25 : 0.15;
           const gCol = isSludge ? 1.18 : nearBank ? 0.65 : shallow ? 0.50 : 0.37;
           const bCol = isSludge ? 0.26 : nearBank ? 0.74 : shallow ? 0.61 : 0.49;
@@ -1159,7 +1293,10 @@ export function buildSubchunkGeometry(
             [0, -1, wx + VOXEL_SIZE, wz, wx, wz, y10, y00, 0, -1],
           ];
           for (const [dx, dz, x0, z0, x1, z1, topY0, topY1, nx, nz] of sideDefs) {
-            if (!isLiquidAt(vx + dx, vy, vz + dz) && !isOpaqueForCulling(world, vx + dx, vy, vz + dz)) {
+            if (
+              !isLiquidAt(vx + dx, vy, vz + dz) &&
+              !isOpaquePadded(world, baseVx, baseVy, baseVz, vx + dx, vy, vz + dz)
+            ) {
               water.positions.push(x0, wyBot, z0, x1, wyBot, z1, x1, topY1, z1, x0, topY0, z0);
               water.uvs.push(
                 0, wyBot * uvScale,
@@ -1194,10 +1331,10 @@ export function buildSubchunkGeometry(
           const wx = vx * VOXEL_SIZE;
           const wy = vy * VOXEL_SIZE;
           const wz = vz * VOXEL_SIZE;
-          const solidN = world.isSolid(vx, vy, vz - 1);
-          const solidS = world.isSolid(vx, vy, vz + 1);
-          const solidW = world.isSolid(vx - 1, vy, vz);
-          const solidE = world.isSolid(vx + 1, vy, vz);
+          const solidN = isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz - 1);
+          const solidS = isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz + 1);
+          const solidW = isSolidPadded(world, baseVx, baseVy, baseVz, vx - 1, vy, vz);
+          const solidE = isSolidPadded(world, baseVx, baseVy, baseVz, vx + 1, vy, vz);
           const off = 0.05;
           let x0 = wx;
           let z0 = wz + VOXEL_SIZE * 0.5;
@@ -1323,10 +1460,18 @@ export function buildSubchunkGeometry(
             }
           } else {
             // Fallback: orient upper step toward adjacent higher solid or stair neighbor
-            const upN = world.isSolid(vx, vy, vz - 1) || world.isSolid(vx, vy + 1, vz - 1);
-            const upS = world.isSolid(vx, vy, vz + 1) || world.isSolid(vx, vy + 1, vz + 1);
-            const upW = world.isSolid(vx - 1, vy, vz) || world.isSolid(vx - 1, vy + 1, vz);
-            const upE = world.isSolid(vx + 1, vy, vz) || world.isSolid(vx + 1, vy + 1, vz);
+            const upN =
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz - 1) ||
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy + 1, vz - 1);
+            const upS =
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy, vz + 1) ||
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy + 1, vz + 1);
+            const upW =
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx - 1, vy, vz) ||
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx - 1, vy + 1, vz);
+            const upE =
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx + 1, vy, vz) ||
+              isSolidPadded(world, baseVx, baseVy, baseVz, vx + 1, vy + 1, vz);
             if (upN && !upS) {
               emitBox(wx, wy + half, wz, VOXEL_SIZE, half, half);
             } else if (upS && !upN) {
@@ -1424,8 +1569,8 @@ export function buildSubchunkGeometry(
 
         // 2c-ii. Real 3D Blocky Ground Rock Cluster (NO flat 2-sided X-quad plant texture!)
         if (blockId === BLOCK_IDS.GROUND_ROCK_NODE) {
-          if (vy <= 0 || !world.isSolid(vx, vy - 1, vz)) continue;
-          const underId = world.getBlock(vx, vy - 1, vz);
+          if (vy <= 0 || !isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy - 1, vz)) continue;
+          const underId = getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy - 1, vz);
           const rockTileId = underId === BLOCK_IDS.RED_DESERT_SAND || underId === BLOCK_IDS.RED_DESERT_SANDSTONE
             ? 1 // SANDSTONE
             : underId === BLOCK_IDS.CREEK_GRAVEL || underId === BLOCK_IDS.WET_BENTONITE_CLAY
@@ -1476,7 +1621,7 @@ export function buildSubchunkGeometry(
 
         // 2c-iii. Real 3D Blocky Fallen Sticks/Twigs under trees (NO flat X-quad plant texture!)
         if (blockId === BLOCK_IDS.FALLEN_BRANCH_NODE) {
-          if (vy <= 0 || !world.isSolid(vx, vy - 1, vz)) continue;
+          if (vy <= 0 || !isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy - 1, vz)) continue;
           const barkTile = 15; // WYTEX_TILES.LODGEPOLE_BARK
           const bCol = barkTile % ATLAS_COLS;
           const bRow = Math.floor(barkTile / ATLAS_COLS);
@@ -1538,7 +1683,7 @@ export function buildSubchunkGeometry(
           const requiresGround = Boolean(
             trait.isFoliage || trait.isPickupNode || trait.isCrop || trait.isBurntCrop || trait.isBerryBush,
           );
-          if (requiresGround && (vy <= 0 || !world.isSolid(vx, vy - 1, vz))) {
+          if (requiresGround && (vy <= 0 || !isSolidPadded(world, baseVx, baseVy, baseVz, vx, vy - 1, vz))) {
             continue;
           }
           const wx = vx * VOXEL_SIZE;
@@ -1628,8 +1773,8 @@ export function buildSubchunkGeometry(
             }
           };
           const conn = (dx: number, dz: number) => {
-            const nb = world.getBlock(vx + dx, vy, vz + dz);
-            return nb === BLOCK_IDS.WHITE_PICKET_FENCE || isOpaqueForCulling(world, vx + dx, vy, vz + dz);
+            const nb = getPaddedBlock(world, baseVx, baseVy, baseVz, vx + dx, vy, vz + dz);
+            return nb === BLOCK_IDS.WHITE_PICKET_FENCE || isBlockIdOpaqueForCulling(nb);
           };
           const nConn = conn(0, -1);
           const sConn = conn(0, 1);
@@ -1685,15 +1830,16 @@ export function buildSubchunkGeometry(
           const ny = vy + face.dir[1];
           const nz = vz + face.dir[2];
 
-          const nbId = world.getBlock(nx, ny, nz);
+          const nbId = getPaddedBlock(world, baseVx, baseVy, baseVz, nx, ny, nz);
+          const nbOpaque = ny < 0 ? true : isBlockIdOpaqueForCulling(nbId);
           if (isGlass) {
-            if (nbId === blockId || isOpaqueForCulling(world, nx, ny, nz)) continue;
+            if (nbId === blockId || nbOpaque) continue;
           } else if (isLeaf) {
-            if (isOpaqueForCulling(world, nx, ny, nz)) continue;
+            if (nbOpaque) continue;
             // Cull strictly interior faces between identical adjacent leaves so crowns stay crisp & fast!
             if (nbId === blockId) continue;
           } else {
-            if (isOpaqueForCulling(world, nx, ny, nz)) continue;
+            if (nbOpaque) continue;
           }
 
           const isTop = fIdx === 0;
@@ -1708,16 +1854,16 @@ export function buildSubchunkGeometry(
           const cb = baseBright * (1 - snowBlend) + 0.99 * snowBlend;
 
           // Only blend strictly coplanar top terrain faces (zero vertical cliff smearing or seam fighting!)
-          const solidBlend =
+          const solidBlendTile =
             target === solid &&
             fIdx === 0 &&
             world.isNaturalTerrainBlock(blockId)
-              ? computeTerrainBlendForFace(world, vx, vy, vz, blockId, face)
-              : null;
+              ? computeTerrainBlendForFacePadded(world, baseVx, baseVy, baseVz, vx, vy, vz, blockId, face)
+              : -1;
 
           if (target === solid) padBlendDefaults(solid);
 
-          const aos: [number, number, number, number] = [1, 1, 1, 1];
+          let ao0 = 1, ao1 = 1, ao2 = 1, ao3 = 1;
           for (let c = 0; c < 4; c++) {
             const corner = face.corners[c];
             target.positions.push(
@@ -1732,16 +1878,19 @@ export function buildSubchunkGeometry(
               target.normals.push(face.dir[0], face.dir[1], face.dir[2]);
             }
 
-            const ao = !isGlass && !isLeaf ? sampleCornerAO(world, vx, vy, vz, face, corner) : isLeaf ? 0.95 : 1.0;
-            aos[c] = ao;
+            const ao = !isGlass && !isLeaf ? sampleCornerAOPadded(world, baseVx, baseVy, baseVz, vx, vy, vz, face, corner) : isLeaf ? 0.95 : 1.0;
+            if (c === 0) ao0 = ao;
+            else if (c === 1) ao1 = ao;
+            else if (c === 2) ao2 = ao;
+            else ao3 = ao;
             target.colors.push(cr * ao, cg * ao, cb * ao);
           }
 
           target.uvs.push(u0, v0, u1, v0, u1, v1, u0, v1);
 
-          if (target === solid && solidBlend) {
-            const bCol = solidBlend.nbTileId % ATLAS_COLS;
-            const bRow = Math.floor(solidBlend.nbTileId / ATLAS_COLS);
+          if (target === solid && solidBlendTile >= 0) {
+            const bCol = solidBlendTile % ATLAS_COLS;
+            const bRow = Math.floor(solidBlendTile / ATLAS_COLS);
             // Extra interior half-texel safe pad prevents mipmap bleed from neighboring atlas tiles
             const safePad = pad + uStep * 0.04;
             const safePadV = pad + vStep * 0.04;
@@ -1750,28 +1899,28 @@ export function buildSubchunkGeometry(
             const bv0 = (ATLAS_ROWS - 1 - bRow) * vStep + safePadV;
             const bv1 = (ATLAS_ROWS - bRow) * vStep - safePadV;
             solid.blendUvs.push(bu0, bv0, bu1, bv0, bu1, bv1, bu0, bv1);
-            solid.blendWeights.push(solidBlend.weights[0], solidBlend.weights[1], solidBlend.weights[2], solidBlend.weights[3]);
+            solid.blendWeights.push(_blendWeights[0], _blendWeights[1], _blendWeights[2], _blendWeights[3]);
           }
 
           // Anisotropy-free AO diagonal triangulation
           const base = target.vCount;
-          if (aos[0] + aos[2] < aos[1] + aos[3]) {
+          if (ao0 + ao2 < ao1 + ao3) {
             target.indices.push(base + 1, base + 2, base + 3, base + 1, base + 3, base);
           } else {
             target.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
           }
           target.vCount += 4;
-          if (target === solid && !solidBlend) padBlendDefaults(solid);
+          if (target === solid && solidBlendTile < 0) padBlendDefaults(solid);
         }
 
         // 5. Crisp Blocky Outer Foliage Tufts only on outer canopy voxels (clean silhouette, zero inner clutter!)
         if (isLeaf) {
           const exposedAir =
-            world.getBlock(vx, vy + 1, vz) === BLOCK_IDS.AIR ||
-            world.getBlock(vx + 1, vy, vz) === BLOCK_IDS.AIR ||
-            world.getBlock(vx - 1, vy, vz) === BLOCK_IDS.AIR ||
-            world.getBlock(vx, vy, vz + 1) === BLOCK_IDS.AIR ||
-            world.getBlock(vx, vy, vz - 1) === BLOCK_IDS.AIR;
+            getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy + 1, vz) === BLOCK_IDS.AIR ||
+            getPaddedBlock(world, baseVx, baseVy, baseVz, vx + 1, vy, vz) === BLOCK_IDS.AIR ||
+            getPaddedBlock(world, baseVx, baseVy, baseVz, vx - 1, vy, vz) === BLOCK_IDS.AIR ||
+            getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy, vz + 1) === BLOCK_IDS.AIR ||
+            getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy, vz - 1) === BLOCK_IDS.AIR;
           if (exposedAir && ((vx * 7 + vy * 13 + vz * 19) & 3) === 0) {
             const wx = vx * VOXEL_SIZE;
             const wy = vy * VOXEL_SIZE;
@@ -1804,7 +1953,7 @@ export function buildSubchunkGeometry(
         if (
           world.isNaturalTerrainBlock(blockId) &&
           (blockId === BLOCK_IDS.HIGH_PLAINS_LOAM || blockId === BLOCK_IDS.MEADOW_SOD) &&
-          world.getBlock(vx, vy + 1, vz) === BLOCK_IDS.AIR &&
+          getPaddedBlock(world, baseVx, baseVy, baseVz, vx, vy + 1, vz) === BLOCK_IDS.AIR &&
           world.getDynamicTerrainSlabBlock(vx, vy + 1, vz) === BLOCK_IDS.AIR &&
           (((vx * 73 + vz * 151) & 7) === 0 || ((vx * 31 + vz * 97) & 11) === 0)
         ) {
@@ -2101,6 +2250,8 @@ export function buildLodFoliageAndStructures(
   treeStepVox: number,
   detailFraction: number,
   isColumnLoaded?: (cx: number, cz: number) => boolean,
+  isLandmarkLoaded?: (lm: LodStructureHint) => boolean,
+  includeInnerUnloaded = false,
 ): THREE.BufferGeometry | null {
   const acc = resetAccum(_scSolid);
   const uStep = 1 / ATLAS_COLS;
@@ -2204,10 +2355,25 @@ export function buildLodFoliageAndStructures(
   // 2. LOD Structures / Distant Landmark Silhouettes (barns, towns, watchtowers, cabins, silos, suburbs!)
   for (const lm of landmarks) {
     const dist = Math.hypot(lm.vx - centerVx, lm.vz - centerVz);
-    if (dist < innerRadiusVox || dist >= outerRadiusVox) continue;
-    const cx = Math.floor(lm.vx / SUBCHUNK_SIZE);
-    const cz = Math.floor(lm.vz / SUBCHUNK_SIZE);
-    if (isColumnLoaded && isColumnLoaded(cx, cz)) continue;
+    if (dist >= outerRadiusVox) continue;
+    if (dist < innerRadiusVox) {
+      // Innermost ring covers unloaded structures right at the streaming boundary so buildings NEVER pop out
+      if (!includeInnerUnloaded) continue;
+      if (isLandmarkLoaded && isLandmarkLoaded(lm)) continue;
+      if (!isLandmarkLoaded) {
+        const cx = Math.floor(lm.vx / SUBCHUNK_SIZE);
+        const cz = Math.floor(lm.vz / SUBCHUNK_SIZE);
+        if (isColumnLoaded && isColumnLoaded(cx, cz)) continue;
+      }
+    } else {
+      if (isLandmarkLoaded) {
+        if (isLandmarkLoaded(lm)) continue;
+      } else {
+        const cx = Math.floor(lm.vx / SUBCHUNK_SIZE);
+        const cz = Math.floor(lm.vz / SUBCHUNK_SIZE);
+        if (isColumnLoaded && isColumnLoaded(cx, cz)) continue;
+      }
+    }
 
     const wx = lm.vx * VOXEL_SIZE;
     const wy = (lm.vy + 1) * VOXEL_SIZE - 0.15;

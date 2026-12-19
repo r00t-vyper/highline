@@ -9,6 +9,7 @@
 
 import { CharacterBiometrics } from './character';
 import { ResourcePouch } from './crafting';
+import { createInitialEquippedGear, EquippedGearLoadout } from './gearRegistry';
 import { InventoryState } from './inventory';
 import { EquipablesState, SkillsState } from './progression';
 import { BiomeId, WeatherPreset } from './worldGen';
@@ -23,6 +24,8 @@ export interface SavedCharacterProfile {
   bio: CharacterBiometrics;
   skills: SkillsState;
   equipables: EquipablesState;
+  equippedGear?: EquippedGearLoadout;
+  outfitHex?: number;
   inventory: InventoryState;
   pouch: ResourcePouch;
   ownedWeaponCodes: string[];
@@ -84,6 +87,9 @@ export function loadCharacterProfiles(): SavedCharacterProfile[] {
   for (const p of list) {
     if (p.pouch && p.pouch.sticks === undefined) {
       p.pouch.sticks = 6;
+    }
+    if (!p.equippedGear) {
+      p.equippedGear = createInitialEquippedGear();
     }
   }
   return list;

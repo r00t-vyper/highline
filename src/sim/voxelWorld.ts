@@ -39,6 +39,24 @@ export function mod16(v: number): number {
   return ((v % 16) + 16) % 16;
 }
 
+const CHUNK_BIAS = 8388608; // 2^23: supports cx, cz in [-8,388,608 .. +8,388,607]
+const VOXEL_BIAS = 2097152; // 2^21: supports vx, vz in [-2,097,152 .. +2,097,151]
+
+/**
+ * Collision-free 52-bit packed integer subchunk key (safe integer for Map/Set hot paths).
+ * cy is clamped/masked to 0..15; cx and cz support ±8.38 million subchunks (±67 million meters).
+ */
+export function chunkId(cx: number, cy: number, cz: number): number {
+  return (cx + CHUNK_BIAS) * 268435456 + (cz + CHUNK_BIAS) * 16 + (cy & 0xf);
+}
+
+/**
+ * Collision-free 52-bit packed integer voxel coordinate key for O(1) emitter/facing lookups.
+ */
+export function packedVoxelKey(vx: number, vy: number, vz: number): number {
+  return (vx + VOXEL_BIAS) * 1073741824 + (vz + VOXEL_BIAS) * 256 + (vy & 0xff);
+}
+
 export function chunkKey(cx: number, cy: number, cz: number): string {
   return `${cx},${cy},${cz}`;
 }
@@ -90,6 +108,7 @@ export class VoxelSubchunk {
   readonly cx: number;
   readonly cy: number;
   readonly cz: number;
+  readonly id: number;
   readonly key: string;
 
   uniformBlockId: number = BLOCK_IDS.AIR;
@@ -106,6 +125,7 @@ export class VoxelSubchunk {
     this.cx = cx;
     this.cy = cy;
     this.cz = cz;
+    this.id = chunkId(cx, cy, cz);
     this.key = chunkKey(cx, cy, cz);
   }
 
@@ -245,18 +265,20 @@ export interface VoxelRaycastHit {
 
 export class HalfVoxelWorld {
   readonly sizeY = WORLD_VY;
-  // Sparse infinite subchunk store: "cx,cy,cz" -> VoxelSubchunk
-  readonly chunkMap = new Map<string, VoxelSubchunk>();
-  readonly dirtyKeys = new Set<string>();
+  // Sparse infinite subchunk store: packed 52-bit chunkId(cx,cy,cz) -> VoxelSubchunk
+  readonly chunkMap = new Map<number, VoxelSubchunk>();
+  readonly dirtyKeys = new Set<number>();
   // Tracks which 8m×8m columns (cx, cz) have been procedurally generated, player-edited, or pinned by stamped landmarks
   readonly generatedColumns = new Set<string>();
   readonly modifiedColumns = new Set<string>();
   readonly pinnedColumns = new Set<string>();
 
-  // Tracked special emitters & dynamic queues
-  readonly blockFacings = new Map<string, 0 | 1 | 2 | 3>(); // 0=N(-Z), 1=S(+Z), 2=E(+X), 3=W(-X)
+  // Tracked special emitters & dynamic queues (with O(1) packed-voxel index maps)
+  readonly blockFacings = new Map<number, 0 | 1 | 2 | 3>(); // 0=N(-Z), 1=S(+Z), 2=E(+X), 3=W(-X)
   readonly campfireVoxels: Array<{ vx: number; vy: number; vz: number }> = [];
+  private readonly campfireIndexMap = new Map<number, number>();
   readonly radiationSources: Array<{ vx: number; vy: number; vz: number; msvH: number }> = [];
+  private readonly radiationIndexMap = new Map<number, number>();
   readonly waterFlowQueue: Array<{ vx: number; vy: number; vz: number }> = [];
   readonly leafDecayQueue: Array<{ vx: number; vy: number; vz: number; timer: number }> = [];
   readonly berryRegrowQueue: Array<{ vx: number; vy: number; vz: number; timer: number }> = [];
@@ -265,11 +287,11 @@ export class HalfVoxelWorld {
   columnGenerator: ((cx: number, cz: number) => void) | null = null;
 
   setBlockFacing(vx: number, vy: number, vz: number, facing: 0 | 1 | 2 | 3): void {
-    this.blockFacings.set(`${vx},${vy},${vz}`, facing);
+    this.blockFacings.set(packedVoxelKey(vx, vy, vz), facing);
   }
 
   getBlockFacing(vx: number, vy: number, vz: number): 0 | 1 | 2 | 3 | undefined {
-    return this.blockFacings.get(`${vx},${vy},${vz}`);
+    return this.blockFacings.get(packedVoxelKey(vx, vy, vz));
   }
 
   inBounds(_vx: number, vy: number, _vz: number): boolean {
@@ -278,15 +300,15 @@ export class HalfVoxelWorld {
 
   getSubchunk(cx: number, cy: number, cz: number): VoxelSubchunk | undefined {
     if (cy < 0 || cy >= CHUNKS_Y) return undefined;
-    return this.chunkMap.get(chunkKey(cx, cy, cz));
+    return this.chunkMap.get(chunkId(cx, cy, cz));
   }
 
   getOrCreateSubchunk(cx: number, cy: number, cz: number): VoxelSubchunk {
-    const k = chunkKey(cx, cy, cz);
-    let sc = this.chunkMap.get(k);
+    const id = chunkId(cx, cy, cz);
+    let sc = this.chunkMap.get(id);
     if (!sc) {
       sc = new VoxelSubchunk(cx, cy, cz);
-      this.chunkMap.set(k, sc);
+      this.chunkMap.set(id, sc);
     }
     return sc;
   }
@@ -328,8 +350,8 @@ export class HalfVoxelWorld {
    * Unloads unmodified, unpinned columns beyond `unloadRadiusChunks` from (centerCx, centerCz),
    * returning the subchunk keys removed so the renderer can free their GPU buffers.
    */
-  evictDistantColumns(centerCx: number, centerCz: number, unloadRadiusChunks: number): string[] {
-    const removedKeys: string[] = [];
+  evictDistantColumns(centerCx: number, centerCz: number, unloadRadiusChunks: number): number[] {
+    const removedKeys: number[] = [];
     const maxDistSq = unloadRadiusChunks * unloadRadiusChunks;
     for (const ck of Array.from(this.generatedColumns)) {
       if (this.modifiedColumns.has(ck) || this.pinnedColumns.has(ck)) continue;
@@ -341,11 +363,11 @@ export class HalfVoxelWorld {
       if (dx * dx + dz * dz > maxDistSq) {
         this.generatedColumns.delete(ck);
         for (let cy = 0; cy < CHUNKS_Y; cy++) {
-          const k = chunkKey(cx, cy, cz);
-          if (this.chunkMap.delete(k)) {
-            removedKeys.push(k);
+          const id = chunkId(cx, cy, cz);
+          if (this.chunkMap.delete(id)) {
+            removedKeys.push(id);
           }
-          this.dirtyKeys.delete(k);
+          this.dirtyKeys.delete(id);
         }
       }
     }
@@ -354,7 +376,7 @@ export class HalfVoxelWorld {
 
   getBlock(vx: number, vy: number, vz: number): number {
     if (vy < 0 || vy >= this.sizeY) return BLOCK_IDS.AIR;
-    const sc = this.chunkMap.get(chunkKey(div16(vx), div16(vy), div16(vz)));
+    const sc = this.chunkMap.get(chunkId(div16(vx), div16(vy), div16(vz)));
     if (!sc) return BLOCK_IDS.AIR;
     return sc.getBlock(mod16(vx), mod16(vy), mod16(vz));
   }
@@ -379,11 +401,12 @@ export class HalfVoxelWorld {
     const changed = sc.setBlock(lx, ly, lz, blockId);
     if (!changed) return false;
 
-    this.blockFacings.delete(`${vx},${vy},${vz}`);
+    const vKey = packedVoxelKey(vx, vy, vz);
+    this.blockFacings.delete(vKey);
 
     if (markNeighbors) {
       this.modifiedColumns.add(colKey(cx, cz));
-      this.dirtyKeys.add(sc.key);
+      this.dirtyKeys.add(sc.id);
       if (lx === 0) this.markDirtyIfLoaded(cx - 1, cy, cz);
       if (lx === 15) this.markDirtyIfLoaded(cx + 1, cy, cz);
       if (ly === 0 && cy > 0) this.markDirtyIfLoaded(cx, cy - 1, cz);
@@ -397,12 +420,34 @@ export class HalfVoxelWorld {
       blockId === BLOCK_IDS.SMITHING_FORGE ||
       blockId === BLOCK_IDS.TORCH_POST
     ) {
-      if (!this.campfireVoxels.some((c) => c.vx === vx && c.vy === vy && c.vz === vz)) {
+      if (!this.campfireIndexMap.has(vKey)) {
+        this.campfireIndexMap.set(vKey, this.campfireVoxels.length);
         this.campfireVoxels.push({ vx, vy, vz });
       }
+      // Overwriting a radiation source removes it from active radiation sources
+      const oldRadIdx = this.radiationIndexMap.get(vKey);
+      if (oldRadIdx !== undefined) {
+        this.radiationIndexMap.delete(vKey);
+        const lastIdx = this.radiationSources.length - 1;
+        if (oldRadIdx !== lastIdx) {
+          const moved = this.radiationSources[lastIdx];
+          this.radiationSources[oldRadIdx] = moved;
+          this.radiationIndexMap.set(packedVoxelKey(moved.vx, moved.vy, moved.vz), oldRadIdx);
+        }
+        this.radiationSources.pop();
+      }
     } else {
-      const idx = this.campfireVoxels.findIndex((c) => c.vx === vx && c.vy === vy && c.vz === vz);
-      if (idx >= 0) this.campfireVoxels.splice(idx, 1);
+      const cfIdx = this.campfireIndexMap.get(vKey);
+      if (cfIdx !== undefined) {
+        this.campfireIndexMap.delete(vKey);
+        const lastIdx = this.campfireVoxels.length - 1;
+        if (cfIdx !== lastIdx) {
+          const moved = this.campfireVoxels[lastIdx];
+          this.campfireVoxels[cfIdx] = moved;
+          this.campfireIndexMap.set(packedVoxelKey(moved.vx, moved.vy, moved.vz), cfIdx);
+        }
+        this.campfireVoxels.pop();
+      }
 
       if (
         blockId === BLOCK_IDS.ROLL_FRONT_URANIUM_ORE ||
@@ -410,27 +455,44 @@ export class HalfVoxelWorld {
         blockId === BLOCK_IDS.NUCLEAR_SLUDGE
       ) {
         const msvH = blockId === BLOCK_IDS.URANIUM_WASTE_DRUM ? 22.0 : blockId === BLOCK_IDS.NUCLEAR_SLUDGE ? 16.0 : 14.5;
-        if (!this.radiationSources.some((r) => r.vx === vx && r.vy === vy && r.vz === vz)) {
+        const radIdx = this.radiationIndexMap.get(vKey);
+        if (radIdx === undefined) {
+          this.radiationIndexMap.set(vKey, this.radiationSources.length);
           this.radiationSources.push({ vx, vy, vz, msvH });
+        } else {
+          this.radiationSources[radIdx].msvH = msvH;
         }
-      } else if (blockId === BLOCK_IDS.SNOWMELT_WATER) {
-        sc.setWaterLevel(lx, ly, lz, 7);
-        if (markNeighbors) this.waterFlowQueue.push({ vx, vy, vz });
       } else {
-        const hadWater = sc.waterLevel ? sc.getWaterLevel(lx, ly, lz) > 0 : false;
-        if (sc.waterLevel) sc.setWaterLevel(lx, ly, lz, 0);
-        if (markNeighbors && (blockId === BLOCK_IDS.AIR || hadWater)) {
-          const nDirs: ReadonlyArray<[number, number, number]> = [
-            [1, 0, 0],
-            [-1, 0, 0],
-            [0, 1, 0],
-            [0, -1, 0],
-            [0, 0, 1],
-            [0, 0, -1],
-          ];
-          for (const [dx, dy, dz] of nDirs) {
-            if (this.getBlock(vx + dx, vy + dy, vz + dz) === BLOCK_IDS.SNOWMELT_WATER) {
-              this.waterFlowQueue.push({ vx: vx + dx, vy: vy + dy, vz: vz + dz });
+        const radIdx = this.radiationIndexMap.get(vKey);
+        if (radIdx !== undefined) {
+          this.radiationIndexMap.delete(vKey);
+          const lastIdx = this.radiationSources.length - 1;
+          if (radIdx !== lastIdx) {
+            const moved = this.radiationSources[lastIdx];
+            this.radiationSources[radIdx] = moved;
+            this.radiationIndexMap.set(packedVoxelKey(moved.vx, moved.vy, moved.vz), radIdx);
+          }
+          this.radiationSources.pop();
+        }
+        if (blockId === BLOCK_IDS.SNOWMELT_WATER) {
+          sc.setWaterLevel(lx, ly, lz, 7);
+          if (markNeighbors) this.waterFlowQueue.push({ vx, vy, vz });
+        } else {
+          const hadWater = sc.waterLevel ? sc.getWaterLevel(lx, ly, lz) > 0 : false;
+          if (sc.waterLevel) sc.setWaterLevel(lx, ly, lz, 0);
+          if (markNeighbors && (blockId === BLOCK_IDS.AIR || hadWater)) {
+            const nDirs: ReadonlyArray<[number, number, number]> = [
+              [1, 0, 0],
+              [-1, 0, 0],
+              [0, 1, 0],
+              [0, -1, 0],
+              [0, 0, 1],
+              [0, 0, -1],
+            ];
+            for (const [dx, dy, dz] of nDirs) {
+              if (this.getBlock(vx + dx, vy + dy, vz + dz) === BLOCK_IDS.SNOWMELT_WATER) {
+                this.waterFlowQueue.push({ vx: vx + dx, vy: vy + dy, vz: vz + dz });
+              }
             }
           }
         }
@@ -441,7 +503,7 @@ export class HalfVoxelWorld {
 
   getWaterLevel(vx: number, vy: number, vz: number): number {
     if (vy < 0 || vy >= this.sizeY) return 0;
-    const sc = this.chunkMap.get(chunkKey(div16(vx), div16(vy), div16(vz)));
+    const sc = this.chunkMap.get(chunkId(div16(vx), div16(vy), div16(vz)));
     if (!sc) return 0;
     return sc.getWaterLevel(mod16(vx), mod16(vy), mod16(vz));
   }
@@ -461,7 +523,7 @@ export class HalfVoxelWorld {
         this.setBlock(vx, vy, vz, BLOCK_IDS.AIR, true);
       } else if (isWaterPermeableBlock(curB)) {
         sc.setWaterLevel(lx, ly, lz, 0);
-        this.dirtyKeys.add(sc.key);
+        this.dirtyKeys.add(sc.id);
         this.modifiedColumns.add(colKey(cx, cz));
         if (lx === 0) this.markDirtyIfLoaded(cx - 1, cy, cz);
         if (lx === 15) this.markDirtyIfLoaded(cx + 1, cy, cz);
@@ -475,7 +537,7 @@ export class HalfVoxelWorld {
       sc.setBlock(lx, ly, lz, BLOCK_IDS.SNOWMELT_WATER);
     }
     sc.setWaterLevel(lx, ly, lz, level);
-    this.dirtyKeys.add(sc.key);
+    this.dirtyKeys.add(sc.id);
     this.modifiedColumns.add(colKey(cx, cz));
     if (lx === 0) this.markDirtyIfLoaded(cx - 1, cy, cz);
     if (lx === 15) this.markDirtyIfLoaded(cx + 1, cy, cz);
@@ -485,31 +547,31 @@ export class HalfVoxelWorld {
 
   markDirty(cx: number, cy: number, cz: number): void {
     if (cy < 0 || cy >= CHUNKS_Y) return;
-    const sc = this.chunkMap.get(chunkKey(cx, cy, cz));
+    const sc = this.chunkMap.get(chunkId(cx, cy, cz));
     if (!sc) return;
     sc.dirty = true;
-    this.dirtyKeys.add(sc.key);
+    this.dirtyKeys.add(sc.id);
   }
 
   markDirtyIfLoaded(cx: number, cy: number, cz: number): void {
     if (cy < 0 || cy >= CHUNKS_Y) return;
-    const sc = this.chunkMap.get(chunkKey(cx, cy, cz));
+    const sc = this.chunkMap.get(chunkId(cx, cy, cz));
     if (sc) {
       sc.dirty = true;
-      this.dirtyKeys.add(sc.key);
+      this.dirtyKeys.add(sc.id);
     }
   }
 
   markAllDirty(): void {
     for (const sc of this.chunkMap.values()) {
       sc.dirty = true;
-      this.dirtyKeys.add(sc.key);
+      this.dirtyKeys.add(sc.id);
     }
   }
 
   getEnvPacked(vx: number, vy: number, vz: number): number {
     if (vy < 0 || vy >= this.sizeY) return DEFAULT_ENV_PACKED;
-    const sc = this.chunkMap.get(chunkKey(div16(vx), div16(vy), div16(vz)));
+    const sc = this.chunkMap.get(chunkId(div16(vx), div16(vy), div16(vz)));
     if (!sc) return DEFAULT_ENV_PACKED;
     return sc.getEnvPacked(mod16(vx), mod16(vy), mod16(vz));
   }
@@ -518,7 +580,7 @@ export class HalfVoxelWorld {
     if (vy < 0 || vy >= this.sizeY) return;
     const sc = this.getOrCreateSubchunk(div16(vx), div16(vy), div16(vz));
     sc.setEnvPacked(mod16(vx), mod16(vy), mod16(vz), packed);
-    this.dirtyKeys.add(sc.key);
+    this.dirtyKeys.add(sc.id);
   }
 
   /**
@@ -552,7 +614,7 @@ export class HalfVoxelWorld {
       return { broken: true, oldBlockId, poppedFoliage, collapsedLeaves, triggeredExplosion };
     }
     sc.setIntegrity(mod16(vx), mod16(vy), mod16(vz), nextHp / maxHp);
-    this.dirtyKeys.add(sc.key);
+    this.dirtyKeys.add(sc.id);
     this.modifiedColumns.add(colKey(div16(vx), div16(vz)));
     return { broken: false, oldBlockId, poppedFoliage: [], collapsedLeaves: 0, triggeredExplosion: false };
   }

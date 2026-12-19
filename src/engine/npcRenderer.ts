@@ -230,6 +230,11 @@ export class NpcSceneRenderer {
     return m;
   }
 
+  private trackMeshGeo(mesh: THREE.Mesh): THREE.Mesh {
+    this.createdGeos.push(mesh.geometry);
+    return mesh;
+  }
+
   private buildNode(npc: FrontierNpc): NpcVisualNode {
     const root = new THREE.Group();
     const idSeed = npc.id.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 17);
@@ -393,6 +398,9 @@ export class NpcSceneRenderer {
     questPip.visible = false;
     root.add(questPip);
 
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) this.createdGeos.push(obj.geometry);
+    });
     this.parentGroup.add(root);
     return { root, head, leftArm, rightArm, leftLeg, rightLeg, muzzleFlash, questPip };
   }
@@ -408,11 +416,20 @@ export class NpcSceneRenderer {
       }
       node.root.position.set(npc.x, npc.y, npc.z);
       const ext = npc as FrontierNpc & {
+        alive?: boolean;
         isAiming?: boolean;
         muzzleFlashTimer?: number;
         stridePhase?: number;
         moveSpeed?: number;
       };
+      if (ext.alive === false) {
+        node.root.position.set(npc.x, npc.y + 0.18, npc.z);
+        node.root.rotation.set(Math.PI * 0.48, npc.yaw, 0.12);
+        node.muzzleFlash.visible = false;
+        node.questPip.visible = false;
+        continue;
+      }
+      node.root.rotation.set(0, 0, 0);
       const dist = Math.hypot(playerX - npc.x, playerZ - npc.z);
       if (!ext.isAiming && dist < 8.5) {
         const lookYaw = Math.atan2(playerX - npc.x, playerZ - npc.z);

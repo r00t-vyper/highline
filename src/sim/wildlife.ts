@@ -953,7 +953,7 @@ export function stepWildlifeAndBirds(
         }
       }
 
-      // 3) Flee nearby roaming infected
+      // 3) Flee nearby roaming infected (17.5m heightened threat awareness)
       if (a.state !== 'flee') {
         for (let i = 0; i < infected.length; i++) {
           const inf = infected[i];
@@ -961,12 +961,12 @@ export function stepWildlifeAndBirds(
           const idx = a.x - inf.x;
           const idz = a.z - inf.z;
           const idist = Math.hypot(idx, idz);
-          if (idist < 10) {
+          if (idist < 17.5) {
             a.state = 'flee';
-            a.stateTimer = 4.5;
+            a.stateTimer = 5.2;
             const len = Math.max(0.1, idist);
-            a.targetX = a.x + (idx / len) * 22;
-            a.targetZ = a.z + (idz / len) * 22;
+            a.targetX = a.x + (idx / len) * 26;
+            a.targetZ = a.z + (idz / len) * 26;
             break;
           }
         }
@@ -1006,52 +1006,55 @@ export function stepWildlifeAndBirds(
         const baseYaw = Math.atan2(dx, dz);
         let moved = false;
         const steerOffsets = [0, 0.52, -0.52, 1.05, -1.05, 1.65, -1.65, 2.35, -2.35];
-        for (const off of steerOffsets) {
-          const tryYaw = baseYaw + off;
-          const stepX = Math.sin(tryYaw) * speed * dt;
-          const stepZ = Math.cos(tryYaw) * speed * dt;
-          const candX = a.x + stepX;
-          const candZ = a.z + stepZ;
-          world.ensureColumn(Math.floor(candX / (16 * VOXEL_SIZE)), Math.floor(candZ / (16 * VOXEL_SIZE)));
-          const floorY = world.getSupportFloorY(candX, a.y + 0.08, candZ, probeRad, maxStepUp);
-          const climb = floorY - a.y;
-          const drop = a.y - floorY;
+        for (let pass = 0; pass < 2 && !moved; pass++) {
+          for (const off of steerOffsets) {
+            const tryYaw = baseYaw + off;
+            const stepX = Math.sin(tryYaw) * speed * dt;
+            const stepZ = Math.cos(tryYaw) * speed * dt;
+            const candX = a.x + stepX;
+            const candZ = a.z + stepZ;
+            world.ensureColumn(Math.floor(candX / (16 * VOXEL_SIZE)), Math.floor(candZ / (16 * VOXEL_SIZE)));
+            const floorY = world.getSupportFloorY(candX, a.y + 0.08, candZ, probeRad, maxStepUp);
+            const climb = floorY - a.y;
+            const drop = a.y - floorY;
 
-          // Avoid walking casually into water unless fleeing
-          const fVx = Math.floor(candX / VOXEL_SIZE);
-          const fVy = Math.max(0, Math.floor((floorY - 0.05) / VOXEL_SIZE));
-          const fVz = Math.floor(candZ / VOXEL_SIZE);
-          if (a.state !== 'flee' && world.getBlock(fVx, fVy + 1, fVz) === BLOCK_IDS.SNOWMELT_WATER) continue;
+            // Pass 0 strictly avoids water (and cliffs) even when fleeing; Pass 1 only allows shallow water if cornered
+            const fVx = Math.floor(candX / VOXEL_SIZE);
+            const fVy = Math.max(0, Math.floor((floorY - 0.05) / VOXEL_SIZE));
+            const fVz = Math.floor(candZ / VOXEL_SIZE);
+            const inWater = world.getBlock(fVx, fVy + 1, fVz) === BLOCK_IDS.SNOWMELT_WATER;
+            if (inWater && (a.state !== 'flee' || pass === 0)) continue;
 
-          if (
-            climb <= maxStepUp &&
-            drop <= 3.6 &&
-            !world.collidesBox(candX, Math.max(a.y, floorY) + 0.04, candZ, Math.min(0.38, spec.bodyRadius * 0.85), spec.bodyHeight)
-          ) {
-            a.x = candX;
-            a.z = candZ;
-            if (floorY > a.y + 0.02) {
-              // Crisp climb over half-blocks, slopes, and full 1m blocks
-              a.y += (floorY - a.y) * Math.min(1, dt * 15);
-              a.vy = 0;
-            } else if (a.y > floorY + 0.06) {
-              // Smooth gravity drop down ledges/hills
-              a.vy = Math.max(-14, (a.vy ?? 0) - 18.0 * dt);
-              a.y = Math.max(floorY, a.y + a.vy * dt);
-              if (a.y <= floorY + 0.02) a.vy = 0;
-            } else {
-              a.y = floorY;
-              a.vy = 0;
+            if (
+              climb <= maxStepUp &&
+              drop <= 2.8 &&
+              !world.collidesBox(candX, Math.max(a.y, floorY) + 0.04, candZ, Math.min(0.38, spec.bodyRadius * 0.85), spec.bodyHeight)
+            ) {
+              a.x = candX;
+              a.z = candZ;
+              if (floorY > a.y + 0.02) {
+                // Crisp climb over half-blocks, slopes, and full 1m blocks
+                a.y += (floorY - a.y) * Math.min(1, dt * 15);
+                a.vy = 0;
+              } else if (a.y > floorY + 0.06) {
+                // Smooth gravity drop down ledges/hills
+                a.vy = Math.max(-14, (a.vy ?? 0) - 18.0 * dt);
+                a.y = Math.max(floorY, a.y + a.vy * dt);
+                if (a.y <= floorY + 0.02) a.vy = 0;
+              } else {
+                a.y = floorY;
+                a.vy = 0;
+              }
+              let dyaw = tryYaw - a.yaw;
+              while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+              while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+              a.yaw += dyaw * Math.min(1, dt * 8.5);
+              a.vx = stepX / Math.max(0.001, dt);
+              a.vz = stepZ / Math.max(0.001, dt);
+              a.stridePhase += speed * dt * 2.6;
+              moved = true;
+              break;
             }
-            let dyaw = tryYaw - a.yaw;
-            while (dyaw > Math.PI) dyaw -= Math.PI * 2;
-            while (dyaw < -Math.PI) dyaw += Math.PI * 2;
-            a.yaw += dyaw * Math.min(1, dt * 8.5);
-            a.vx = stepX / Math.max(0.001, dt);
-            a.vz = stepZ / Math.max(0.001, dt);
-            a.stridePhase += speed * dt * 2.6;
-            moved = true;
-            break;
           }
         }
         if (!moved) {

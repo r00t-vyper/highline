@@ -14,7 +14,7 @@ export const PerfOverlay: React.FC<PerfOverlayProps> = ({ stats }) => {
   return (
     <div
       data-testid="perf-overlay"
-      className="pointer-events-none fixed top-14 left-3 z-40 border border-[#3a434b] bg-[#0b1014]/88 px-3 py-2 font-mono text-[10px] leading-relaxed text-[#cfd6dc]"
+      className="pointer-events-none fixed top-24 left-3 z-40 border border-[#3a434b] bg-[#0b1014]/88 px-3 py-2 font-mono text-[10px] leading-relaxed text-[#cfd6dc]"
     >
       <div className="mb-1 flex items-center justify-between gap-6 border-b border-[#2b343c] pb-0.5 text-[9px] font-bold uppercase tracking-widest text-[#8d98a1]">
         <span>Perf [F3]</span>

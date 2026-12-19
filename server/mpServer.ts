@@ -302,7 +302,7 @@ export function attachMultiplayerServer(
       client.lastHeartbeatMs = Date.now();
     });
 
-    ws.on('message', (data) => {
+    ws.on('message', (data: string | Buffer | ArrayBuffer | Buffer[]) => {
       try {
         const now = Date.now();
         client.lastHeartbeatMs = now;
@@ -337,6 +337,7 @@ export function attachMultiplayerServer(
           client.state.name = sanitizePlayerName(msg.name);
           client.state.outfitHex = sanitizeOutfitHex(msg.outfitHex);
           client.state.playMode = msg.playMode === 'creative' ? 'creative' : config.playMode;
+          if (msg.gear) client.state.gear = msg.gear;
           client.joined = true;
 
           // Slight radial spawn offset so joining players don't stack inside each other
@@ -412,6 +413,7 @@ export function attachMultiplayerServer(
             client.state.heldItem = msg.heldItem;
             client.state.hp = msg.hp;
             client.state.alive = msg.alive;
+            if (msg.gear) client.state.gear = msg.gear;
             client.state.lastSeq = msg.seq;
 
             // Mirror into headless simulation CharacterState for multi-player AI

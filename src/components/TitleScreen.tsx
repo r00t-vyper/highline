@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Users,
@@ -49,6 +49,7 @@ export interface StartDeploymentConfig {
   worldSlotId: string | null; // null = New Valley
   characterName: string;
   worldName: string;
+  outfitHex?: number;
 }
 
 interface TitleScreenProps {
@@ -120,6 +121,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [worldSlotId, setWorldSlotId] = useState<string | null>(null);
   const [characterName, setCharacterName] = useState('Bush Pilot');
   const [worldName, setWorldName] = useState('Highline Basin');
+  const [soloOutfitHex, setSoloOutfitHex] = useState<number>(PLAYER_OUTFIT_COLORS[0].hex);
 
   // Multiplayer Lobby State (persisted profile + recent addresses)
   const [mpProfile, setMpProfile] = useState(() => loadMpProfile());
@@ -230,8 +232,24 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       worldSlotId,
       characterName: characterName.trim() || 'Bush Pilot',
       worldName: worldName.trim() || 'Highline Basin',
+      outfitHex: soloOutfitHex,
     });
   };
+
+  useEffect(() => {
+    if (view !== 'main') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        handleDeploy();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, playMode, difficulty, weatherPreset, startingBiome, characterProfileId, worldSlotId, characterName, worldName, soloOutfitHex]);
 
   return (
     <div className="fixed inset-0 z-30 flex flex-col items-center justify-center p-4 select-none">
@@ -266,39 +284,50 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="flex w-full max-w-xs flex-col gap-2.5 border border-[#49525a]/85 bg-[#101418]/92 p-5 shadow-2xl">
             <button
               type="button"
-              onClick={() => setView('singleplayer')}
-              className="group flex items-center justify-center gap-2.5 border border-[#d4a259] bg-[#2a2115] px-5 py-3.5 font-mono text-sm font-bold uppercase tracking-[0.2em] text-[#f8eedc] transition-colors hover:bg-[#3c2f1d] cursor-pointer"
+              data-start="true"
+              onClick={handleDeploy}
+              className="group flex items-center justify-center gap-2.5 border border-[#e3b469] bg-[#c88c3e] px-5 py-3.5 font-mono text-sm font-black uppercase tracking-[0.2em] text-[#111518] transition-colors hover:bg-[#dba150] cursor-pointer"
             >
-              <Play className="h-4 w-4 text-[#e3b366] transition-transform group-hover:translate-x-0.5" />
-              Singleplayer
+              <Play className="h-4 w-4 fill-current transition-transform group-hover:translate-x-0.5" />
+              Deploy Survival
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setView('singleplayer')}
+              className="flex items-center justify-center gap-2.5 border border-[#d4a259]/75 bg-[#2a2115] px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-[0.18em] text-[#f8eedc] transition-colors hover:bg-[#3c2f1d] cursor-pointer"
+            >
+              Custom Expedition
             </button>
 
             <button
               type="button"
               onClick={() => setView('multiplayer')}
-              className="flex items-center justify-center gap-2.5 border border-[#3a434b] bg-[#161c22] px-5 py-3 font-mono text-xs font-bold uppercase tracking-[0.2em] text-[#b4bec6] transition-colors hover:border-[#6a7782] hover:text-[#ece7dd] cursor-pointer"
+              className="flex items-center justify-center gap-2.5 border border-[#3a434b] bg-[#161c22] px-5 py-2.5 font-mono text-xs font-bold uppercase tracking-[0.2em] text-[#b4bec6] transition-colors hover:border-[#6a7782] hover:text-[#ece7dd] cursor-pointer"
             >
               <Users className="h-4 w-4 text-[#7c8c99]" />
               Multiplayer
             </button>
 
-            <button
-              type="button"
-              onClick={() => setView('settings')}
-              className="flex items-center justify-center gap-2.5 border border-[#3a434b] bg-[#161c22] px-5 py-3 font-mono text-xs font-bold uppercase tracking-[0.2em] text-[#d5dce2] transition-colors hover:border-[#d4a259] hover:text-white cursor-pointer"
-            >
-              <Settings className="h-4 w-4 text-[#c29755]" />
-              Settings
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setView('settings')}
+                className="flex items-center justify-center gap-1.5 border border-[#3a434b] bg-[#161c22] px-3 py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#d5dce2] transition-colors hover:border-[#d4a259] hover:text-white cursor-pointer"
+              >
+                <Settings className="h-3.5 w-3.5 text-[#c29755]" />
+                Settings
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setView('quit')}
-              className="flex items-center justify-center gap-2.5 border border-[#4a3230] bg-[#1d1414] px-5 py-3 font-mono text-xs font-bold uppercase tracking-[0.2em] text-[#d4a49f] transition-colors hover:border-[#a8554d] hover:bg-[#2a1b1a] hover:text-[#f5d0cc] cursor-pointer"
-            >
-              <Power className="h-4 w-4" />
-              Quit
-            </button>
+              <button
+                type="button"
+                onClick={() => setView('quit')}
+                className="flex items-center justify-center gap-1.5 border border-[#4a3230] bg-[#1d1414] px-3 py-2.5 font-mono text-[11px] font-bold uppercase tracking-wider text-[#d4a49f] transition-colors hover:border-[#a8554d] hover:bg-[#2a1b1a] hover:text-[#f5d0cc] cursor-pointer"
+              >
+                <Power className="h-3.5 w-3.5" />
+                Quit
+              </button>
+            </div>
           </div>
         )}
 
@@ -524,10 +553,38 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
 
+            {/* Outfit Dye Selector */}
+            <div className="mt-3 flex items-center justify-between gap-3 border border-[#2b333b] bg-[#141a20] px-3 py-2">
+              <span className="font-mono text-[10px] uppercase tracking-wider text-[#9ba6b0]">
+                Survivor Shirt Color
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {PLAYER_OUTFIT_COLORS.map((c) => {
+                  const active = soloOutfitHex === c.hex;
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      title={c.label}
+                      aria-label={`Survivor outfit ${c.label}`}
+                      onClick={() => setSoloOutfitHex(c.hex)}
+                      className={`h-5 w-5 border cursor-pointer ${
+                        active
+                          ? 'scale-110 border-[#f4e4bf] ring-1 ring-[#d4a259]'
+                          : 'border-[#252c33] hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: c.css }}
+                    />
+                  );
+                })}
+              </div>
+            </div>
+
             <button
               type="button"
+              data-start="true"
               onClick={handleDeploy}
-              className="mt-5 flex w-full items-center justify-center gap-2 border border-[#e3b469] bg-[#c88c3e] py-3 font-mono text-sm font-black uppercase tracking-[0.22em] text-[#111518] transition-colors hover:bg-[#dba050] cursor-pointer"
+              className="mt-4 flex w-full items-center justify-center gap-2 border border-[#e3b469] bg-[#c88c3e] py-3 font-mono text-sm font-black uppercase tracking-[0.22em] text-[#111518] transition-colors hover:bg-[#dba050] cursor-pointer"
             >
               <Play className="h-4 w-4 fill-current" />
               {characterProfileId || worldSlotId ? 'Resume Frontier Save' : 'Survive The Crash'}
@@ -927,30 +984,96 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 />
               </div>
 
+              {/* Graphics Preset */}
+              <div>
+                <div className="mb-1 text-[11px] text-[#a8b3bc]">Graphics Preset</div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['low', 'medium', 'high', 'ultra'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onUpdateSettings({ graphicsPreset: preset })}
+                      className={`border py-1.5 text-[10px] font-bold uppercase cursor-pointer ${
+                        (settings.graphicsPreset ?? 'high') === preset
+                          ? 'border-[#d4a259] bg-[#2a2216] text-[#f3dca8]'
+                          : 'border-[#39424b] bg-[#141a20] text-[#8d98a1] hover:border-[#626d77]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* HUD Scale & Opacity */}
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px]">
+                    <span className="text-[#a8b3bc]">HUD Scale</span>
+                    <span className="text-[#e2b368]">{Math.round((settings.hudScale ?? 1) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.8}
+                    max={1.25}
+                    step={0.05}
+                    value={settings.hudScale ?? 1}
+                    onChange={(e) => onUpdateSettings({ hudScale: Number(e.target.value) })}
+                    className="w-full accent-[#d4a259]"
+                  />
+                </div>
+                <div>
+                  <div className="mb-1 flex justify-between text-[11px]">
+                    <span className="text-[#a8b3bc]">HUD Opacity</span>
+                    <span className="text-[#e2b368]">{Math.round((settings.hudOpacity ?? 0.92) * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.35}
+                    max={1.0}
+                    step={0.05}
+                    value={settings.hudOpacity ?? 0.92}
+                    onChange={(e) => onUpdateSettings({ hudOpacity: Number(e.target.value) })}
+                    className="w-full accent-[#d4a259]"
+                  />
+                </div>
+              </div>
+
               {/* Toggles */}
-              <div className="grid grid-cols-2 gap-2 pt-1">
+              <div className="grid grid-cols-3 gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ shadowsEnabled: !settings.shadowsEnabled })}
-                  className={`border px-3 py-2 text-[10px] font-bold uppercase cursor-pointer ${
+                  className={`border px-2 py-2 text-[10px] font-bold uppercase cursor-pointer ${
                     settings.shadowsEnabled
                       ? 'border-[#7ba372] bg-[#1e2d1f] text-[#daf0d6]'
                       : 'border-[#39424b] bg-[#141a20] text-[#8d98a1]'
                   }`}
                 >
-                  Sun Shadows: {settings.shadowsEnabled ? 'ON' : 'OFF'}
+                  Shadows: {settings.shadowsEnabled ? 'ON' : 'OFF'}
                 </button>
                 <button
                   type="button"
                   onClick={() => onUpdateSettings({ normalDofEnabled: !settings.normalDofEnabled })}
-                  className={`flex items-center justify-center gap-1 border px-3 py-2 text-[10px] font-bold uppercase cursor-pointer ${
+                  className={`flex items-center justify-center gap-1 border px-2 py-2 text-[10px] font-bold uppercase cursor-pointer ${
                     settings.normalDofEnabled
                       ? 'border-[#d4a259] bg-[#2a2216] text-[#f4dfb0]'
                       : 'border-[#39424b] bg-[#141a20] text-[#8d98a1]'
                   }`}
                 >
                   <Eye className="h-3 w-3" />
-                  Normal DOF: {settings.normalDofEnabled ? 'ON' : 'OFF'}
+                  DOF: {settings.normalDofEnabled ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onUpdateSettings({ autoHideVitals: !settings.autoHideVitals })}
+                  className={`border px-2 py-2 text-[10px] font-bold uppercase cursor-pointer ${
+                    settings.autoHideVitals
+                      ? 'border-[#d4a259] bg-[#2a2216] text-[#f4dfb0]'
+                      : 'border-[#39424b] bg-[#141a20] text-[#8d98a1]'
+                  }`}
+                >
+                  Auto Vitals: {settings.autoHideVitals ? 'ON' : 'OFF'}
                 </button>
               </div>
             </div>
@@ -975,6 +1098,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </button>
           </div>
         )}
+      </div>
+
+      <div className="pointer-events-none fixed bottom-3 left-1/2 -translate-x-1/2 whitespace-nowrap font-mono text-[10px] uppercase tracking-[0.18em] text-[#b4bec6]/80 hud-text-shadow">
+        WASD Move · Space Jump · Tab Kit · F1 HUD · F3 Stats · Enter Deploy
       </div>
     </div>
   );

@@ -510,6 +510,23 @@ export class InfectedSceneRenderer {
       }
 
       const horizVel = Math.hypot(inf.vx, inf.vz);
+      if (inf.state === 'eat') {
+        const chew = Math.sin(p * 1.6);
+        node.pelvis.position.y = 0.44;
+        node.pelvis.rotation.set(0, 0, 0);
+        node.torsoPivot.rotation.set(0.78 + chew * 0.08, 0, 0);
+        node.neckPivot.rotation.set(0.45 + chew * 0.22, Math.sin(p * 0.9) * 0.12, 0);
+        node.leftHip.rotation.x = -0.82;
+        node.rightHip.rotation.x = -0.78;
+        node.leftKnee.rotation.x = 1.42;
+        node.rightKnee.rotation.x = 1.38;
+        node.leftShoulder.rotation.x = -0.92 + chew * 0.16;
+        node.rightShoulder.rotation.x = -0.88 - chew * 0.16;
+        node.leftElbow.rotation.x = -0.75;
+        node.rightElbow.rotation.x = -0.78;
+        continue;
+      }
+
       const isChasing = inf.state === 'chase';
       const amp = Math.min(1.0, horizVel / 1.8);
 

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BlockPickerModal } from './components/BlockPickerModal';
-import { FieldKitDrawer } from './components/FieldKitDrawer';
+import { EquipmentModal } from './components/EquipmentModal';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { LootContainerModal } from './components/LootContainerModal';
 import { PerfOverlay } from './components/PerfOverlay';
@@ -106,6 +106,12 @@ export default function App() {
     engineRef.current?.setExternalModalOpen(activeOverlay !== 'none');
   }, [activeOverlay]);
 
+  // Mirror game state onto document.body.dataset.state for shell consistency & testability
+  useEffect(() => {
+    const mode = hud?.mode ?? 'title';
+    document.body.dataset.state = mode === 'dead' ? 'gameover' : mode;
+  }, [hud?.mode]);
+
   const toggleOverlay = useCallback((target: Exclude<OverlayKind, 'none'>) => {
     setActiveOverlay((prev) => (prev === target ? 'none' : target));
   }, []);
@@ -192,6 +198,20 @@ export default function App() {
     setMuted(engine.isMuted());
   }, []);
 
+  const handleToggleMap = useCallback(() => toggleOverlay('map'), [toggleOverlay]);
+  const handleToggleNotepad = useCallback(() => toggleOverlay('notepad'), [toggleOverlay]);
+  const handleToggleDrawer = useCallback(() => toggleOverlay('drawer'), [toggleOverlay]);
+  const handleToggleBlockPicker = useCallback(() => toggleOverlay('blocks'), [toggleOverlay]);
+  const handleToggleLight = useCallback(() => {
+    engineRef.current?.toggleLight();
+  }, []);
+  const handlePause = useCallback(() => {
+    engineRef.current?.pauseGame();
+  }, []);
+  const handleSelectHotbarIndex = useCallback((idx: number) => {
+    engineRef.current?.selectHotbarIndex(idx);
+  }, []);
+
   const wytexArchive = engineRef.current?.getWytexArchive() ?? null;
   const tilePreviews = useMemo(() => engineRef.current?.getTilePreviews() ?? [], [hud?.mode]);
   const inspectedNote = hud?.mode === 'playing' ? engineRef.current?.getInspectedNote() ?? null : null;
@@ -208,13 +228,16 @@ export default function App() {
       : undefined;
 
   return (
-    <main className="relative h-screen w-screen overflow-hidden bg-[#0c1014] select-none">
+    <main
+      data-low-fx={settings.graphicsPreset === 'low' ? 'true' : 'false'}
+      className="relative h-screen w-screen overflow-hidden bg-[#0c1014] select-none"
+    >
       {/* Three.js First-Person / Orbital Canvas */}
       <div
         ref={canvasMountRef}
         data-testid="highline-canvas-mount"
         style={viewportFilter ? { filter: viewportFilter } : undefined}
-        className="fixed inset-0 h-full w-full transition-[filter] duration-300"
+        className={viewportFilter ? 'fixed inset-0 h-full w-full transition-[filter] duration-300' : 'fixed inset-0 h-full w-full'}
       />
 
       {/* Peripheral DOF / Psilocybin edge softness ring (never uses backdrop-blur over WebGL) */}
@@ -264,15 +287,15 @@ export default function App() {
           settings={settings}
           muted={muted}
           tilePreviews={tilePreviews}
-          onToggleMap={() => toggleOverlay('map')}
-          onToggleNotepad={() => toggleOverlay('notepad')}
-          onToggleDrawer={() => toggleOverlay('drawer')}
-          onToggleBlockPicker={() => toggleOverlay('blocks')}
-          onToggleLight={() => engineRef.current?.toggleLight()}
+          onToggleMap={handleToggleMap}
+          onToggleNotepad={handleToggleNotepad}
+          onToggleDrawer={handleToggleDrawer}
+          onToggleBlockPicker={handleToggleBlockPicker}
+          onToggleLight={handleToggleLight}
           onToggleFullscreen={handleToggleFullscreen}
           onToggleMute={handleToggleMute}
-          onPause={() => engineRef.current?.pauseGame()}
-          onSelectHotbarIndex={(idx) => engineRef.current?.selectHotbarIndex(idx)}
+          onPause={handlePause}
+          onSelectHotbarIndex={handleSelectHotbarIndex}
         />
       )}
 
@@ -319,15 +342,21 @@ export default function App() {
         />
       )}
 
-      {/* Field Kit Drawer: Backpack / Skills / Workbench Crafting / Health / Catalog [Tab] */}
+      {/* Equipment & Field Kit Modal: 3D Preview / 12 Gear Slots / Backpack / Skills / Craft / Vitals / 2K DB [Tab] / [I] */}
       {hud && hud.mode === 'playing' && activeOverlay === 'drawer' && (
-        <FieldKitDrawer
+        <EquipmentModal
           hud={hud}
           wytexArchive={wytexArchive}
           tilePreviews={tilePreviews}
           onCraft={(recipeId) => engineRef.current?.craftRecipeById(recipeId)}
           onUseInventorySlot={(idx) => engineRef.current?.useInventorySlot(idx)}
           onDropInventorySlot={(idx) => engineRef.current?.dropInventorySlot(idx)}
+          onEquipGear={(idx, targetSlot) => engineRef.current?.equipInventoryGearSlot(idx, targetSlot)}
+          onUnequipGear={(paneSlot, targetInvIdx) =>
+            engineRef.current?.unequipGearPaneSlot(paneSlot, targetInvIdx)
+          }
+          onMoveInventorySlot={(fromIdx, toIdx) => engineRef.current?.moveInventorySlot(fromIdx, toIdx)}
+          onSelectOutfitHex={(hex) => engineRef.current?.setPlayerOutfitHex(hex)}
           onSaveCharacter={handleSaveCharacter}
           onSaveWorld={handleSaveWorld}
           onClose={closeOverlayAndResume}
@@ -416,7 +445,10 @@ export default function App() {
       <PerfOverlay stats={perfStats} />
 
       {/* Staged Progress Loading Screen */}
-      <LoadingOverlay loading={loading} />
+      <LoadingOverlay
+        loading={loading}
+        onCancel={() => engineRef.current?.cancelLoadingToTitle()}
+      />
     </main>
   );
 }

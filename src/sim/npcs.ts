@@ -59,6 +59,10 @@ export interface FrontierNpc {
   isAiming: boolean;
   fireCooldown: number;
   muzzleFlashTimer: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  hitFlashTimer: number;
 }
 
 export interface PlantGuideEntry {
@@ -354,6 +358,10 @@ export function spawnFrontierTownNpcs(
       isAiming: false,
       fireCooldown: 0.4,
       muzzleFlashTimer: 0,
+      hp: 120,
+      maxHp: 120,
+      alive: true,
+      hitFlashTimer: 0,
     };
   });
 }
@@ -404,6 +412,12 @@ export function stepTownNpcsCombat(
   };
 
   for (const npc of npcs) {
+    if (npc.hitFlashTimer > 0) npc.hitFlashTimer = Math.max(0, npc.hitFlashTimer - dt);
+    if (!npc.alive) {
+      npc.moveSpeed = 0;
+      npc.isAiming = false;
+      continue;
+    }
     if (npc.muzzleFlashTimer > 0) npc.muzzleFlashTimer = Math.max(0, npc.muzzleFlashTimer - dt);
     if (npc.fireCooldown > 0) npc.fireCooldown = Math.max(0, npc.fireCooldown - dt);
 
@@ -454,6 +468,35 @@ export function stepTownNpcsCombat(
       const tx = threatKind === 'raider' ? targetRaider!.x : targetInf!.x;
       const ty = threatKind === 'raider' ? targetRaider!.y + 1.2 : targetInf!.y + (targetInf!.archetype === 'crawler' ? 0.35 : 1.2);
       const tz = threatKind === 'raider' ? targetRaider!.z : targetInf!.z;
+
+      // Kite / retreat safely away when wounded (<50% HP) or zombie/raider closes inside 5.0m!
+      const shouldRetreat = npc.hp < npc.maxHp * 0.5 || bestD < 5.0;
+      if (shouldRetreat) {
+        const streetBaseY = npc.streetY ?? npc.y;
+        const awayYaw = Math.atan2(npc.x - tx, npc.z - tz);
+        const retreatSpeed = 2.05;
+        const steerAngles = [0, 0.55, -0.55, 1.15, -1.15];
+        for (const off of steerAngles) {
+          const ang = awayYaw + off;
+          const nx = npc.x + Math.sin(ang) * retreatSpeed * dt;
+          const nz = npc.z + Math.cos(ang) * retreatSpeed * dt;
+          world.ensureColumn(Math.floor(nx / 8), Math.floor(nz / 8));
+          const floorY = world.getSupportFloorY(nx, npc.y + 0.06, nz, 0.26, 0.58);
+          if (
+            floorY - npc.y <= 0.58 &&
+            npc.y - floorY <= 1.8 &&
+            isWalkableTownSurface(nx, floorY, nz, streetBaseY) &&
+            !world.collidesBox(nx, Math.max(npc.y, floorY) + 0.03, nz, 0.28, 1.72)
+          ) {
+            npc.x = nx;
+            npc.z = nz;
+            npc.y = floorY;
+            npc.moveSpeed = retreatSpeed;
+            npc.stridePhase += retreatSpeed * dt * 2.5;
+            break;
+          }
+        }
+      }
 
       const aimYaw = Math.atan2(tx - npc.x, tz - npc.z);
       let dyaw = aimYaw - npc.yaw;

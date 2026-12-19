@@ -217,7 +217,40 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            <div>
+              <div className="mb-0.5 flex justify-between text-[10px]">
+                <span className="text-[#9aa6b0]">HUD Scale</span>
+                <span className="text-[#e3b469]">{Math.round((settings.hudScale ?? 1) * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.8}
+                max={1.25}
+                step={0.05}
+                value={settings.hudScale ?? 1}
+                onChange={(e) => onUpdateSettings({ hudScale: Number(e.target.value) })}
+                className="w-full accent-[#d4a259]"
+              />
+            </div>
+            <div>
+              <div className="mb-0.5 flex justify-between text-[10px]">
+                <span className="text-[#9aa6b0]">HUD Opacity</span>
+                <span className="text-[#e3b469]">{Math.round((settings.hudOpacity ?? 0.92) * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0.35}
+                max={1.0}
+                step={0.05}
+                value={settings.hudOpacity ?? 0.92}
+                onChange={(e) => onUpdateSettings({ hudOpacity: Number(e.target.value) })}
+                className="w-full accent-[#d4a259]"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => onUpdateSettings({ shadowsEnabled: !settings.shadowsEnabled })}
@@ -240,6 +273,17 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             >
               <Eye className="h-3 w-3" />
               DOF: {settings.normalDofEnabled ? 'ON' : 'OFF'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ autoHideVitals: !settings.autoHideVitals })}
+              className={`border py-1.5 text-[10px] font-bold uppercase cursor-pointer ${
+                settings.autoHideVitals
+                  ? 'border-[#d4a259] bg-[#2a2216] text-[#f3dca8]'
+                  : 'border-[#384149] bg-[#141a20] text-[#8d98a1]'
+              }`}
+            >
+              Auto Vitals: {settings.autoHideVitals ? 'ON' : 'OFF'}
             </button>
           </div>
         </div>
@@ -282,6 +326,7 @@ export const DeathModal: React.FC<DeathModalProps> = ({
       <div className="mt-6 flex flex-col gap-2.5">
         <button
           type="button"
+          data-start="true"
           onClick={onRespawn}
           className="flex items-center justify-center gap-2 border border-[#e3b469] bg-[#c88c3e] py-2.5 font-mono text-xs font-black uppercase tracking-[0.2em] text-[#111518] hover:bg-[#dba150] cursor-pointer"
         >

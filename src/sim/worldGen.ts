@@ -157,7 +157,7 @@ export interface GeneratedWyomingWorld {
     newLoot: WorldLootItem[];
     newContainers: WorldContainer[];
     newProps: WorldPropPlacement[];
-    evictedChunkKeys: string[];
+    evictedChunkKeys: number[];
   };
 }
 
@@ -643,7 +643,7 @@ export function getStructureFootprintBounds(kind: StructureSiteKind): {
 } {
   switch (kind) {
     case 'crash':
-      return { minX: -14, maxX: 14, minZ: -14, maxZ: 14 };
+      return { minX: -24, maxX: 18, minZ: -16, maxZ: 16 };
     case 'watchtower':
       return { minX: -9, maxX: 9, minZ: -9, maxZ: 9 };
     case 'ranch_farm':
@@ -699,7 +699,7 @@ export function isStructureFootprintDry(
   const maxX = vx + b.maxX + shoreBufferVx;
   const minZ = vz + b.minZ - shoreBufferVx;
   const maxZ = vz + b.maxZ + shoreBufferVx;
-  const step = 4;
+  const step = 2;
   if (!isDryTerrainPoint(vx, vz, seed)) return false;
   for (let z = minZ; z <= maxZ; z += step) {
     for (let x = minX; x <= maxX; x += step) {
@@ -1223,16 +1223,21 @@ export function generateWyomingWorld(
     }
   }
   reservedFootprints.push({
-    x0: crashClearVx - 18,
-    z0: crashClearVz - 18,
+    x0: crashClearVx - 24,
+    z0: crashClearVz - 16,
     x1: crashClearVx + 18,
-    z1: crashClearVz + 18,
+    z1: crashClearVz + 16,
     key: 'crash_clearing',
   });
 
   // Exact padded exclusion footprints for EVERY landmark (+7 voxel buffer so ZERO tree trunks or canopies EVER touch a house or float!)
   const isInsideAnyLandmarkClearZone = (vx: number, vz: number, extraPad = 0): boolean => {
-    if (Math.hypot(vx - crashClearVx, vz - crashClearVz) <= 22 + extraPad) {
+    if (
+      vx >= crashClearVx - 26 - extraPad &&
+      vx <= crashClearVx + 20 + extraPad &&
+      vz >= crashClearVz - 18 - extraPad &&
+      vz <= crashClearVz + 18 + extraPad
+    ) {
       return true;
     }
     const list = getNearbyLandmarks(vx, vz);
@@ -2349,8 +2354,8 @@ export function generateWyomingWorld(
         }
         placedLandmarks.add(lm.key);
         if (collides) continue;
-        // Defense-in-depth stamp-time dry check: never stamp a structure onto or over water!
-        if (!isStructureFootprintDry(lm.vx, lm.vz, lm.kind, effSeed, 0)) continue;
+        // Defense-in-depth stamp-time dry check: never stamp a structure onto or near water!
+        if (!isStructureFootprintDry(lm.vx, lm.vz, lm.kind, effSeed, STRUCTURE_SHORE_BUFFER_VX)) continue;
         reservedFootprints.push({ x0: fpX0, z0: fpZ0, x1: fpX1, z1: fpZ1, key: lm.key });
 
         // Pre-generate EVERY chunk column overlapping this landmark's true footprint + apron BEFORE stamping,

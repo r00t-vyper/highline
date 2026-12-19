@@ -50,3 +50,12 @@
 .highline-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(198, 134, 72, 0.6);
 }
+
+[data-low-fx="true"] *,
+[data-low-fx="true"] *::before,
+[data-low-fx="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+  box-shadow: none !important;
+}
+

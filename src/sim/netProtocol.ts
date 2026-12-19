@@ -6,6 +6,7 @@
  * unit tests, server, and Vite client all share a single source of truth.
  */
 
+import type { NetGearSignature } from './gearRegistry';
 import type { InventorySlotItem } from './inventory';
 import type { BiomeId, WeatherPreset } from './worldGen';
 import type { PlayMode, DifficultyMode } from './uiTypes';
@@ -77,13 +78,14 @@ export interface NetPlayerState {
   alive: boolean;
   sleeping: boolean;
   playMode: PlayMode;
+  gear?: NetGearSignature;
   lastSeq: number;
   pingMs: number;
 }
 
 export interface NetAiSnapshot {
-  id: number;
-  kind: 'infected' | 'raider';
+  id: number | string;
+  kind: 'infected' | 'raider' | 'wildlife' | 'npc';
   x: number;
   y: number;
   z: number;
@@ -91,6 +93,8 @@ export interface NetAiSnapshot {
   hp: number;
   alive: boolean;
   state: string;
+  species?: string;
+  hordeId?: number;
 }
 
 export interface NetProjectileEvent {
@@ -146,6 +150,7 @@ export type ClientNetMessage =
       name: string;
       outfitHex: number;
       playMode?: PlayMode;
+      gear?: NetGearSignature;
     }
   | {
       type: 'input';
@@ -163,6 +168,7 @@ export type ClientNetMessage =
       heldItem: string;
       hp: number;
       alive: boolean;
+      gear?: NetGearSignature;
     }
   | { type: 'ping'; clientTimeMs: number }
   | { type: 'voxel_edit'; vx: number; vy: number; vz: number; blockId: number }
@@ -280,6 +286,31 @@ export function sanitizeOutfitHex(raw: unknown): number {
 export function sanitizeChatText(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   return raw.replace(/[^\x20-\x7E]/g, '').trim().slice(0, 140);
+}
+
+export function sanitizeNetGearSignature(raw: unknown): NetGearSignature | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const src = raw as Record<string, unknown>;
+  const out: NetGearSignature = {};
+  const keys: Array<keyof NetGearSignature> = [
+    'head',
+    'face',
+    'vest',
+    'jacket',
+    'pants',
+    'boots',
+    'backpack',
+    'watch',
+  ];
+  let any = false;
+  for (const k of keys) {
+    const v = src[k];
+    if (typeof v === 'string' && v.length > 0 && v.length <= 36) {
+      out[k] = v.replace(/[^a-zA-Z0-9_]/g, '');
+      any = true;
+    }
+  }
+  return any ? out : undefined;
 }
 
 export function normalizeServerUrl(raw: string): string {
@@ -444,6 +475,7 @@ export function validateClientMessage(raw: string): ClientNetMessage | null {
         name: sanitizePlayerName(obj.name),
         outfitHex: sanitizeOutfitHex(obj.outfitHex),
         playMode: obj.playMode === 'creative' ? 'creative' : 'survival',
+        gear: sanitizeNetGearSignature(obj.gear),
       };
     case 'ping':
       return {
@@ -477,6 +509,7 @@ export function validateClientMessage(raw: string): ClientNetMessage | null {
         heldItem: typeof obj.heldItem === 'string' ? obj.heldItem.slice(0, 40) : 'empty_hand',
         hp: clampFinite(obj.hp, 0, 100, 100),
         alive: Boolean(obj.alive),
+        gear: sanitizeNetGearSignature(obj.gear),
       };
     }
     case 'voxel_edit':
@@ -597,6 +630,7 @@ export function quantizePlayerState(p: NetPlayerState): NetPlayerState {
     alive: p.alive,
     sleeping: p.sleeping,
     playMode: p.playMode,
+    ...(p.gear ? { gear: p.gear } : {}),
     lastSeq: p.lastSeq,
     pingMs: Math.round(p.pingMs),
   };

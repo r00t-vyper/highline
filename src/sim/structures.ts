@@ -84,20 +84,49 @@ export function stampPlaneCrashSite(ctx: StructureContext, cx: number, cz: numbe
   const { world } = ctx;
   const baseY = ctx.sampleHeight(cx, cz) + 1;
   const naturalGround = ctx.sampleSurfaceBlock ? ctx.sampleSurfaceBlock(cx, cz) : BLOCK_IDS.HIGH_PLAINS_LOAM;
-  ctx.levelPad(cx - 10, cz - 10, cx + 10, cz + 10, baseY, 16, naturalGround);
+  ctx.levelPad(cx - 12, cz - 10, cx + 10, cz + 10, baseY, 16, naturalGround);
 
-  // Scorched impact skid furrow leading into the wreckage
-  for (let i = -8; i <= 4; i++) {
-    for (let w = -2; w <= 2; w++) {
-      world.setBlock(cx + i, baseY - 1, cz + w, i > -2 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.PACKED_RANCH_DIRT, false);
+  // Carved impact skid trench along -X approach (snapped trees + scorched furrow into forward fuselage!)
+  for (let i = -18; i <= 5; i++) {
+    const halfW = i < -10 ? 2 : 3;
+    for (let w = -halfW; w <= halfW; w++) {
+      const distEdge = Math.abs(w);
+      if (distEdge <= 1 && i >= -16 && i <= 3) {
+        // Carved 1-voxel deep scorched trench floor
+        world.setBlock(cx + i, baseY - 1, cz + w, BLOCK_IDS.AIR, false);
+        world.setBlock(cx + i, baseY - 2, cz + w, i > -8 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.PACKED_RANCH_DIRT, false);
+      } else {
+        // Scorched banked rim & churned dirt
+        world.setBlock(
+          cx + i,
+          baseY - 1,
+          cz + w,
+          i > -6 && distEdge <= 2 ? BLOCK_IDS.CHARRED_DUFF : BLOCK_IDS.PACKED_RANCH_DIRT,
+          false,
+        );
+        world.setBlock(cx + i, baseY, cz + w, BLOCK_IDS.AIR, false);
+      }
     }
+  }
+  // Snapped pine stumps & fallen trunks flanking the crash approach
+  const snappedTrees: Array<[number, number, number]> = [
+    [-15, -4, 3],
+    [-12, 4, 2],
+    [-9, -5, 2],
+  ];
+  for (const [tx, tz, stumpH] of snappedTrees) {
+    for (let y = 0; y < stumpH; y++) {
+      world.setBlock(cx + tx, baseY + y, cz + tz, BLOCK_IDS.LODGEPOLE_LOG, false);
+    }
+    world.setBlock(cx + tx + 1, baseY, cz + tz + (tz < 0 ? 1 : -1), BLOCK_IDS.FALLEN_BRANCH_NODE, false);
   }
   // Survivor crash-site campfire placed cleanly OUTSIDE the plane fuselage & wings (~5.5m away!)
   world.setBlock(cx - 7, baseY, cz + 8, BLOCK_IDS.CAMPFIRE_HEARTH, false);
-  // Broken timber debris & loose rocks
+  // Broken timber debris, loose rocks & twisted wing impact clutter
   world.setBlock(cx - 5, baseY, cz + 5, BLOCK_IDS.FALLEN_BRANCH_NODE, false);
   world.setBlock(cx + 4, baseY, cz - 6, BLOCK_IDS.GROUND_ROCK_NODE, false);
   world.setBlock(cx - 7, baseY, cz - 4, BLOCK_IDS.RUBBLE_DEBRIS, false);
+  world.setBlock(cx - 11, baseY, cz + 2, BLOCK_IDS.RUBBLE_DEBRIS, false);
 
   const planeX = cx * VOXEL_SIZE;
   const planeY = baseY * VOXEL_SIZE;
@@ -108,6 +137,19 @@ export function stampPlaneCrashSite(ctx: StructureContext, cx: number, cz: numbe
   ctx.registerProp(makeProp('skeleton', planeX - 4.2, planeY, planeZ + 2.8, 0.8));
   ctx.registerProp(makeProp('skeleton', planeX + 3.6, planeY, planeZ - 3.6, 2.3));
   ctx.registerProp(makeProp('skeleton', planeX - 1.8, planeY, planeZ - 4.4, -1.1));
+
+  // Interactive cockpit black box & emergency kit right beside forward cockpit nose
+  ctx.registerContainer(
+    makeContainer(
+      'footlocker',
+      'HL-482 Cockpit Black Box & Flight Kit',
+      planeX + 2.6,
+      planeY,
+      planeZ + 1.5,
+      0.25,
+      'crash',
+    ),
+  );
 
   // 5 Crackable Luggage Containers with crash-tier survival starter gear
   const luggageOffsets: Array<[number, number, string]> = [

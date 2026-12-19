@@ -121,6 +121,9 @@ export interface CharacterInput {
   leanTarget: number; // -1, 0, +1
   stanceTarget: Stance;
   enduranceLevel?: number;
+  speedMult?: number;
+  staminaRegenMult?: number;
+  stealthMult?: number;
 }
 
 const GRAVITY = 20.5; // crisp HL2-style gravity paired with DayZ ~0.92m jump arc
@@ -338,7 +341,8 @@ export function stepCharacterPhysics(
   } else if (char.postSprintAccuracyTimer > 0) {
     char.postSprintAccuracyTimer = Math.max(0, char.postSprintAccuracyTimer - dt);
   }
-  const maxSpeed = baseSpeed * endMod.runSpeedMult * legPenalty * weightFactor * surfaceDrag * foliageDrag;
+  const gearSpeedMult = Math.max(0.75, Math.min(1.25, input.speedMult ?? 1.0));
+  const maxSpeed = baseSpeed * endMod.runSpeedMult * legPenalty * weightFactor * surfaceDrag * foliageDrag * gearSpeedMult;
 
   // Forward/right horizontal basis from yaw
   const sinY = Math.sin(char.yaw);
@@ -639,22 +643,24 @@ export function stepCharacterPhysics(
     }
   }
 
-  // True Stealth Visibility Index (0.12 = hidden crouched in tall grass/leaves, 1.0 = sprinting in open!)
+  // True Stealth Visibility Index (0.10 = hidden crouched in tall grass/leaves, 1.0 = sprinting in open!)
   const stanceVis = char.stance === 'prone' ? 0.34 : char.stance === 'crouch' ? 0.62 : 1.0;
   const motionVis = Math.min(0.28, (horizSpeed / 6.0) * 0.28);
   const foliageMult = 1 - maxCover * (char.stance === 'stand' ? 0.58 : 0.85);
-  const targetStealth = Math.max(0.12, Math.min(1.0, (stanceVis + motionVis) * foliageMult));
+  const gearStealthMult = Math.max(0.65, Math.min(1.15, input.stealthMult ?? 1.0));
+  const targetStealth = Math.max(0.10, Math.min(1.0, (stanceVis + motionVis) * foliageMult * gearStealthMult));
   char.stealthVisibility += (targetStealth - char.stealthVisibility) * (1 - Math.exp(-6.5 * dt));
 
-  // Stamina drain / recovery (Endurance + Painkillers modulate rate)
+  // Stamina drain / recovery (Endurance, Gear & Painkillers modulate rate)
   const painStamBoost = char.painkillerTimer > 0 ? 1.35 : 1.0;
+  const gearStamMult = Math.max(0.75, Math.min(1.4, input.staminaRegenMult ?? 1.0));
   if ((canSprint && horizSpeed > 2.5) || (char.isSwimming && horizSpeed > 1.8) || (char.onLadder && Math.abs(char.vy) > 0.5)) {
     char.bio.stamina = Math.max(
       0,
       char.bio.stamina - (10.5 + char.bio.carriedMassKg * 0.2) * endMod.sprintDrainMult * dt,
     );
   } else {
-    const recov = (horizSpeed < 0.5 ? 16.0 : 6.5) * painStamBoost;
+    const recov = (horizSpeed < 0.5 ? 16.0 : 6.5) * painStamBoost * gearStamMult;
     const bloodFactor = Math.max(0.35, char.bio.bloodMl / 5000);
     char.bio.stamina = Math.min(100, char.bio.stamina + recov * bloodFactor * dt);
   }
@@ -798,6 +804,7 @@ export function stepCharacterBiometrics(
   ambientRadMsvH: number,
   world: HalfVoxelWorld,
   dt: number,
+  gearResists?: { coldResist?: number; bleedResist?: number; radResist?: number },
 ): void {
   const bio = char.bio;
   if (!bio.alive) return;
@@ -834,11 +841,12 @@ export function stepCharacterBiometrics(
     bio.wetness = Math.max(0, bio.wetness - dryRate * dt);
   }
 
-  // Wind chill & thermal equilibrium (37.0°C target)
-  const localWind = underRoof ? climate.windSpeedMs * 0.12 : climate.windSpeedMs;
+  // Wind chill & thermal equilibrium (37.0°C target, cushioned by gear coldResist)
+  const coldResist = Math.max(0, Math.min(0.75, gearResists?.coldResist ?? 0));
+  const localWind = underRoof ? climate.windSpeedMs * 0.12 : climate.windSpeedMs * (1 - coldResist * 0.35);
   const windChillDrop = Math.max(0, (12 - climate.ambientTempC) * (localWind / 18) * 0.55);
   const effectiveAirC = climate.ambientTempC - windChillDrop + radiantWarmthC;
-  const effectiveClo = Math.max(0.25, bio.clothingClo * (1 - bio.wetness * 0.58));
+  const effectiveClo = Math.max(0.25, bio.clothingClo * (1 - bio.wetness * 0.58 * (1 - coldResist * 0.55)));
   const speed = Math.hypot(char.vx, char.vz);
   const metabolicHeat = 1.0 + speed * 0.16;
 
@@ -846,7 +854,8 @@ export function stepCharacterBiometrics(
   const thermalTarget = 37.0 + Math.max(-4.5, Math.min(0.8, (effectiveAirC - 16 + effectiveClo * 11.5 * metabolicHeat) * 0.065));
   bio.coreTempC += (thermalTarget - bio.coreTempC) * Math.min(1, dt * 0.045);
 
-  // Total bleeding across all 9 anatomical hit zones
+  // Total bleeding across all 9 anatomical hit zones (mitigated by gear bleedResist)
+  const bleedMult = Math.max(0.35, 1 - Math.max(0, Math.min(0.75, gearResists?.bleedResist ?? 0)));
   let totalBleed = 0;
   for (const z of Object.values(bio.zones)) {
     totalBleed += z.bleeding;
@@ -856,7 +865,7 @@ export function stepCharacterBiometrics(
     }
   }
   if (totalBleed > 0) {
-    bio.bloodMl = Math.max(0, bio.bloodMl - totalBleed * 42 * dt);
+    bio.bloodMl = Math.max(0, bio.bloodMl - totalBleed * bleedMult * 42 * dt);
   } else if (bio.hydration > 35 && bio.calories > 400) {
     bio.bloodMl = Math.min(5000, bio.bloodMl + 8.5 * dt);
   }
@@ -886,7 +895,8 @@ export function stepCharacterBiometrics(
   const sludgeRadBonus = sludgeBlock === BLOCK_IDS.NUCLEAR_SLUDGE ? 18.0 : 0;
 
   // Radiation accumulation (mSv/h -> mSv per second = /3600, scaled slightly for sandbox legibility)
-  const totalRad = ambientRadMsvH + sludgeRadBonus;
+  const radMult = Math.max(0.05, 1 - Math.max(0, Math.min(0.95, gearResists?.radResist ?? 0)));
+  const totalRad = ambientRadMsvH + sludgeRadBonus * radMult;
   bio.currentRadRateMsvH = totalRad;
   if (totalRad > 0.02) {
     bio.radiationMsv += (totalRad / 120) * dt;

@@ -1287,6 +1287,27 @@ export class HighlineAudio {
     osc.stop(now + 0.54);
   }
 
+  playZombieFeed(distanceM: number): void {
+    if (this.muted || !this.ctx || !this.noiseBuffer || distanceM > 28) return;
+    const atten = Math.max(0.08, 1 - distanceM / 28);
+    const now = this.ctx.currentTime;
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.crunchBuffer ?? this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(520 + Math.random() * 240, now);
+    bp.frequency.linearRampToValueAtTime(240, now + 0.28);
+    bp.Q.value = 1.9;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.095 * atten, now + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.3);
+    n.connect(bp).connect(g);
+    this.routeSfx(g, 0.52);
+    n.start(now);
+    n.stop(now + 0.32);
+  }
+
   /**
    * Distance-attenuated haunting Timber Wolf pack howl (dual-harmonic pitch contour).
    */

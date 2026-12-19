@@ -347,24 +347,53 @@ export class WorldPropsRenderer {
     };
 
     if (p.kind === 'crashed_plane') {
-      // Tilted nose-in bush plane fuselage + broken wings + tail stabilizer + cockpit glass
-      // All boxes use world-matched 32 texels/m UVs so the red stripe & aluminum rivets never stretch!
-      box(4.8, 1.35, 1.45, 0, 0.78, 0, this.mats.aluminum, 0, 0, -0.14);
-      box(4.6, 0.24, 1.5, 0, 0.84, 0, this.mats.planeStripe, 0, 0, -0.14);
-      box(1.3, 0.65, 1.28, 1.2, 1.32, 0, this.mats.glass, 0, 0, -0.2);
-      // Left & bent right wing
-      box(1.45, 0.16, 4.4, 0.4, 1.38, -2.5, this.mats.aluminum, 0.16, 0.1, -0.12);
-      box(1.45, 0.16, 3.6, 0.3, 0.65, 2.2, this.mats.aluminum, -0.34, -0.22, -0.1);
-      // Tail fin & snapped propeller hub
-      box(1.1, 1.4, 0.14, -2.1, 1.85, 0, this.mats.planeStripe, 0, 0, -0.22);
-      box(0.5, 0.5, 0.5, 2.45, 0.45, 0, this.mats.tire);
-      box(0.08, 1.5, 0.14, 2.72, 0.48, 0, this.mats.tire, 0.45, 0, 0);
+      // Detailed Split Bush-Plane Wreck (32 px/m pixel-art parity, torn forward cockpit + severed tail section)
+      root.userData.alwaysVisible = true;
+      const fwdHull = new THREE.Group();
+      fwdHull.position.set(0.55, 0.08, 0.04);
+      fwdHull.rotation.set(0.05, -0.06, -0.18);
+      // Forward cabin floor, armored nose cowl, fuselage cheeks & twin high-vis stripes
+      box(2.55, 0.22, 1.48, 0.1, 0.34, 0, this.mats.chassisDark, 0, 0, 0, fwdHull);
+      box(2.45, 0.96, 1.44, 0.05, 0.88, 0, this.mats.aluminum, 0, 0, 0, fwdHull);
+      box(2.48, 0.22, 1.48, 0.05, 0.84, 0, this.mats.planeStripe, 0, 0, 0, fwdHull);
+      // Exposed bush-pilot cockpit: cracked canopy mullions, dark instrument panel, yoke & torn bulkhead
+      box(0.28, 0.54, 1.24, 0.88, 1.32, 0, this.mats.chassisDark, 0, 0, 0, fwdHull);
+      box(0.08, 0.28, 0.22, 0.70, 1.28, 0.32, this.mats.chrome, 0, 0, -0.35, fwdHull);
+      box(0.95, 0.56, 1.28, 0.28, 1.54, 0, this.mats.glass, 0, 0, -0.08, fwdHull);
+      box(0.10, 0.62, 0.10, 0.74, 1.56, -0.60, this.mats.aluminum, 0, 0, -0.24, fwdHull);
+      box(0.10, 0.62, 0.10, 0.74, 1.56, 0.60, this.mats.aluminum, 0, 0, -0.24, fwdHull);
+      // Radial cowled piston engine nose + smoking embers + bent 3-blade prop
+      box(0.74, 0.92, 1.08, 1.58, 0.82, 0, this.mats.chassisDark, 0, 0, 0, fwdHull);
+      box(0.66, 0.28, 1.12, 1.62, 1.18, 0, this.mats.planeStripe, 0, 0, 0, fwdHull);
+      box(0.32, 0.14, 0.54, 1.66, 0.62, 0.12, this.mats.emberBed, 0, 0.18, 0, fwdHull);
+      box(0.26, 0.26, 0.26, 2.02, 0.80, 0, this.mats.chrome, 0, 0, 0, fwdHull);
+      box(0.07, 1.48, 0.13, 2.14, 0.76, 0, this.mats.chassisDark, 0.52, 0.08, 0.18, fwdHull);
+      box(0.07, 1.15, 0.13, 2.14, 0.72, 0, this.mats.chassisDark, -1.04, -0.06, -0.14, fwdHull);
+      // Left full swept wing (tilted high) + Torn right wing (tilted low into dirt)
+      box(1.52, 0.18, 4.45, -0.05, 1.38, -2.55, this.mats.aluminum, 0.18, 0.08, -0.05, fwdHull);
+      box(1.56, 0.06, 0.48, -0.05, 1.40, -4.35, this.mats.planeStripe, 0.18, 0.08, -0.05, fwdHull);
+      box(1.48, 0.18, 2.65, -0.15, 0.72, 1.85, this.mats.aluminum, -0.36, -0.24, 0.08, fwdHull);
+      // Torn outer right wingtip lying detached in grass beside wreck
+      box(1.32, 0.14, 1.68, 0.25, 0.14, 4.10, this.mats.aluminum, 0.08, -0.48, 0.12);
+      box(1.34, 0.06, 0.42, 0.25, 0.20, 4.65, this.mats.planeStripe, 0.08, -0.48, 0.12);
+      root.add(fwdHull);
+
+      // Severed Rear Fuselage & Tall Stabilizer Fin rotated at impact angle
+      const rearHull = new THREE.Group();
+      rearHull.position.set(-2.35, 0.04, -0.28);
+      rearHull.rotation.set(-0.04, 0.34, 0.11);
+      box(2.35, 1.05, 1.24, 0, 0.68, 0, this.mats.aluminum, 0, 0, 0, rearHull);
+      box(2.38, 0.20, 1.28, 0, 0.66, 0, this.mats.planeStripe, 0, 0, 0, rearHull);
+      box(1.12, 1.46, 0.14, -0.82, 1.64, 0, this.mats.planeStripe, 0, 0, -0.24, rearHull);
+      box(0.86, 0.12, 2.52, -0.85, 1.08, 0, this.mats.aluminum, 0, 0, 0.06, rearHull);
+      root.add(rearHull);
 
       this.hasCrashPlane = true;
-      this.smokeOrigin.set(p.x + 2.1, p.y + 0.9, p.z);
+      this.smokeOrigin.set(p.x + 2.15, p.y + 0.95, p.z + 0.1);
       if (this.smokeParticles.length === 0) {
+        const smGeo = this.getBoxGeo(0.42, 0.42, 0.42);
         for (let i = 0; i < 12; i++) {
-          const sm = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.42), this.mats.smoke);
+          const sm = new THREE.Mesh(smGeo, this.mats.smoke);
           sm.userData.phase = i / 12;
           this.group.add(sm);
           this.smokeParticles.push(sm);
@@ -391,7 +420,7 @@ export class WorldPropsRenderer {
         const mx = (x0 + x1) * 0.5;
         const my = (y0 + y1) * 0.5;
         const mz = (z0 + z1) * 0.5;
-        const geo = applyWorldBoxUVs(new THREE.BoxGeometry(thickX, thickY, len + 0.025), thickX, thickY, len + 0.025);
+        const geo = this.getBoxGeo(thickX, thickY, len + 0.025);
         const mesh = new THREE.Mesh(geo, mat);
         mesh.position.set(mx, my, mz);
         mesh.lookAt(x1, y1, z1);

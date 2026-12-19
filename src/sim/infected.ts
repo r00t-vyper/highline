@@ -446,7 +446,7 @@ export interface InfectedEntity {
   koTimer: number; // 0..0.55s KO topple transition before settling
   hitFlashTimer: number;
   staggerTimer: number;
-  state: 'idle' | 'investigate' | 'chase' | 'windup' | 'recover';
+  state: 'idle' | 'investigate' | 'chase' | 'windup' | 'recover' | 'eat';
   targetX: number;
   targetZ: number;
   alertTimer: number;
@@ -464,9 +464,14 @@ export interface InfectedEntity {
   lootGrid?: Array<InventorySlotItem | null>;
   isSubterranean?: boolean;
   baseMaxHp: number;
+  hordeId?: number;
+  eatTimer?: number;
+  eatTargetX?: number;
+  eatTargetZ?: number;
 }
 
 let nextInfectedId = 1;
+let nextHordeId = 1;
 
 function isNaturalGroundBlock(id: number): boolean {
   if (id === BLOCK_IDS.AIR || id === BLOCK_IDS.SNOWMELT_WATER) return false;
@@ -628,7 +633,7 @@ export function spawnWyomingInfected(
   hpMult = 1.0,
 ): InfectedEntity[] {
   const list: InfectedEntity[] = [];
-  const targetCount = 10; // Slightly denser frontier encounters while preserving a safe crash buffer
+  const targetCount = 12; // Slightly denser frontier encounters while preserving a safe crash buffer
 
   // Deterministic pseudo-random generator
   let s = (seed ^ 0x9e3779b9) >>> 0;
@@ -637,14 +642,34 @@ export function spawnWyomingInfected(
     return s / 4294967296;
   };
 
+  // Spawn 1 cohesive roaming 3-zombie mini-horde outside the 68m crash safe buffer
+  const hordeAng = rand() * Math.PI * 2;
+  const hordeDist = 78 + rand() * 24;
+  const hordeCenterX = spawnX + Math.cos(hordeAng) * hordeDist;
+  const hordeCenterZ = spawnZ + Math.sin(hordeAng) * hordeDist;
+  const hordeGroupId = nextHordeId++;
+  for (let m = 0; m < 3; m++) {
+    const ox = (m - 1) * 2.3 + (rand() - 0.5) * 1.4;
+    const oz = ((m % 2) - 0.5) * 2.4 + (rand() - 0.5) * 1.4;
+    const arch: InfectedArchetypeId = m === 0 ? 'ranch_heavy' : m === 1 ? 'shambler' : 'brisk_jogger';
+    const spot = findGroundedNpcSpot(world, hordeCenterX + ox, hordeCenterZ + oz, 0.3, 1.68, true);
+    if (spot && Math.hypot(spot.x - spawnX, spot.z - spawnZ) >= 66) {
+      const z = makeInfectedEntity(arch, spot.x, spot.y, spot.z, hordeAng + 0.6, hpMult, false);
+      z.hordeId = hordeGroupId;
+      z.homeX = hordeCenterX;
+      z.homeZ = hordeCenterZ;
+      list.push(z);
+    }
+  }
+
   for (let attempt = 0; attempt < 420 && list.length < targetCount; attempt++) {
     const angle = (list.length / targetCount) * Math.PI * 2 + (rand() - 0.5) * 0.65;
     const dist = 68 + rand() * 48; // Strictly outside 65m crash safe buffer with higher outer frontier density
     const candX = spawnX + Math.cos(angle) * dist;
     const candZ = spawnZ + Math.sin(angle) * dist;
 
-    // Enforce >= 21m spacing between infected so exploration feels tense & natural
-    if (list.some((other) => Math.hypot(other.x - candX, other.z - candZ) < 21)) continue;
+    // Enforce >= 18m spacing for solo roamers so exploration feels tense & natural
+    if (list.some((other) => Math.hypot(other.x - candX, other.z - candZ) < 18)) continue;
 
     const arch =
       list.length < SURFACE_INFECTED_ARCHETYPES.length
@@ -654,7 +679,7 @@ export function spawnWyomingInfected(
     const spot = findGroundedNpcSpot(world, candX, candZ, 0.3, height, true);
     if (!spot) continue;
     if (Math.hypot(spot.x - spawnX, spot.z - spawnZ) < 66) continue;
-    if (list.some((other) => Math.hypot(other.x - spot.x, other.z - spot.z) < 20.5)) continue;
+    if (list.some((other) => Math.hypot(other.x - spot.x, other.z - spot.z) < 18)) continue;
 
     // Face them naturally away/perpendicular to spawn on start so player can observe & use stealth!
     const awayYaw = Math.atan2(spot.x - spawnX, spot.z - spawnZ) + (rand() - 0.5) * 1.4;
@@ -718,7 +743,7 @@ export function maintainInfiniteInfected(
   world: HalfVoxelWorld,
   playerX: number,
   playerZ: number,
-  targetAlive = 11,
+  targetAlive = 14,
   hpMult = 1.0,
 ): void {
   // Despawn very distant surface zombies (preserve subterranean cave ghouls)
@@ -735,12 +760,39 @@ export function maintainInfiniteInfected(
   for (const inf of infectedList) if (inf.alive && !inf.isSubterranean) aliveCount++;
   if (aliveCount >= targetAlive) return;
 
+  // Periodically spawn a cohesive 3-4 zombie roaming mini-horde when room exists
+  if (targetAlive - aliveCount >= 3 && Math.random() < 0.45) {
+    const ang = Math.random() * Math.PI * 2;
+    const dist = 54 + Math.random() * 28;
+    const hcx = playerX + Math.cos(ang) * dist;
+    const hcz = playerZ + Math.sin(ang) * dist;
+    if (!infectedList.some((o) => Math.hypot(o.x - hcx, o.z - hcz) < 16)) {
+      const hordeGroupId = nextHordeId++;
+      const packSize = 3 + (Math.random() < 0.35 ? 1 : 0);
+      const hordeYaw = Math.random() * Math.PI * 2;
+      for (let m = 0; m < packSize && aliveCount < targetAlive; m++) {
+        const ox = (m - 1) * 2.2 + (Math.random() - 0.5) * 1.2;
+        const oz = ((m % 2) - 0.5) * 2.2 + (Math.random() - 0.5) * 1.2;
+        const arch = pickArchetypeForCoord(Math.floor((hcx + ox) / VOXEL_SIZE), Math.floor((hcz + oz) / VOXEL_SIZE), Math.random());
+        const spot = findGroundedNpcSpot(world, hcx + ox, hcz + oz, 0.34, arch === 'crawler' ? 0.55 : 1.68);
+        if (!spot) continue;
+        const z = makeInfectedEntity(arch, spot.x, spot.y, spot.z, hordeYaw, hpMult, false);
+        z.hordeId = hordeGroupId;
+        z.homeX = hcx;
+        z.homeZ = hcz;
+        infectedList.push(z);
+        aliveCount++;
+      }
+      if (aliveCount >= targetAlive) return;
+    }
+  }
+
   for (let attempt = 0; attempt < 8 && aliveCount < targetAlive; attempt++) {
     const ang = Math.random() * Math.PI * 2;
     const dist = 42 + Math.random() * 38;
     const cx = playerX + Math.cos(ang) * dist;
     const cz = playerZ + Math.sin(ang) * dist;
-    if (infectedList.some((o) => Math.hypot(o.x - cx, o.z - cz) < 18)) continue;
+    if (infectedList.some((o) => Math.hypot(o.x - cx, o.z - cz) < 16)) continue;
 
     const arch = pickArchetypeForCoord(Math.floor(cx / VOXEL_SIZE), Math.floor(cz / VOXEL_SIZE), Math.random());
     const height = arch === 'crawler' ? 0.55 : 1.68;
@@ -919,12 +971,29 @@ export interface InfectedFoeNpc {
   x: number;
   y: number;
   z: number;
+  hp?: number;
+  maxHp?: number;
+  alive?: boolean;
+  hitFlashTimer?: number;
+}
+
+export interface InfectedFoeWildlife {
+  id: number;
+  species: string;
+  x: number;
+  y: number;
+  z: number;
+  hp: number;
+  alive: boolean;
+  hitFlashTimer: number;
+  fallTimer: number;
+  state: string;
 }
 
 /**
  * Steps sensory perception (LOS, voxel-occluded sound, downwind blood scent),
  * biomechanical cold stiffness, wooden barricade breaching, attack telegraphing, crowd token pool,
- * and mutual combat against armed Raiders & Frontier Townsfolk!
+ * carcass feeding ('eat'), mini-horde cohesion, and combat against Raiders, Townsfolk NPCs, and Wildlife!
  */
 export function stepInfectedAI(
   infectedList: InfectedEntity[],
@@ -939,15 +1008,22 @@ export function stepInfectedAI(
   raiders: InfectedFoeRaider[] = [],
   npcs: InfectedFoeNpc[] = [],
   extraPlayers: CharacterState[] = [],
+  wildlife: InfectedFoeWildlife[] = [],
 ): {
   playerHit?: { zone: HitZoneId; damage: number; attackerLabel: string };
   raiderKilledId?: number;
+  wildlifeKilledId?: number;
+  npcKilledId?: string;
   telegraphTriggered: boolean;
+  eatingTriggered: boolean;
   woodBreached?: { vx: number; vy: number; vz: number };
 } {
   let playerHit: { zone: HitZoneId; damage: number; attackerLabel: string } | undefined;
   let raiderKilledId: number | undefined;
+  let wildlifeKilledId: number | undefined;
+  let npcKilledId: string | undefined;
   let telegraphTriggered = false;
+  let eatingTriggered = false;
   let woodBreached: { vx: number; vy: number; vz: number } | undefined;
 
   // Crowd attack token pool (max 3 simultaneous melee windups for fair readability)
@@ -992,7 +1068,33 @@ export function stepInfectedAI(
     const distP = Math.hypot(dxP, dzP);
     const pEyeY = activePlayer.y + activePlayer.eyeHeight;
 
-    // Find nearest living hostile non-player humanoid target (Raider or Frontier NPC)
+    // Handle active carcass-feeding state unless interrupted by close threat
+    if (inf.state === 'eat') {
+      inf.eatTimer = (inf.eatTimer ?? 0) - dt;
+      inf.vx = 0;
+      inf.vz = 0;
+      if (inf.eatTargetX !== undefined && inf.eatTargetZ !== undefined) {
+        const eyaw = Math.atan2(inf.eatTargetX - inf.x, inf.eatTargetZ - inf.z);
+        let dyaw = eyaw - inf.yaw;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        inf.yaw += dyaw * Math.min(1, dt * 6);
+      }
+      const interruptedByPlayer = playerVulnerable && activePlayer.bio.alive && distP < 5.5;
+      if (interruptedByPlayer || (inf.eatTimer ?? 0) <= 0) {
+        inf.eatTimer = 0;
+        inf.state = interruptedByPlayer ? 'chase' : 'idle';
+        if (interruptedByPlayer) {
+          inf.targetX = activePlayer.x;
+          inf.targetZ = activePlayer.z;
+          inf.alertTimer = 8.0;
+        }
+      } else {
+        continue;
+      }
+    }
+
+    // Find nearest living hostile non-player targets (Raider, Frontier NPC, or Wildlife prey)
     let nearestFoeRaider: InfectedFoeRaider | null = null;
     let nearestFoeDist = Infinity;
     for (const r of raiders) {
@@ -1006,18 +1108,37 @@ export function stepInfectedAI(
     let nearestNpc: InfectedFoeNpc | null = null;
     let nearestNpcDist = Infinity;
     for (const n of npcs) {
+      if (n.alive === false) continue;
       const d = Math.hypot(n.x - inf.x, n.z - inf.z);
       if (d < 18 && d < nearestNpcDist) {
         nearestNpcDist = d;
         nearestNpc = n;
       }
     }
+    let nearestWildlife: InfectedFoeWildlife | null = null;
+    let nearestWildDist = Infinity;
+    for (const w of wildlife) {
+      if (!w.alive) continue;
+      if (
+        w.species === 'giant_spider' ||
+        w.species === 'bark_scorpion' ||
+        w.species === 'darkling_beetle' ||
+        w.species === 'dragonfly'
+      ) {
+        continue;
+      }
+      const d = Math.hypot(w.x - inf.x, w.z - inf.z);
+      if (d < 16 && Math.abs(w.y - inf.y) < 4.0 && d < nearestWildDist) {
+        nearestWildDist = d;
+        nearestWildlife = w;
+      }
+    }
 
     // 1. Strictly Physical Sensory Perception (Directional FOV Vision Cone + Occluded Sound + Blood Scent)
     let perceived = false;
-    let chaseTargetKind: 'player' | 'raider' | 'npc' = 'player';
+    let chaseTargetKind: 'player' | 'raider' | 'npc' | 'wildlife' = 'player';
 
-    // Prioritize Raiders firing/fighting nearby or Town NPCs if closer than player
+    // Prioritize Raiders / NPCs if closer than player
     const infEyeY = inf.y + (inf.archetype === 'crawler' ? 0.36 : 1.55);
     if (nearestFoeRaider && (!playerVulnerable || nearestFoeDist < distP * 0.9 || distP > 26)) {
       const dxR = nearestFoeRaider.x - inf.x;
@@ -1031,7 +1152,7 @@ export function stepInfectedAI(
         inf.targetX = nearestFoeRaider.x;
         inf.targetZ = nearestFoeRaider.z;
         inf.alertTimer = 8.0;
-        inf.state = 'chase';
+        if (inf.state === 'idle' || inf.state === 'investigate') inf.state = 'chase';
       }
     }
 
@@ -1047,7 +1168,7 @@ export function stepInfectedAI(
         inf.targetX = nearestNpc.x;
         inf.targetZ = nearestNpc.z;
         inf.alertTimer = 6.5;
-        inf.state = 'chase';
+        if (inf.state === 'idle' || inf.state === 'investigate') inf.state = 'chase';
       }
     }
 
@@ -1093,13 +1214,16 @@ export function stepInfectedAI(
           inf.alertTimer = 8.5;
           if (inf.state === 'idle' || inf.state === 'investigate') {
             inf.state = 'chase';
-            // Subtle horde alert spread to nearby infected within 8.5m
+            // Cohesive horde & nearby peer alert spread
             for (const peer of infectedList) {
-              if (peer.alive && peer.id !== inf.id && peer.state === 'idle' && Math.hypot(peer.x - inf.x, peer.z - inf.z) < 8.5) {
-                peer.state = 'investigate';
+              if (!peer.alive || peer.id === inf.id || peer.state === 'eat') continue;
+              const sameHorde = inf.hordeId !== undefined && peer.hordeId === inf.hordeId;
+              const alertRange = sameHorde ? 16.5 : 8.5;
+              if (peer.state === 'idle' && Math.hypot(peer.x - inf.x, peer.z - inf.z) < alertRange) {
+                peer.state = sameHorde ? 'chase' : 'investigate';
                 peer.targetX = activePlayer.x;
                 peer.targetZ = activePlayer.z;
-                peer.alertTimer = Math.max(peer.alertTimer, 6.0);
+                peer.alertTimer = Math.max(peer.alertTimer, sameHorde ? 8.0 : 6.0);
               }
             }
           }
@@ -1142,6 +1266,16 @@ export function stepInfectedAI(
           }
         }
       }
+    }
+
+    // Hunt nearby wildlife prey if no hostile humanoid target was perceived
+    if (!perceived && nearestWildlife && (!playerVulnerable || distP > 14)) {
+      perceived = true;
+      chaseTargetKind = 'wildlife';
+      inf.targetX = nearestWildlife.x;
+      inf.targetZ = nearestWildlife.z;
+      inf.alertTimer = Math.max(inf.alertTimer, 4.5);
+      if (inf.state === 'idle' || inf.state === 'investigate') inf.state = 'chase';
     } else if (!perceived && !playerVulnerable) {
       // Creative mode: immediately drop any lingering player aggro
       if (inf.state === 'chase' || inf.state === 'windup' || inf.state === 'investigate') {
@@ -1157,13 +1291,28 @@ export function stepInfectedAI(
       }
     }
 
-    // 2. Attack Telegraph Windup -> Active Strike -> Recovery
+    // 2. Attack Telegraph Windup -> Active Strike -> Recovery (or Carcass Feeding 'eat')
     if (inf.state === 'windup') {
       inf.attackWindupTimer -= dt;
-      const strikeX = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.x : activePlayer.x;
-      const strikeZ = chaseTargetKind === 'raider' && nearestFoeRaider ? nearestFoeRaider.z : activePlayer.z;
+      const strikeX =
+        chaseTargetKind === 'raider' && nearestFoeRaider
+          ? nearestFoeRaider.x
+          : chaseTargetKind === 'npc' && nearestNpc
+            ? nearestNpc.x
+            : chaseTargetKind === 'wildlife' && nearestWildlife
+              ? nearestWildlife.x
+              : activePlayer.x;
+      const strikeZ =
+        chaseTargetKind === 'raider' && nearestFoeRaider
+          ? nearestFoeRaider.z
+          : chaseTargetKind === 'npc' && nearestNpc
+            ? nearestNpc.z
+            : chaseTargetKind === 'wildlife' && nearestWildlife
+              ? nearestWildlife.z
+              : activePlayer.z;
       inf.yaw = Math.atan2(strikeX - inf.x, strikeZ - inf.z);
       if (inf.attackWindupTimer <= 0) {
+        let enteredEat = false;
         if (nearestFoeRaider && Math.hypot(nearestFoeRaider.x - inf.x, nearestFoeRaider.z - inf.z) < 2.15) {
           nearestFoeRaider.hp = Math.max(0, nearestFoeRaider.hp - spec.meleeDamage);
           nearestFoeRaider.hitFlashTimer = 0.14;
@@ -1174,6 +1323,52 @@ export function stepInfectedAI(
             nearestFoeRaider.alive = false;
             nearestFoeRaider.koTimer = 0.01;
             raiderKilledId = nearestFoeRaider.id;
+            if (!playerVulnerable || distP > 6.5) {
+              inf.state = 'eat';
+              inf.eatTimer = 3.5;
+              inf.eatTargetX = nearestFoeRaider.x;
+              inf.eatTargetZ = nearestFoeRaider.z;
+              eatingTriggered = true;
+              enteredEat = true;
+            }
+          }
+        } else if (
+          nearestNpc &&
+          nearestNpc.alive !== false &&
+          Math.hypot(nearestNpc.x - inf.x, nearestNpc.z - inf.z) < 2.05
+        ) {
+          const prevHp = nearestNpc.hp ?? 120;
+          nearestNpc.hp = Math.max(0, prevHp - spec.meleeDamage);
+          nearestNpc.hitFlashTimer = 0.16;
+          if (nearestNpc.hp <= 0) {
+            nearestNpc.alive = false;
+            npcKilledId = nearestNpc.id;
+            if (!playerVulnerable || distP > 6.5) {
+              inf.state = 'eat';
+              inf.eatTimer = 3.6;
+              inf.eatTargetX = nearestNpc.x;
+              inf.eatTargetZ = nearestNpc.z;
+              eatingTriggered = true;
+              enteredEat = true;
+            }
+          }
+        } else if (
+          nearestWildlife &&
+          nearestWildlife.alive &&
+          Math.hypot(nearestWildlife.x - inf.x, nearestWildlife.z - inf.z) < 2.1
+        ) {
+          nearestWildlife.hp = Math.max(0, nearestWildlife.hp - spec.meleeDamage * 1.45);
+          nearestWildlife.hitFlashTimer = 0.16;
+          if (nearestWildlife.hp <= 0) {
+            nearestWildlife.alive = false;
+            nearestWildlife.fallTimer = 0;
+            wildlifeKilledId = nearestWildlife.id;
+            inf.state = 'eat';
+            inf.eatTimer = 3.8;
+            inf.eatTargetX = nearestWildlife.x;
+            inf.eatTargetZ = nearestWildlife.z;
+            eatingTriggered = true;
+            enteredEat = true;
           }
         } else if (playerVulnerable && distP < 1.95 && activePlayer.bio.alive) {
           const zones: HitZoneId[] =
@@ -1186,7 +1381,9 @@ export function stepInfectedAI(
           applyPlayerTrauma(activePlayer, hitZone, finalDmg, bleed, inf.archetype === 'ranch_heavy' ? 0.15 : 0);
           playerHit = { zone: hitZone, damage: finalDmg, attackerLabel: spec.label };
         }
-        inf.state = 'recover';
+        if (!enteredEat) {
+          inf.state = 'recover';
+        }
         inf.attackCooldown = 1.05;
         activeWindups = Math.max(0, activeWindups - 1);
       }
@@ -1206,11 +1403,23 @@ export function stepInfectedAI(
       continue;
     }
 
-    // Trigger telegraphed melee windup if in reach of Raider OR Player and token available
+    // Trigger telegraphed melee windup if in reach of Raider, NPC, Wildlife OR Player and token available
     const inRaiderReach = Boolean(
       nearestFoeRaider &&
       nearestFoeDist < 1.8 &&
       Math.abs(nearestFoeRaider.y - inf.y) < 1.5,
+    );
+    const inNpcReach = Boolean(
+      nearestNpc &&
+      nearestNpc.alive !== false &&
+      nearestNpcDist < 1.75 &&
+      Math.abs(nearestNpc.y - inf.y) < 1.5,
+    );
+    const inWildReach = Boolean(
+      nearestWildlife &&
+      nearestWildlife.alive &&
+      nearestWildDist < 1.85 &&
+      Math.abs(nearestWildlife.y - inf.y) < 1.5,
     );
     const inPlayerReach = Boolean(
       playerVulnerable &&
@@ -1218,7 +1427,12 @@ export function stepInfectedAI(
       distP < 1.65 &&
       Math.abs(activePlayer.y - inf.y) < 1.4,
     );
-    if (inf.state === 'chase' && (inRaiderReach || inPlayerReach) && inf.attackCooldown <= 0 && activeWindups < 3) {
+    if (
+      inf.state === 'chase' &&
+      (inRaiderReach || inNpcReach || inWildReach || inPlayerReach) &&
+      inf.attackCooldown <= 0 &&
+      activeWindups < 3
+    ) {
       inf.state = 'windup';
       inf.attackWindupTimer = 0.38;
       activeWindups++;
@@ -1245,10 +1459,21 @@ export function stepInfectedAI(
       inf.wanderTimer -= dt;
       if (inf.wanderTimer <= 0) {
         inf.wanderTimer = 3.5 + Math.random() * 5;
-        const ang = Math.random() * Math.PI * 2;
-        const r = 2 + Math.random() * 5;
-        inf.targetX = inf.homeX + Math.cos(ang) * r;
-        inf.targetZ = inf.homeZ + Math.sin(ang) * r;
+        if (inf.hordeId !== undefined) {
+          // Cohesive mini-horde drift: stay grouped near horde anchor while migrating slowly
+          const leader = infectedList.find((m) => m.alive && m.hordeId === inf.hordeId);
+          const anchorX = leader ? leader.x : inf.homeX;
+          const anchorZ = leader ? leader.z : inf.homeZ;
+          const ang = Math.random() * Math.PI * 2;
+          const r = 1.8 + Math.random() * 4.0;
+          inf.targetX = anchorX + Math.cos(ang) * r;
+          inf.targetZ = anchorZ + Math.sin(ang) * r;
+        } else {
+          const ang = Math.random() * Math.PI * 2;
+          const r = 2 + Math.random() * 5;
+          inf.targetX = inf.homeX + Math.cos(ang) * r;
+          inf.targetZ = inf.homeZ + Math.sin(ang) * r;
+        }
       }
       desiredX = inf.targetX;
       desiredZ = inf.targetZ;
@@ -1441,5 +1666,5 @@ export function stepInfectedAI(
     }
   }
 
-  return { playerHit, raiderKilledId, telegraphTriggered, woodBreached };
+  return { playerHit, raiderKilledId, wildlifeKilledId, npcKilledId, telegraphTriggered, eatingTriggered, woodBreached };
 }

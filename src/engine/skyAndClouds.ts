@@ -65,6 +65,7 @@ export class WyomingSkyAndClouds {
   private cloudQuality: CloudQuality = 'high';
   private hasInitialized = false;
   private skyElapsed = 0;
+  private cloudFlushAccum = 0;
 
   constructor(scene: THREE.Scene) {
     this.skyUniforms = {
@@ -561,7 +562,11 @@ export class WyomingSkyAndClouds {
         while (c.z - cameraPos.z > wrapHalf) c.z -= wrapSpan;
         while (c.z - cameraPos.z < -wrapHalf) c.z += wrapSpan;
       }
-      this.flushCloudInstances();
+      this.cloudFlushAccum += dt;
+      if (this.cloudFlushAccum >= 0.05) {
+        this.cloudFlushAccum = 0;
+        this.flushCloudInstances();
+      }
     }
   }
 

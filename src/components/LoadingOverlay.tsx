@@ -3,9 +3,10 @@ import type { LoadingProgress } from '../sim/uiTypes';
 
 interface LoadingOverlayProps {
   loading: LoadingProgress;
+  onCancel?: () => void;
 }
 
-export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ loading }) => {
+export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ loading, onCancel }) => {
   return (
     <div
       data-testid="loading-overlay"
@@ -28,12 +29,23 @@ export const LoadingOverlay: React.FC<LoadingOverlayProps> = ({ loading }) => {
 
         <div className="h-2 w-full overflow-hidden border border-[#3a434b] bg-[#161c22]">
           <div
-            className="h-full bg-[#d4a259] transition-[width] duration-150 ease-out"
-            style={{ width: `${Math.max(2, Math.min(100, loading.progress))}%` }}
+            className="h-full origin-left bg-[#d4a259] transition-transform duration-150 ease-out"
+            style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, loading.progress / 100))})` }}
           />
         </div>
 
-        <div className="mt-2 font-mono text-[10px] text-[#7c8894]">{loading.detail}</div>
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span className="font-mono text-[10px] text-[#7c8894]">{loading.detail}</span>
+          {onCancel && !loading.done && (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="border border-[#3f4952] bg-[#141a20] px-2.5 py-1 font-mono text-[10px] uppercase text-[#c4cdd4] hover:border-[#d4a259] hover:text-white cursor-pointer"
+            >
+              Cancel
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );

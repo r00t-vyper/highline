@@ -89,9 +89,28 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
   };
 
   const z = bio.zones;
+  const hudScale = Math.max(0.8, Math.min(1.25, settings.hudScale ?? 1));
+  const hudOpacity = Math.max(0.35, Math.min(1, settings.hudOpacity ?? 0.92));
+  const anyZoneDamaged = Object.values(z).some((zn) => zn.hp < 98 || zn.bleeding > 0 || zn.fractured);
+  const vitalsCalm =
+    Boolean(settings.autoHideVitals) &&
+    vitalPct >= 99 &&
+    staminaPct >= 96 &&
+    !showOxygen &&
+    !anyZoneDamaged &&
+    hud.damageFlashTimer <= 0.01 &&
+    !hud.psilocybinActive &&
+    bio.radiationMsv < 1 &&
+    !hud.isSprinting &&
+    !hud.onBicycle;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 select-none overflow-hidden text-[#efeae0]">
+      {hud.hudMinimalF1 && (
+        <div className="fixed bottom-3 right-3 border border-[#3a434b]/75 bg-[#0e1318]/80 px-2.5 py-1 font-mono text-[9px] uppercase tracking-wider text-[#9aa6b0]">
+          [F1] Restore HUD
+        </div>
+      )}
       {/* Subtle Normal Depth-of-Field peripheral focus framing (zero backdrop-blur) */}
       {settings.normalDofEnabled && !hud.psilocybinActive && (
         <div
@@ -128,7 +147,15 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
       )}
 
       {/* TOP-LEFT: Biome, Watch-Gated Clock & Moon Phase, Environment */}
-      <div className="fixed left-3.5 top-3 flex max-w-[calc(50vw-165px)] flex-col gap-1.5">
+      {!hud.hudMinimalF1 && (
+      <div
+        className="fixed left-3.5 top-3 flex max-w-[calc(50vw-165px)] flex-col gap-1.5"
+        style={{
+          opacity: hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'top left',
+        }}
+      >
         <div className="flex min-w-0 items-center gap-2.5 border border-[#3a434b]/85 bg-[#0e1318]/86 px-3 py-1.5 font-mono text-[11px]">
           <span className="truncate font-bold uppercase tracking-wider text-[#e5b567]">
             {hud.biomeLabel}
@@ -190,9 +217,18 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           </div>
         )}
       </div>
+      )}
 
-      {/* TOP-CENTER: Compass Ribbon + Waypoint Pip + Raider Detection Meter */}
-      <div className="fixed left-1/2 top-3 flex -translate-x-1/2 flex-col items-center gap-1.5">
+      {/* TOP-CENTER: Compass Ribbon + Waypoint & Teammate Pips + Raider Detection Meter */}
+      {!hud.hudMinimalF1 && (
+      <div
+        className="fixed left-1/2 top-3 flex -translate-x-1/2 flex-col items-center gap-1.5"
+        style={{
+          opacity: hudOpacity,
+          transform: `translateX(-50%) scale(${hudScale})`,
+          transformOrigin: 'top center',
+        }}
+      >
         <div className="relative h-7 w-72 overflow-hidden border border-[#3a434b]/80 bg-[#0e1318]/84">
           {/* Center tick */}
           <div className="absolute left-1/2 top-0 h-2 w-[2px] -translate-x-1/2 bg-[#e2b368]" />
@@ -210,6 +246,22 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
                 style={{ left: `${leftPct}%` }}
               >
                 {c.label}
+              </span>
+            );
+          })}
+
+          {hud.compassTeammates?.map((tm) => {
+            const d = degDiff(tm.bearingDeg);
+            const clamped = Math.max(-72, Math.min(72, d));
+            const leftPct = 50 + (clamped / 75) * 48;
+            return (
+              <span
+                key={tm.id}
+                title={`${tm.name} (${tm.distM}m)`}
+                className="absolute bottom-0.5 -translate-x-1/2 font-mono text-[8px] font-bold"
+                style={{ left: `${leftPct}%`, color: tm.colorCss }}
+              >
+                ● {tm.distM}m
               </span>
             );
           })}
@@ -240,10 +292,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
                 <span>{hud.raiderAlerted ? 'RAIDER HOSTILE' : 'RAIDER SPOTTING'}</span>
                 <span>{Math.round(hud.raiderDetection * 100)}%</span>
               </div>
-              <div className="h-1.5 w-full bg-[#361c19]">
+              <div className="h-1.5 w-full overflow-hidden bg-[#361c19]">
                 <div
-                  className="h-full bg-[#e85f48] transition-all"
-                  style={{ width: `${Math.min(100, hud.raiderDetection * 100)}%` }}
+                  className="h-full origin-left bg-[#e85f48] transition-transform"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.raiderDetection))})` }}
                 />
               </div>
             </div>
@@ -257,13 +309,27 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           </div>
         )}
       </div>
+      )}
 
       {/* TOP-RIGHT: Compact Icon Action Bar */}
-      <div className="pointer-events-auto fixed right-3.5 top-3 flex items-center gap-1.5">
+      {!hud.hudMinimalF1 && (
+      <div
+        className="pointer-events-auto fixed right-3.5 top-3 flex items-center gap-1.5"
+        style={{
+          opacity: hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'top right',
+        }}
+      >
         <button
           type="button"
-          onClick={onToggleMap}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleMap();
+          }}
           title="Frontier Map [M]"
+          aria-label="Frontier Map"
           className="flex items-center gap-1 border border-[#3a434b] bg-[#0e1318]/88 px-2 py-1.5 font-mono text-[10px] text-[#dbe2e8] hover:border-[#d4a259] cursor-pointer"
         >
           <Map className="h-3.5 w-3.5 text-[#d4a259]" />
@@ -271,8 +337,13 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleNotepad}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleNotepad();
+          }}
           title="Quest & Plant Notepad [J]"
+          aria-label="Quest and Plant Notepad"
           className="flex items-center gap-1 border border-[#3a434b] bg-[#0e1318]/88 px-2 py-1.5 font-mono text-[10px] text-[#dbe2e8] hover:border-[#d4a259] cursor-pointer"
         >
           <BookOpen className="h-3.5 w-3.5 text-[#c7b385]" />
@@ -285,8 +356,13 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleDrawer}
-          title="Field Kit, Skills & Backpack [Tab]"
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleDrawer();
+          }}
+          title="Equipment, Armor & Backpack [Tab / I]"
+          aria-label="Equipment and Backpack"
           className="flex items-center gap-1 border border-[#3a434b] bg-[#0e1318]/88 px-2 py-1.5 font-mono text-[10px] text-[#dbe2e8] hover:border-[#d4a259] cursor-pointer"
         >
           <Backpack className="h-3.5 w-3.5 text-[#8bb883]" />
@@ -294,8 +370,13 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleBlockPicker}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleBlockPicker();
+          }}
           title="Block Palette [B]"
+          aria-label="Block Palette"
           className="flex items-center gap-1 border border-[#3a434b] bg-[#0e1318]/88 px-2 py-1.5 font-mono text-[10px] text-[#dbe2e8] hover:border-[#d4a259] cursor-pointer"
         >
           <Grid2x2 className="h-3.5 w-3.5 text-[#9eb5c4]" />
@@ -303,8 +384,13 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleLight}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleLight();
+          }}
           title="Cycle / Toggle Handheld Light [L]"
+          aria-label="Toggle Handheld Light"
           className={`flex items-center gap-1 border px-2 py-1.5 font-mono text-[10px] cursor-pointer ${
             equipables.lightOn
               ? 'border-[#e3b568] bg-[#2c2214]/92 text-[#fae4b4]'
@@ -316,8 +402,13 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleFullscreen}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleFullscreen();
+          }}
           title="Toggle Fullscreen [F11]"
+          aria-label="Toggle Fullscreen"
           className={`border p-1.5 cursor-pointer ${
             hud.isFullscreen
               ? 'border-[#d4a259] bg-[#2a2216] text-[#f2d89e]'
@@ -328,21 +419,32 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         </button>
         <button
           type="button"
-          onClick={onToggleMute}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleMute();
+          }}
           title="Mute / Unmute Audio"
+          aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
           className="border border-[#3a434b] bg-[#0e1318]/88 p-1.5 text-[#cdd5dc] hover:border-[#d4a259] cursor-pointer"
         >
           {muted ? <VolumeX className="h-3.5 w-3.5 text-[#d97066]" /> : <Volume2 className="h-3.5 w-3.5" />}
         </button>
         <button
           type="button"
-          onClick={onPause}
+          tabIndex={-1}
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onPause();
+          }}
           title="Pause & Settings [Esc]"
+          aria-label="Pause Expedition"
           className="border border-[#3a434b] bg-[#0e1318]/88 p-1.5 text-[#cdd5dc] hover:border-[#d4a259] cursor-pointer"
         >
           <Pause className="h-3.5 w-3.5" />
         </button>
       </div>
+      )}
 
       {/* CENTER: Far Cry-style Directional Raider Detection Arcs */}
       {hud.detectionArcs && hud.detectionArcs.length > 0 && (
@@ -456,10 +558,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
               <span className="truncate">SEARCHING {hud.searchLabel}</span>
               <span>{Math.round((hud.searchProgress ?? 0) * 100)}%</span>
             </div>
-            <div className="h-2 w-full bg-[#242c33]">
+            <div className="h-2 w-full overflow-hidden bg-[#242c33]">
               <div
-                className="h-full bg-[#e3b25d] transition-all duration-75"
-                style={{ width: `${Math.min(100, (hud.searchProgress ?? 0) * 100)}%` }}
+                className="h-full origin-left bg-[#e3b25d] transition-transform duration-75"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.searchProgress ?? 0))})` }}
               />
             </div>
             <div className="mt-1 text-center font-mono text-[8px] uppercase tracking-widest text-[#9aa6b0]">
@@ -475,10 +577,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
               <span className="truncate">{hud.miningBlockName ?? 'Breaking'}</span>
               <span>{Math.round(hud.miningProgress * 100)}%</span>
             </div>
-            <div className="h-1.5 w-full bg-[#242c33]">
+            <div className="h-1.5 w-full overflow-hidden bg-[#242c33]">
               <div
-                className="h-full bg-[#d9a452]"
-                style={{ width: `${Math.min(100, hud.miningProgress * 100)}%` }}
+                className="h-full origin-left bg-[#d9a452]"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.miningProgress))})` }}
               />
             </div>
           </div>
@@ -487,14 +589,11 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
         {/* Bow Draw or Charged Melee Cleave Bar */}
         {(hud.bowDrawPct > 0.02 || hud.chargeCleavePct > 0.05) && hud.miningProgress <= 0.01 && (
           <div className="absolute left-1/2 top-7 w-32 -translate-x-1/2 border border-[#3d464f] bg-[#0e1318]/88 px-2 py-1">
-            <div className="h-1.5 w-full bg-[#242c33]">
+            <div className="h-1.5 w-full overflow-hidden bg-[#242c33]">
               <div
-                className="h-full bg-[#87c27c]"
+                className="h-full origin-left bg-[#87c27c]"
                 style={{
-                  width: `${Math.min(
-                    100,
-                    Math.max(hud.bowDrawPct, hud.chargeCleavePct) * 100,
-                  )}%`,
+                  transform: `scaleX(${Math.max(0, Math.min(1, Math.max(hud.bowDrawPct, hud.chargeCleavePct)))})`,
                 }}
               />
             </div>
@@ -517,7 +616,15 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
       </div>
 
       {/* BOTTOM-LEFT: Compact 9-Zone Doll, Vitals, Stamina, Underwater Oxygen & Active Buff Chips */}
-      <div className="fixed bottom-3.5 left-3.5 flex flex-col gap-1.5">
+      {!hud.hudMinimalF1 && (
+      <div
+        className="fixed bottom-3.5 left-3.5 flex flex-col gap-1.5 transition-opacity duration-500"
+        style={{
+          opacity: vitalsCalm ? Math.min(hudOpacity, 0.34) : hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'bottom left',
+        }}
+      >
         {/* Active Status Chips (Light / Psilocybin / CBD / Painkillers / Calm / Ladder) */}
         <div className="flex flex-wrap gap-1">
           {equipables.lightOn && equipables.activeLight !== 'none' && (
@@ -587,27 +694,27 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
 
           <div className="flex w-52 flex-col gap-1 font-mono">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-bold text-[#f2ede3]">VITAL {vitalPct}%</span>
+              <span className="font-bold tabular-nums text-[#f2ede3]">VITAL {vitalPct}%</span>
               <span className="text-[10px] text-[#9aa6b0]">
                 END Lv.{hud.skills.endurance.level} · {hud.stealthLabel}
               </span>
             </div>
 
             {/* Health bar */}
-            <div className="h-2 w-full bg-[#222930]">
+            <div className="h-2 w-full overflow-hidden bg-[#222930]">
               <div
-                className={`h-full ${vitalPct < 35 ? 'bg-[#d95044]' : 'bg-[#6ba864]'}`}
-                style={{ width: `${Math.max(0, Math.min(100, vitalPct))}%` }}
+                className={`h-full origin-left ${vitalPct < 35 ? 'bg-[#d95044]' : 'bg-[#6ba864]'}`}
+                style={{ transform: `scaleX(${Math.max(0, Math.min(1, vitalPct / 100))})` }}
               />
             </div>
 
             {/* Stamina bar */}
             <div className="flex items-center gap-1.5">
               <span className="w-7 text-[9px] text-[#95a2ac]">STM</span>
-              <div className="h-1.5 flex-1 bg-[#222930]">
+              <div className="h-1.5 flex-1 overflow-hidden bg-[#222930]">
                 <div
-                  className="h-full bg-[#d4a259]"
-                  style={{ width: `${Math.max(0, Math.min(100, staminaPct))}%` }}
+                  className="h-full origin-left bg-[#d4a259]"
+                  style={{ transform: `scaleX(${Math.max(0, Math.min(1, staminaPct / 100))})` }}
                 />
               </div>
             </div>
@@ -616,10 +723,10 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
             {showOxygen && (
               <div className="flex items-center gap-1.5">
                 <Droplets className="h-3 w-3 text-[#5cb8e6]" />
-                <div className="h-1.5 flex-1 bg-[#162733]">
+                <div className="h-1.5 flex-1 overflow-hidden bg-[#162733]">
                   <div
-                    className={`h-full ${hud.oxygenPct < 25 ? 'bg-[#e3564b]' : 'bg-[#54b4e3]'}`}
-                    style={{ width: `${Math.max(0, Math.min(100, hud.oxygenPct))}%` }}
+                    className={`h-full origin-left ${hud.oxygenPct < 25 ? 'bg-[#e3564b]' : 'bg-[#54b4e3]'}`}
+                    style={{ transform: `scaleX(${Math.max(0, Math.min(1, hud.oxygenPct / 100))})` }}
                   />
                 </div>
                 <span className="text-[9px] text-[#8fd3f5]">{Math.round(hud.oxygenPct)}%</span>
@@ -637,9 +744,18 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
           </div>
         </div>
       </div>
+      )}
 
       {/* BOTTOM-RIGHT: Active Equipment Card + Smooth Mouse-Wheel Sliding Hotbar Strip */}
-      <div className="pointer-events-auto fixed bottom-3.5 right-3.5 flex flex-col items-end gap-1.5">
+      {!hud.hudMinimalF1 && (
+      <div
+        className="pointer-events-auto fixed bottom-3.5 right-3.5 flex flex-col items-end gap-1.5"
+        style={{
+          opacity: hudOpacity,
+          transform: `scale(${hudScale})`,
+          transformOrigin: 'bottom right',
+        }}
+      >
         {/* Active Weapon / Tool / Block Detail */}
         <div className="flex items-center gap-3 border border-[#3a434b]/85 bg-[#0e1318]/90 px-3.5 py-2 font-mono">
           <div className="text-right">
@@ -680,11 +796,21 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
                 ? tilePreviews[slot.wytexTileId]
                 : undefined;
 
+            const hasDur =
+              typeof slot.durability === 'number' &&
+              typeof slot.maxDurability === 'number' &&
+              slot.maxDurability > 0;
+            const durRatio = hasDur ? Math.max(0, Math.min(1, slot.durability! / slot.maxDurability!)) : 1;
+
             return (
               <button
                 key={slot.id}
                 type="button"
-                onClick={() => onSelectHotbarIndex(realIndex)}
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectHotbarIndex(realIndex);
+                }}
                 title={`${slot.label} (Mouse Wheel or ${realIndex + 1})`}
                 className={`relative flex h-12 w-12 flex-col items-center justify-center border transition-all duration-150 cursor-pointer ${
                   isActive
@@ -715,14 +841,23 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
                     {slot.count}
                   </span>
                 )}
+                {hasDur && (
+                  <span className="absolute bottom-0.5 left-1 right-1 h-[2px] overflow-hidden bg-[#1a2026]">
+                    <span
+                      className={`block h-full origin-left ${durRatio < 0.25 ? 'bg-[#e05248]' : 'bg-[#73b06b]'}`}
+                      style={{ transform: `scaleX(${durRatio})` }}
+                    />
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
       </div>
+      )}
 
       {/* Directional Raider Chatter Subtitles */}
-      {hud.chatterLines && hud.chatterLines.length > 0 && (
+      {!hud.hudMinimalF1 && hud.chatterLines && hud.chatterLines.length > 0 && (
         <div className="fixed bottom-32 left-1/2 flex -translate-x-1/2 flex-col items-center gap-1">
           {hud.chatterLines.slice(0, 2).map((line) => {
             const dir = line.bearingDeg < -30 ? '← ' : line.bearingDeg > 30 ? ' →' : '';
@@ -741,7 +876,7 @@ export const PlayingHud: React.FC<PlayingHudProps> = React.memo(({
       )}
 
       {/* Subtle Bottom-Center Survival Feed (only last 2 messages, fades unobtrusively) */}
-      {hud.feedLog.length > 0 && (
+      {!hud.hudMinimalF1 && hud.feedLog.length > 0 && (
         <div className="fixed bottom-20 left-1/2 flex -translate-x-1/2 flex-col items-center gap-0.5">
           {hud.feedLog.slice(0, 2).map((msg, idx) => (
             <div

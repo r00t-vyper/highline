@@ -120,6 +120,8 @@ export interface ViewmodelUpdateParams {
   bikeHeadYawOffset?: number;
   /** Bicycle steering angle (-1..+1) for handlebar turn */
   bikeSteerAngle?: number;
+  /** Shows 3D field wristwatch strapped on left wrist */
+  watchEquipped?: boolean;
 }
 
 export class ViewmodelRig {
@@ -135,6 +137,7 @@ export class ViewmodelRig {
   private readonly lightTipMesh: THREE.Mesh;
   private readonly muzzleFlash: THREE.Mesh;
   private readonly bowArrowGroup = new THREE.Group();
+  private readonly wristWatchGroup = new THREE.Group();
 
   private readonly models: Record<HotbarSlotMode, THREE.Group>;
   private readonly armPoses: Record<HotbarSlotMode, ArmGripPose>;
@@ -216,6 +219,23 @@ export class ViewmodelRig {
     this.leftGripArm = buildSurvivalArm(true);
     this.rightGripArm = buildSurvivalArm(true);
     this.weaponPivot.add(this.leftGripArm, this.rightGripArm);
+
+    // 3D Wristwatch anchored cleanly onto the left wrist
+    const strap = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.062, 0.026), darkSteel);
+    const bezel = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.016, 0.044), matteAlloy);
+    bezel.position.set(0, 0.034, 0);
+    const dialMat = new THREE.MeshStandardMaterial({
+      color: 0x3f644d,
+      emissive: 0x1e402b,
+      emissiveIntensity: 0.75,
+      roughness: 0.28,
+    });
+    const dial = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.006, 0.034), dialMat);
+    dial.position.set(0, 0.042, 0);
+    this.wristWatchGroup.add(strap, bezel, dial);
+    this.wristWatchGroup.position.set(0, 0.002, -0.042);
+    this.wristWatchGroup.visible = false;
+    this.leftGripArm.add(this.wristWatchGroup);
 
     // Off-hand [L] Handheld Light (Flashlight / Torch / Glowstick) on left side
     const offArm = buildSurvivalArm(true);
@@ -826,7 +846,9 @@ export class ViewmodelRig {
       scopedHideViewmodel = false,
       bikeHeadYawOffset = 0,
       bikeSteerAngle = 0,
+      watchEquipped = false,
     } = params;
+    this.wristWatchGroup.visible = Boolean(watchEquipped);
 
     const isFirearm =
       this.activeMode === 'rifle_3006' ||
@@ -1044,6 +1066,27 @@ export class ViewmodelRig {
         this.rightSwimArm.rotation.set(-0.18 + reach * 0.22, -0.24 - sweep * 0.42, -0.12);
       }
     }
+  }
+
+  dispose(): void {
+    const mats = new Set<THREE.Material>();
+    const texs = new Set<THREE.Texture>();
+    const geos = new Set<THREE.BufferGeometry>();
+    this.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        geos.add(obj.geometry);
+        const mList = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mList) {
+          mats.add(m);
+          const std = m as THREE.MeshStandardMaterial;
+          if (std.map) texs.add(std.map);
+        }
+      }
+    });
+    for (const g of geos) g.dispose();
+    for (const m of mats) m.dispose();
+    for (const t of texs) t.dispose();
+    this.root.parent?.remove(this.root);
   }
 }
 

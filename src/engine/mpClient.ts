@@ -22,6 +22,7 @@ import {
   type NetVoxelDelta,
   type ServerNetMessage,
 } from '../sim/netProtocol';
+import type { NetGearSignature } from '../sim/gearRegistry';
 import type { InventorySlotItem } from '../sim/inventory';
 import type { PlayMode } from '../sim/uiTypes';
 
@@ -171,6 +172,7 @@ export class HighlineMpClient {
     playerName: string;
     outfitHex: number;
     playMode?: PlayMode;
+    gear?: NetGearSignature;
     joinLabel?: string;
     timeoutMs?: number;
   }): void {
@@ -210,6 +212,7 @@ export class HighlineMpClient {
           name: sanitizePlayerName(opts.playerName),
           outfitHex: sanitizeOutfitHex(opts.outfitHex),
           playMode: opts.playMode ?? 'survival',
+          ...(opts.gear ? { gear: opts.gear } : {}),
         });
       };
 

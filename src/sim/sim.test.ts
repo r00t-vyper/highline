@@ -42,10 +42,20 @@ import {
   addItemToGrid,
   createEmptyGrid,
   createStarterInventory,
+  equipGearFromInventorySlot,
   makeBedrollInventoryItem,
   makeBlockInventoryItem,
+  makeGearInventoryItem,
   transferBetweenSlotGrids,
+  unequipGearSlotToInventory,
 } from './inventory';
+import {
+  computeGearStats,
+  createInitialEquippedGear,
+  hydrateEquippedGearFromNetSignature,
+  makeGearInstance,
+  serializeNetGearSignature,
+} from './gearRegistry';
 import { getItemIconUrl } from './itemIcons';
 import {
   addSkillXp,
@@ -62,6 +72,7 @@ import {
   PLAYER_OUTFIT_COLORS,
   computeSleepConsensus,
   normalizeServerUrl,
+  quantizePlayerState,
   sanitizeOutfitHex,
   selectNearestPlayerTarget,
   validateClientMessage,
@@ -384,8 +395,9 @@ test('Unlimited infinite Wyoming world streams negative & positive chunks, space
     const d = Math.hypot(z.x - genA.spawn.x, z.z - genA.spawn.z);
     assert.ok(d >= 65, `Zombie ${z.archetype} spawned inside 65m crash safe buffer (${d.toFixed(1)}m < 65m)`);
     for (let j = i + 1; j < spawned.length; j++) {
+      if (z.hordeId && spawned[j].hordeId === z.hordeId) continue;
       const pairD = Math.hypot(z.x - spawned[j].x, z.z - spawned[j].z);
-      assert.ok(pairD >= 20, `Zombies clustered too closely (${pairD.toFixed(1)}m < 20m)`);
+      assert.ok(pairD >= 18, `Solo zombies clustered too closely (${pairD.toFixed(1)}m < 18m)`);
     }
   }
 
@@ -1506,6 +1518,180 @@ test('multiplayer AI selects nearest alive survivor and retargets cleanly when p
   const rRes = stepRaidersAI(raiders, p1, world, 0.25, true, 0, [], [], 1.0, 1.5, [p2]);
   assert.ok(Number.isFinite(rRes.maxDetectionMeter));
 });
+
+test('GearRegistry stacking, armor cap, durability scaling, overflow-safe backpack swap, ecology predation, NPC retreat & MP gear sync', () => {
+  // 1. Gear stats stacking, 0.78 armor cap, and durability scaling
+  const eq = createInitialEquippedGear();
+  eq.head = makeGearInstance('ballistic_helmet');
+  eq.vest = makeGearInstance('guard_plate');
+  eq.jacket = makeGearInstance('leather_duster');
+  eq.pants = makeGearInstance('cargo_pants');
+  eq.boots = makeGearInstance('combat_boots');
+  eq.face = makeGearInstance('respirator_mask');
+  eq.backpack = makeGearInstance('alpine_pack');
+  eq.watch = makeGearInstance('field_wristwatch');
+  eq.trinket1 = makeGearInstance('lead_locket');
+
+  const fullStats = computeGearStats(eq, 4);
+  assert.ok(fullStats.totalArmor <= 0.78 && fullStats.totalArmor > 0.65, `Expected capped armor in (0.65, 0.78], got ${fullStats.totalArmor}`);
+  assert.ok(fullStats.totalRadProtection > 0.5, 'Respirator mask + lead locket should yield strong rad shield');
+  assert.equal(fullStats.watchEquipped, true);
+  assert.equal(fullStats.inventoryCapacity, 36, 'Alpine pack + guard plate + cargo pants + base pockets should yield 36 slots');
+
+  // Halving durability on vest reduces effective armor cleanly
+  const wornEq = { ...eq, vest: makeGearInstance('guard_plate', 5) };
+  const wornStats = computeGearStats(wornEq, 4);
+  assert.ok(wornStats.totalArmor <= fullStats.totalArmor, 'Damaged armor piece must reduce protection');
+
+  // 2. Overflow-safe backpack swap / unequip (zero silent item loss!)
+  const packInv = createEmptyGrid(12);
+  const invState = { capacity: 12, slots: packInv };
+  const loadEq = createInitialEquippedGear();
+  invState.slots[0] = makeGearInventoryItem('alpine_pack');
+  const eqRes = equipGearFromInventorySlot(invState, loadEq, 0, 'backpack', 0);
+  assert.equal(eqRes.ok, true);
+  assert.equal(invState.capacity, 32);
+
+  // Place a scarce block item out in slot 30 (beyond base 12 pockets)
+  for (let i = 0; i < 12; i++) {
+    invState.slots[i] = makeBlockInventoryItem(BLOCK_IDS.PINE_LUMBER_WALL, 1);
+  }
+  invState.slots[30] = makeBlockInventoryItem(BLOCK_IDS.PINE_DOOR_PANEL, 3);
+  const uneqRes = unequipGearSlotToInventory(invState, loadEq, 'backpack', undefined, 0);
+  assert.equal(uneqRes.ok, true);
+  assert.equal(invState.capacity, 12);
+  const allItems = [...invState.slots.filter(Boolean), ...uneqRes.overflow];
+  assert.ok(allItems.some((it) => it !== null && it.blockId === BLOCK_IDS.PINE_DOOR_PANEL && it.quantity === 3), 'Downsizing pack must preserve slot-30 item in overflow');
+  assert.ok(allItems.some((it) => it !== null && it.gearId === 'alpine_pack'), 'Unequipped backpack itself must remain in inventory or overflow');
+
+  // 3. Wildlife predator/zombie avoidance & zombie carcass feeding + mini-horde cohesion
+  const fw = new HalfVoxelWorld();
+  for (let x = 0; x <= 32; x++) {
+    for (let z = 0; z <= 32; z++) {
+      fw.setBlock(x, 4, z, BLOCK_IDS.HIGH_PLAINS_LOAM, false);
+    }
+  }
+  const baseY = 5 * VOXEL_SIZE;
+  const farPlayer = createInitialCharacter(140, baseY, 140);
+  const eco = spawnWyomingWildlife(fw, 101, 8, 8);
+  const deer = eco.animals.find((a) => a.species === 'deer') ?? eco.animals[0];
+  deer.species = 'deer';
+  deer.alive = true;
+  deer.hp = 12;
+  deer.x = 8.0;
+  deer.y = baseY;
+  deer.z = 8.0;
+  deer.vx = 0;
+  deer.vz = 0;
+
+  const zombies = spawnWyomingInfected(fw, 0, 0, 202).slice(0, 2);
+  zombies[0].x = 7.4;
+  zombies[0].y = baseY;
+  zombies[0].z = 8.0;
+  zombies[0].yaw = Math.PI * 0.5;
+  zombies[0].alive = true;
+  zombies[0].state = 'chase';
+  zombies[0].attackCooldown = 0;
+  zombies[1].x = 2.0;
+  zombies[1].y = baseY;
+  zombies[1].z = 8.0;
+  zombies[1].alive = true;
+  zombies[1].state = 'idle';
+
+  stepWildlifeAndBirds([deer], [], fw, farPlayer, zombies, 0.25, false, false, false, 0, 1);
+  assert.ok(deer.state === 'flee' || deer.vx > 0.1, 'Prey deer must flee from adjacent pursuing zombie');
+
+  // Put zombie right in melee range of injured deer and step through melee windup telegraph so it kills & feeds
+  deer.x = zombies[0].x + 0.8;
+  deer.hp = 5;
+  const climate = createInitialClimate('clear');
+  let killedId: number | undefined;
+  let ate = false;
+  for (let s = 0; s < 10; s++) {
+    deer.x = zombies[0].x + 0.8;
+    const infRes = stepInfectedAI(
+      zombies,
+      farPlayer,
+      fw,
+      climate,
+      [],
+      [],
+      0.1,
+      false,
+      1.0,
+      [],
+      [],
+      [],
+      [deer],
+    );
+    if (infRes.wildlifeKilledId !== undefined) killedId = infRes.wildlifeKilledId;
+    if (infRes.eatingTriggered) ate = true;
+    if (killedId !== undefined) break;
+  }
+  assert.equal(killedId, deer.id, 'Zombie must finish off adjacent wounded prey after windup');
+  assert.equal(ate, true, 'Killing prey must trigger zombie carcass feeding');
+  assert.equal(zombies[0].state, 'eat');
+
+  // 4. Town NPC wounded retreat & downed state
+  const townNpcs = spawnFrontierTownNpcs(fw, 10, 10);
+  const guardNpc = townNpcs[0];
+  guardNpc.x = 10;
+  guardNpc.y = baseY;
+  guardNpc.z = 10;
+  guardNpc.hp = 20; // wounded (< 35)
+  guardNpc.alive = true;
+  zombies[0].state = 'chase';
+  zombies[0].eatTimer = 0;
+  zombies[0].x = 13.0;
+  zombies[0].z = 10.0;
+  const prevDist = Math.hypot(guardNpc.x - zombies[0].x, guardNpc.z - zombies[0].z);
+  stepTownNpcsCombat([guardNpc], [zombies[0]], [], fw, 0.25, farPlayer.x, farPlayer.z);
+  const nextDist = Math.hypot(guardNpc.x - zombies[0].x, guardNpc.z - zombies[0].z);
+  assert.ok(nextDist > prevDist, `Wounded town NPC must backpedal away from close zombie (${prevDist.toFixed(2)} -> ${nextDist.toFixed(2)})`);
+
+  // 5. MP gear signature serialization, validation & quantization roundtrip
+  const netSig = serializeNetGearSignature(eq);
+  const hello = validateClientMessage(
+    JSON.stringify({
+      type: 'hello',
+      name: 'Marshal',
+      outfitHex: PLAYER_OUTFIT_COLORS[1].hex,
+      gear: netSig,
+    }),
+  );
+  assert.ok(hello && hello.type === 'hello');
+  assert.equal(hello.gear?.head, 'ballistic_helmet');
+  assert.equal(hello.gear?.backpack, 'alpine_pack');
+  assert.equal(hello.gear?.watch, 'field_wristwatch');
+
+  const qState = quantizePlayerState({
+    id: 'p_1',
+    name: 'Marshal',
+    outfitHex: PLAYER_OUTFIT_COLORS[1].hex,
+    x: 1,
+    y: 2,
+    z: 3,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    pitch: 0,
+    stance: 'stand',
+    anim: 'idle',
+    heldItem: 'wpn_9mm_pistol',
+    hp: 100,
+    alive: true,
+    sleeping: false,
+    playMode: 'survival',
+    lastSeq: 1,
+    pingMs: 12,
+    gear: netSig,
+  });
+  const hydrated = hydrateEquippedGearFromNetSignature(qState.gear);
+  assert.equal(hydrated.vest?.gearId, 'guard_plate');
+  assert.equal(hydrated.watch?.gearId, 'field_wristwatch');
+});
+
 
 
 

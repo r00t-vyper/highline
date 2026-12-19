@@ -16,6 +16,7 @@ import {
   makeAmmoInventoryItem,
   makeBlockInventoryItem,
   makeEquipableInventoryItem,
+  makeGearInventoryItem,
   makeMaterialInventoryItem,
   makeMedicalInventoryItem,
   makeMeleeInventoryItem,
@@ -172,6 +173,8 @@ export function generateContainerLootGrid(
         ),
       );
     }
+    if (rng() < 0.38) addItemToGrid(grid, makeGearInventoryItem(rng() < 0.5 ? 'wool_beanie' : 'bandana_mask'));
+    if (rng() < 0.25) addItemToGrid(grid, makeGearInventoryItem('brass_compass'));
     addItemToGrid(grid, makeMedicalInventoryItem('ration', 1 + (rng() < 0.4 ? 1 : 0)));
     addItemToGrid(grid, makeMedicalInventoryItem('water_bottle', 1));
     if (rng() < 0.5) addItemToGrid(grid, makeMedicalInventoryItem('bandage', 2));
@@ -243,6 +246,9 @@ export function generateContainerLootGrid(
         'Equip to display frontier clock & lunar cycle on HUD.',
       ),
     );
+    addItemToGrid(grid, makeGearInventoryItem(rng() < 0.5 ? 'ballistic_helmet' : 'respirator_mask'));
+    if (rng() < 0.55) addItemToGrid(grid, makeGearInventoryItem(rng() < 0.5 ? 'combat_boots' : 'cargo_pants'));
+    if (rng() < 0.45) addItemToGrid(grid, makeGearInventoryItem(rng() < 0.5 ? 'lead_locket' : 'miners_charm'));
     addItemToGrid(grid, makeMedicalInventoryItem('ki_tablet', 4));
     addItemToGrid(grid, makeMedicalInventoryItem('painkillers', 3));
     return grid;
@@ -311,6 +317,7 @@ export function generateContainerLootGrid(
         ),
       );
     }
+    if (rng() < 0.35) addItemToGrid(grid, makeGearInventoryItem('hard_hat'));
     return grid;
   }
 
@@ -341,6 +348,9 @@ export function generateContainerLootGrid(
           'Expands backpack slot capacity.',
         ),
       );
+    }
+    if (rng() < 0.35) {
+      addItemToGrid(grid, makeGearInventoryItem(tier === 'raider_cache' ? 'ballistic_helmet' : 'elk_talisman'));
     }
     return grid;
   }
@@ -519,10 +529,13 @@ export function generateCorpseLootGrid(
     addItemToGrid(grid, makeWeaponInventoryItem('wpn_357_revolver', FIREARM_DISPLAY_LABELS.wpn_357_revolver));
   } else if (archetype === 'national_guard' && rng() < 0.55) {
     addItemToGrid(grid, makeWeaponInventoryItem('wpn_ar15_556', FIREARM_DISPLAY_LABELS.wpn_ar15_556));
+    if (rng() < 0.5) addItemToGrid(grid, makeGearInventoryItem('ballistic_helmet'));
   } else if (archetype === 'winter_trapper' && rng() < 0.45) {
     addItemToGrid(grid, makeWeaponInventoryItem('wpn_3030_lever', FIREARM_DISPLAY_LABELS.wpn_3030_lever));
+    if (rng() < 0.5) addItemToGrid(grid, makeGearInventoryItem('wool_beanie'));
   } else if (archetype === 'miner_industrial' && rng() < 0.5) {
     addItemToGrid(grid, makeMeleeInventoryItem('pickaxe'));
+    if (rng() < 0.55) addItemToGrid(grid, makeGearInventoryItem('hard_hat'));
   }
   return grid;
 }

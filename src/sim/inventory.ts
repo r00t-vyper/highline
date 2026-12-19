@@ -9,6 +9,17 @@
  */
 
 import { BLOCK_IDS, getBlockCatalogItem, MeleeWeaponId } from './catalog';
+import {
+  computeGearStats,
+  EquipmentPaneSlot,
+  EquippedGearLoadout,
+  findPreferredPaneSlotForGear,
+  GearInstance,
+  getGearItem,
+  legacyArmorTierToGearId,
+  legacyBackpackTierToGearId,
+  makeGearInstance,
+} from './gearRegistry';
 import { ArmorTierId, BackpackTierId, HandheldLightId } from './progression';
 
 export type InventoryItemCategory =
@@ -41,6 +52,10 @@ export interface InventorySlotItem {
   ammoKey?: 'rifle3006' | 'carbine300blk' | 'shotgun12ga' | 'pistol9mm' | 'rimfire22' | 'arrows';
   equipKind?: EquipableItemKind;
   equipValue?: BackpackTierId | ArmorTierId | HandheldLightId | 'watch';
+  gearId?: string;
+  durability?: number;
+  maxDurability?: number;
+  weightKg?: number;
   effectKind?:
     | 'bandage'
     | 'splint'
@@ -337,6 +352,47 @@ export function makeMedicalInventoryItem(
   };
 }
 
+export function makeGearInventoryItem(gearId: string, durabilityOverride?: number): InventorySlotItem {
+  const def = getGearItem(gearId);
+  if (!def) {
+    return makeEquipableInventoryItem('armor', 'flannel', gearId, 'Frontier wearable item.');
+  }
+  const maxD = def.maxDurability;
+  const dur =
+    typeof durabilityOverride === 'number'
+      ? Math.max(1, Math.min(maxD, Math.round(durabilityOverride)))
+      : def.durability;
+  const equipKind: EquipableItemKind | undefined =
+    def.slot === 'watch'
+      ? 'watch'
+      : def.slot === 'backpack'
+        ? 'backpack'
+        : def.legacyArmorTier
+          ? 'armor'
+          : undefined;
+  const equipValue =
+    def.slot === 'watch'
+      ? 'watch'
+      : def.legacyBackpackTier ?? def.legacyArmorTier;
+  return {
+    id: makeSlotItemUid('gear'),
+    code: `gear_${def.id}`,
+    name: def.name,
+    category: 'equipable',
+    quantity: 1,
+    maxStack: 1,
+    iconColor: def.tintColor,
+    iconGlyph: def.shortTag,
+    summary: def.summary,
+    equipKind,
+    equipValue,
+    gearId: def.id,
+    durability: dur,
+    maxDurability: maxD,
+    weightKg: def.weight,
+  };
+}
+
 export function makeEquipableInventoryItem(
   equipKind: EquipableItemKind,
   equipValue: BackpackTierId | ArmorTierId | HandheldLightId | 'watch',
@@ -355,18 +411,31 @@ export function makeEquipableInventoryItem(
     armor: 'ARM',
     light: 'LGT',
   };
+  const gearId =
+    equipKind === 'watch'
+      ? 'field_wristwatch'
+      : equipKind === 'backpack'
+        ? legacyBackpackTierToGearId(equipValue as BackpackTierId) ?? undefined
+        : equipKind === 'armor'
+          ? legacyArmorTierToGearId(equipValue as ArmorTierId)
+          : undefined;
+  const gearDef = gearId ? getGearItem(gearId) : null;
   return {
     id: makeSlotItemUid('eq'),
-    code: `eq_${equipKind}_${equipValue}`,
+    code: gearDef ? `gear_${gearDef.id}` : `eq_${equipKind}_${equipValue}`,
     name,
     category: 'equipable',
     quantity: 1,
     maxStack: 1,
-    iconColor: colorMap[equipKind],
-    iconGlyph: glyphMap[equipKind],
+    iconColor: gearDef ? gearDef.tintColor : colorMap[equipKind],
+    iconGlyph: gearDef ? gearDef.shortTag : glyphMap[equipKind],
     summary,
     equipKind,
     equipValue,
+    gearId: gearDef?.id,
+    durability: gearDef?.durability,
+    maxDurability: gearDef?.maxDurability,
+    weightKg: gearDef?.weight,
   };
 }
 
@@ -558,19 +627,134 @@ export function quickTransferSlot(
 }
 
 export function resizeInventoryCapacity(inv: InventoryState, newCapacity: number): InventorySlotItem[] {
-  const clamped = Math.max(8, Math.min(40, newCapacity));
+  const clamped = Math.max(12, Math.min(40, newCapacity));
   const overflow: InventorySlotItem[] = [];
   if (clamped > inv.slots.length) {
     while (inv.slots.length < clamped) inv.slots.push(null);
   } else if (clamped < inv.slots.length) {
+    // First compact any trailing-slot items into open holes within [0 .. clamped - 1]
     for (let i = clamped; i < inv.slots.length; i++) {
       const itm = inv.slots[i];
-      if (itm) overflow.push(itm);
+      if (!itm) continue;
+      inv.slots[i] = null;
+      const holeIdx = inv.slots.findIndex((s, idx) => idx < clamped && s === null);
+      if (holeIdx !== -1) {
+        inv.slots[holeIdx] = itm;
+      } else {
+        overflow.push(itm);
+      }
     }
     inv.slots.length = clamped;
   }
   inv.capacity = clamped;
   return overflow;
+}
+
+export interface GearSwapResult {
+  ok: boolean;
+  reason?: string;
+  overflow: InventorySlotItem[];
+}
+
+export function resolveItemGearId(item: InventorySlotItem): string | null {
+  if (item.gearId && getGearItem(item.gearId)) return item.gearId;
+  if (item.equipKind === 'watch') return 'field_wristwatch';
+  if (item.equipKind === 'backpack' && item.equipValue) {
+    return legacyBackpackTierToGearId(item.equipValue as BackpackTierId);
+  }
+  if (item.equipKind === 'armor' && item.equipValue) {
+    return legacyArmorTierToGearId(item.equipValue as ArmorTierId);
+  }
+  return null;
+}
+
+/**
+ * Equips a gear item from `inv.slots[invIdx]` into `targetSlot` (or its preferred slot).
+ * Compacts items into remaining space cleanly and returns any `overflow` when capacity shrinks
+ * so callers can drop overflow on the ground or block instead of deleting items!
+ */
+export function equipGearFromInventorySlot(
+  inv: InventoryState,
+  equipped: EquippedGearLoadout,
+  invIdx: number,
+  targetSlot?: EquipmentPaneSlot,
+  enduranceLevel = 0,
+): GearSwapResult {
+  if (invIdx < 0 || invIdx >= inv.slots.length) {
+    return { ok: false, reason: 'Invalid slot.', overflow: [] };
+  }
+  const src = inv.slots[invIdx];
+  if (!src) return { ok: false, reason: 'Empty slot.', overflow: [] };
+  const gearId = resolveItemGearId(src);
+  const def = getGearItem(gearId);
+  if (!def) return { ok: false, reason: 'Item is not wearable gear.', overflow: [] };
+
+  const paneSlot = targetSlot ?? findPreferredPaneSlotForGear(equipped, def.id);
+  if (!paneSlot) return { ok: false, reason: 'No compatible gear slot.', overflow: [] };
+  const isTrinketPane =
+    paneSlot === 'trinket1' || paneSlot === 'trinket2' || paneSlot === 'trinket3' || paneSlot === 'trinket4';
+  if (isTrinketPane ? def.slot !== 'trinket' : def.slot !== paneSlot) {
+    return { ok: false, reason: `${def.name} cannot be worn in ${paneSlot}.`, overflow: [] };
+  }
+
+  const prevInst = equipped[paneSlot];
+  const nextInst = makeGearInstance(def.id, src.durability);
+  if (!nextInst) return { ok: false, reason: 'Invalid gear definition.', overflow: [] };
+
+  // Put displaced gear item back into the source inventory slot cleanly before capacity resize
+  inv.slots[invIdx] = prevInst ? makeGearInventoryItem(prevInst.gearId, prevInst.durability) : null;
+  equipped[paneSlot] = nextInst;
+
+  const stats = computeGearStats(equipped, enduranceLevel);
+  const overflow = resizeInventoryCapacity(inv, stats.inventoryCapacity);
+  return { ok: true, overflow };
+}
+
+/**
+ * Moves worn gear from `equipped[paneSlot]` back into `inv`.
+ * Handles backpack downsizing safely: moves displaced items into open holes first and returns any genuine overflow.
+ */
+export function unequipGearSlotToInventory(
+  inv: InventoryState,
+  equipped: EquippedGearLoadout,
+  paneSlot: EquipmentPaneSlot,
+  preferredInvIdx?: number,
+  enduranceLevel = 0,
+): GearSwapResult {
+  const prevInst = equipped[paneSlot];
+  if (!prevInst) return { ok: false, reason: 'Slot already empty.', overflow: [] };
+  const gearInvItem = makeGearInventoryItem(prevInst.gearId, prevInst.durability);
+
+  // Simulate post-unequip capacity first so we don't trap an item beyond the shrunk grid
+  equipped[paneSlot] = null;
+  const stats = computeGearStats(equipped, enduranceLevel);
+  const targetCap = stats.inventoryCapacity;
+
+  // Try placing into preferred slot if within targetCap, else first free hole inside [0..targetCap-1]
+  let placed = false;
+  if (
+    typeof preferredInvIdx === 'number' &&
+    preferredInvIdx >= 0 &&
+    preferredInvIdx < targetCap &&
+    inv.slots[preferredInvIdx] === null
+  ) {
+    inv.slots[preferredInvIdx] = gearInvItem;
+    placed = true;
+  } else {
+    for (let i = 0; i < targetCap; i++) {
+      if (inv.slots[i] === null) {
+        inv.slots[i] = gearInvItem;
+        placed = true;
+        break;
+      }
+    }
+  }
+
+  const overflow = resizeInventoryCapacity(inv, targetCap);
+  if (!placed) {
+    overflow.unshift(gearInvItem);
+  }
+  return { ok: true, overflow };
 }
 
 export function getBlockInventoryStacks(inv: InventoryState): InventorySlotItem[] {

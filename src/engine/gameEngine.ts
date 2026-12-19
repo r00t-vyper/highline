@@ -75,16 +75,32 @@ import {
   stepInfectedAI,
 } from '../sim/infected';
 import {
+  AggregatedGearStats,
+  EquipmentPaneSlot,
+  EquippedGearLoadout,
+  cloneEquippedGear,
+  computeGearStats,
+  createInitialEquippedGear,
+  getGearItem,
+  legacyArmorTierToGearId,
+  legacyBackpackTierToGearId,
+  makeGearInstance,
+  serializeNetGearSignature,
+  syncLegacyEquipablesFromGear,
+} from '../sim/gearRegistry';
+import {
   InventorySlotItem,
   InventoryState,
   addItemToGrid,
   blockLeavesFootprint,
   createStarterInventory,
+  equipGearFromInventorySlot,
   getBlockInventoryStacks,
   makeAmmoInventoryItem,
   makeBedrollInventoryItem,
   makeBlockInventoryItem,
   makeEquipableInventoryItem,
+  makeGearInventoryItem,
   makeMaterialInventoryItem,
   makeMedicalInventoryItem,
   makeMeleeInventoryItem,
@@ -93,7 +109,9 @@ import {
   quickTransferSlot,
   removeItemCodeFromGrid,
   resizeInventoryCapacity,
+  resolveItemGearId,
   transferBetweenSlotGrids,
+  unequipGearSlotToInventory,
 } from '../sim/inventory';
 import {
   FrontierNpc,
@@ -174,6 +192,7 @@ import {
   HalfVoxelWorld,
   SUBCHUNK_SIZE,
   VOXEL_SIZE,
+  chunkId,
   collectConnectedDoorVoxels,
   computeDoorPlacementVoxels,
   getDoorClosedItemId,
@@ -201,6 +220,7 @@ import {
   applyWeatherPreset,
   generateWyomingWorld,
   getBiomeAt,
+  getStructureFootprintBounds,
   riverCenterVx,
   sampleInfiniteTerrainHeightVy,
   sampleLandmarksForLod,
@@ -218,12 +238,14 @@ import {
   generateCorpseLootGrid,
   rollInfectedCorpseLoot,
 } from '../sim/worldLoot';
-import { HighlineMpClient, type MpConnectionStatus } from './mpClient';
+import { HighlineMpClient, loadMpProfile, saveMpProfile, type MpConnectionStatus } from './mpClient';
 import { RemotePlayerRenderer } from './remotePlayerRenderer';
-import type {
-  NetDoorState,
-  NetVoxelDelta,
-  PlayerAnimState,
+import {
+  DEFAULT_OUTFIT_HEX,
+  PLAYER_OUTFIT_COLORS,
+  type NetDoorState,
+  type NetVoxelDelta,
+  type PlayerAnimState,
 } from '../sim/netProtocol';
 import { DecodedWytexArchive, buildWyomingWytexBinary, decodeWytexBinary } from '../sim/wytex';
 import type { StartDeploymentConfig } from '../components/TitleScreen';
@@ -255,6 +277,13 @@ import { WildlifeSceneRenderer } from './wildlifeRenderer';
 
 export type { GameSettings, HudSnapshot };
 export { DEFAULT_GAME_SETTINGS };
+
+function compareDirtyCandidates(
+  a: { key: number; distSq: number },
+  b: { key: number; distSq: number },
+): number {
+  return a.distSq - b.distSq;
+}
 
 export interface BuildOption {
   blockId: number;
@@ -495,7 +524,7 @@ export class HighlineGameEngine {
   private readonly terrainGroup = new THREE.Group();
   private readonly lodGroup = new THREE.Group();
   private readonly debrisGroup = new THREE.Group();
-  private readonly subchunkMeshes = new Map<string, SubchunkMeshBundle>();
+  private readonly subchunkMeshes = new Map<number, SubchunkMeshBundle>();
   private readonly debrisMeshes = new Map<number, THREE.Group>();
   private readonly debrisBoxGeoCache = new Map<number, THREE.BoxGeometry>();
   private readonly buildWireframe: THREE.LineSegments;
@@ -506,7 +535,8 @@ export class HighlineGameEngine {
   private readonly worldLightPool: THREE.PointLight[] = [];
   private worldLightAccum = 0;
   private activeWorldLightCount = 0;
-  private readonly dirtySortScratch: Array<{ key: string; distSq: number }> = [];
+  private readonly dirtySortScratch: Array<{ key: number; distSq: number }> = [];
+  private readonly dirtyCandidatePool: Array<{ key: number; distSq: number }> = [];
   private readonly campfireCache: Array<{ key: string; x: number; y: number; z: number }> = [];
   private campfireCacheAccum = 0;
   private lastCampfireCount = -1;
@@ -546,6 +576,8 @@ export class HighlineGameEngine {
   private player!: CharacterState;
   private skills: SkillsState = createInitialSkills();
   private equipables: EquipablesState = createInitialEquipables();
+  private equippedGear: EquippedGearLoadout = createInitialEquippedGear();
+  private playerOutfitHex: number = loadMpProfile().outfitHex || DEFAULT_OUTFIT_HEX;
   private inventory: InventoryState = createStarterInventory(12);
   private pouch: ResourcePouch = createStartingPouch();
 
@@ -668,6 +700,10 @@ export class HighlineGameEngine {
   private lastShadowPz = Number.NaN;
   private dirtyShadow = true;
   private propsVisDirty = false;
+  private lodDirtyFromStream = false;
+  private lodRebuildCooldown = 0;
+  private hudMinimalF1 = false;
+  private bootCancelled = false;
   private fpsAvg = 60;
   private frameMsAvg = 16.6;
   private chunkRebuildsThisFrame = 0;
@@ -928,15 +964,23 @@ export class HighlineGameEngine {
     });
   }
 
+  cancelLoadingToTitle(): void {
+    this.bootCancelled = true;
+    this.worldReady = true;
+    this.mode = 'title';
+    this.reportLoading('Cancelled', '', 100, true);
+    this.emitHud();
+  }
+
   private async bootInitialWorldStaged(autostart: boolean): Promise<void> {
     try {
       this.reportLoading('Textures & atmosphere', 'Building Wyoming material atlas...', 26);
       await this.nextPaintTick();
-      if (this.disposed) return;
+      if (this.disposed || this.bootCancelled) return;
 
       this.reportLoading('World & landmarks', 'Generating terrain, rivers & dry sites...', 48);
       await this.nextPaintTick();
-      if (this.disposed) return;
+      if (this.disposed || this.bootCancelled) return;
 
       this.setupWorldSession(
         {
@@ -949,11 +993,11 @@ export class HighlineGameEngine {
         },
         true,
       );
-      if (this.disposed) return;
+      if (this.disposed || this.bootCancelled) return;
 
       this.reportLoading('Nearby chunks', 'Meshing spawn area & horizon rings...', 74);
       await this.nextPaintTick();
-      if (this.disposed) return;
+      if (this.disposed || this.bootCancelled) return;
 
       // Fast playable radius first; outer ring streams in background while playing
       this.remeshNearbyPlayableChunks(this.isSoftwareGl ? 34 : 46);
@@ -965,15 +1009,17 @@ export class HighlineGameEngine {
 
       this.reportLoading('Shader warmup', 'Precompiling materials for smooth FPS...', 92);
       await this.nextPaintTick();
-      if (this.disposed) return;
+      if (this.disposed || this.bootCancelled) return;
 
-      try {
-        this.renderer.compile(this.scene, this.camera);
-      } catch {
-        // Ignore headless compile errors
+      if (!this.isSoftwareGl) {
+        try {
+          this.renderer.compile(this.scene, this.camera);
+        } catch {
+          // Ignore headless compile errors
+        }
       }
 
-      if (autostart) {
+      if (autostart && !this.bootCancelled) {
         this.mode = 'playing';
         this.audio.stopTitleMusic();
       }
@@ -1084,10 +1130,9 @@ export class HighlineGameEngine {
   }
 
   private isSubchunkReadyForProps = (cx: number, cy: number, cz: number): boolean => {
-    const k = `${cx},${cy},${cz}`;
-    const kBelow = `${cx},${Math.max(0, cy - 1)},${cz}`;
-    if (this.world.dirtyKeys.has(k) || this.world.dirtyKeys.has(kBelow)) return false;
-    return this.subchunkMeshes.has(k) || this.subchunkMeshes.has(kBelow);
+    const k = chunkId(cx, cy, cz);
+    if (this.world.dirtyKeys.has(k)) return false;
+    return this.subchunkMeshes.has(k);
   };
 
   updateSettings(patch: Partial<GameSettings>): void {
@@ -1191,6 +1236,8 @@ export class HighlineGameEngine {
       bio: JSON.parse(JSON.stringify(this.player.bio)),
       skills: JSON.parse(JSON.stringify(this.skills)),
       equipables: JSON.parse(JSON.stringify(this.equipables)),
+      equippedGear: cloneEquippedGear(this.equippedGear),
+      outfitHex: this.playerOutfitHex,
       inventory: JSON.parse(JSON.stringify(this.inventory)),
       pouch: { ...this.pouch },
       ownedWeaponCodes: [...this.ownedWeaponCodes],
@@ -1296,6 +1343,12 @@ export class HighlineGameEngine {
       this.player.bio.alive = true;
       this.skills = JSON.parse(JSON.stringify(opts.savedChar.skills));
       this.equipables = JSON.parse(JSON.stringify(opts.savedChar.equipables));
+      this.equippedGear = opts.savedChar.equippedGear
+        ? cloneEquippedGear(opts.savedChar.equippedGear)
+        : createInitialEquippedGear();
+      if (typeof opts.savedChar.outfitHex === 'number') {
+        this.playerOutfitHex = opts.savedChar.outfitHex;
+      }
       this.inventory = JSON.parse(JSON.stringify(opts.savedChar.inventory));
       this.pouch = { ...opts.savedChar.pouch };
       this.ownedWeaponCodes = [...opts.savedChar.ownedWeaponCodes];
@@ -1303,6 +1356,20 @@ export class HighlineGameEngine {
       this.psilocybinPermanentBonus = opts.savedChar.psilocybinPermanentBonus ?? 0;
     } else if (this.playMode === 'creative') {
       this.skills = createInitialSkills();
+      this.equippedGear = {
+        head: makeGearInstance('ballistic_helmet'),
+        face: makeGearInstance('respirator_mask'),
+        vest: makeGearInstance('guard_plate'),
+        jacket: makeGearInstance('leather_duster'),
+        pants: makeGearInstance('cargo_pants'),
+        boots: makeGearInstance('combat_boots'),
+        backpack: makeGearInstance('alpine_pack'),
+        watch: makeGearInstance('field_wristwatch'),
+        trinket1: null,
+        trinket2: null,
+        trinket3: null,
+        trinket4: null,
+      };
       this.equipables = {
         watchEquipped: true,
         backpackTier: 'alpine_pack',
@@ -1334,6 +1401,7 @@ export class HighlineGameEngine {
     } else {
       // Plane crash survival start: ONLY Crowbar + 1 emergency bandage, Empty Hands first on hotbar!
       this.skills = createInitialSkills();
+      this.equippedGear = createInitialEquippedGear();
       this.equipables = createInitialEquipables();
       this.inventory = createStarterInventory(12);
       this.pouch = createStartingPouch();
@@ -1341,6 +1409,14 @@ export class HighlineGameEngine {
       this.ammoReserves = { rifle3006: 0, carbine300blk: 0, shotgun12ga: 0, pistol9mm: 0, rimfire22: 0, arrows: 0 };
       this.psilocybinPermanentBonus = 0;
     }
+
+    const syncedStats = syncLegacyEquipablesFromGear(
+      this.equipables,
+      this.equippedGear,
+      this.skills.endurance.level,
+    );
+    const capOverflow = resizeInventoryCapacity(this.inventory, syncedStats.inventoryCapacity);
+    this.handleGearOverflowItems(capOverflow);
 
     // Initialize runtime magazines for all 13 catalog weapons
     this.weaponsByCode = {};
@@ -1494,6 +1570,11 @@ export class HighlineGameEngine {
       savedWorld,
     });
 
+    const maybeOutfit = (config as StartDeploymentConfig & { outfitHex?: number }).outfitHex;
+    if (typeof maybeOutfit === 'number' && !savedChar?.outfitHex) {
+      this.setPlayerOutfitHex(maybeOutfit);
+    }
+
     this.audio.unlock();
     this.audio.stopTitleMusic();
     this.mode = 'playing';
@@ -1556,6 +1637,7 @@ export class HighlineGameEngine {
     onStatus?: (status: MpConnectionStatus, detail?: string) => void;
   }): void {
     this.disconnectMultiplayer(false);
+    this.playerOutfitHex = opts.outfitHex;
     this.mpPendingJoinLabel = opts.joinLabel || opts.address.trim();
 
     this.mpClient = new HighlineMpClient({
@@ -1784,7 +1866,10 @@ export class HighlineGameEngine {
       },
     });
 
-    this.mpClient.connect(opts);
+    this.mpClient.connect({
+      ...opts,
+      gear: serializeNetGearSignature(this.equippedGear),
+    });
   }
 
   disconnectMultiplayer(emitStatus = true): void {
@@ -2173,36 +2258,122 @@ export class HighlineGameEngine {
     }
   }
 
+  private handleGearOverflowItems(overflow: InventorySlotItem[]): void {
+    if (!overflow || overflow.length === 0 || !this.player) return;
+    for (const item of overflow) {
+      if (!addItemToGrid(this.inventory.slots, item)) {
+        const dropKind =
+          item.weaponCode
+            ? 'gun'
+            : item.ammoKey
+              ? 'ammo'
+              : item.category === 'medical'
+                ? 'medkit'
+                : item.category === 'food'
+                  ? 'ration'
+                  : 'scrap';
+        this.worldLoot.push(
+          createWorldLootItem({
+            kind: dropKind,
+            x: this.player.x + (Math.random() - 0.5) * 0.7,
+            y: this.player.y + 0.12,
+            z: this.player.z + (Math.random() - 0.5) * 0.7,
+            yaw: 0,
+            label: item.name,
+            weaponCode: item.weaponCode,
+          }),
+        );
+        this.pushFeed(`Backpack shrank — dropped ${item.name} at feet.`);
+      }
+    }
+    this.lootRenderer?.sync(this.worldLoot, this.player.x, this.player.z, this.simTime);
+  }
+
+  private syncGearLoadoutEffects(reasonBanner?: string): AggregatedGearStats {
+    const stats = syncLegacyEquipablesFromGear(
+      this.equipables,
+      this.equippedGear,
+      this.skills.endurance.level,
+    );
+    const overflow = resizeInventoryCapacity(this.inventory, stats.inventoryCapacity);
+    this.handleGearOverflowItems(overflow);
+    if (reasonBanner) this.pushBanner(reasonBanner);
+    this.syncOwnedWeaponsFromInventory();
+    this.rebuildHotbarWheel();
+    this.emitHud();
+    return stats;
+  }
+
+  equipInventoryGearSlot(invIdx: number, targetSlot?: EquipmentPaneSlot): { ok: boolean; reason?: string } {
+    const item = this.inventory.slots[invIdx];
+    const res = equipGearFromInventorySlot(
+      this.inventory,
+      this.equippedGear,
+      invIdx,
+      targetSlot,
+      this.skills.endurance.level,
+    );
+    if (!res.ok) {
+      if (res.reason) this.pushFeed(res.reason);
+      return res;
+    }
+    this.handleGearOverflowItems(res.overflow);
+    const def = item ? getGearItem(resolveItemGearId(item)) : null;
+    this.audio.playQuestChime();
+    this.syncGearLoadoutEffects(def ? `Equipped ${def.name}` : undefined);
+    return res;
+  }
+
+  unequipGearPaneSlot(paneSlot: EquipmentPaneSlot, preferredInvIdx?: number): { ok: boolean; reason?: string } {
+    const prev = this.equippedGear[paneSlot];
+    const def = prev ? getGearItem(prev.gearId) : null;
+    const res = unequipGearSlotToInventory(
+      this.inventory,
+      this.equippedGear,
+      paneSlot,
+      preferredInvIdx,
+      this.skills.endurance.level,
+    );
+    if (!res.ok) {
+      if (res.reason) this.pushFeed(res.reason);
+      return res;
+    }
+    this.handleGearOverflowItems(res.overflow);
+    this.audio.playWeaponCycle('reload');
+    this.syncGearLoadoutEffects(def ? `Unequipped ${def.name}` : undefined);
+    return res;
+  }
+
+  moveInventorySlot(fromIdx: number, toIdx: number): void {
+    transferBetweenSlotGrids(this.inventory.slots, fromIdx, this.inventory.slots, toIdx);
+    this.rebuildHotbarWheel();
+    this.emitHud();
+  }
+
+  setPlayerOutfitHex(hex: number): void {
+    const valid = PLAYER_OUTFIT_COLORS.some((c) => c.hex === hex);
+    this.playerOutfitHex = valid ? hex : DEFAULT_OUTFIT_HEX;
+    const prof = loadMpProfile();
+    saveMpProfile({ ...prof, outfitHex: this.playerOutfitHex });
+    this.emitHud();
+  }
+
+  getPlayerOutfitHex(): number {
+    return this.playerOutfitHex;
+  }
+
   useInventorySlot(slotIdx: number): void {
     const item = this.inventory.slots[slotIdx];
     if (!item) return;
 
+    const gearId = resolveItemGearId(item);
+    if (gearId && getGearItem(gearId)) {
+      this.equipInventoryGearSlot(slotIdx);
+      return;
+    }
+
     if (item.category === 'equipable' && item.equipKind && item.equipValue) {
-      if (item.equipKind === 'watch') {
-        this.equipables.watchEquipped = true;
-        this.inventory.slots[slotIdx] = null;
-        this.pushBanner('Field Wristwatch Equipped — Clock & Moon Phase Active');
-        this.audio.playQuestChime();
-      } else if (item.equipKind === 'backpack') {
-        const tierId = item.equipValue as keyof typeof BACKPACK_TIERS;
-        const def = BACKPACK_TIERS[tierId];
-        if (def) {
-          this.equipables.backpackTier = tierId;
-          this.inventory.slots[slotIdx] = null;
-          resizeInventoryCapacity(this.inventory, def.slots);
-          this.pushBanner(`Equipped ${def.name} (${def.slots} Slots)`);
-          this.audio.playQuestChime();
-        }
-      } else if (item.equipKind === 'armor') {
-        const armorId = item.equipValue as keyof typeof ARMOR_TIERS;
-        const def = ARMOR_TIERS[armorId];
-        if (def) {
-          this.equipables.armorTier = armorId;
-          this.inventory.slots[slotIdx] = null;
-          this.pushBanner(`Equipped ${def.name}`);
-          this.audio.playWeaponCycle('reload');
-        }
-      } else if (item.equipKind === 'light') {
+      if (item.equipKind === 'light') {
         const lightId = item.equipValue as keyof typeof HANDHELD_LIGHTS;
         grantOwnedLight(this.equipables, lightId);
         this.equipables.activeLight = lightId;
@@ -2461,12 +2632,31 @@ export class HighlineGameEngine {
       addItemToGrid(this.inventory.slots, makeWeaponInventoryItem(out.weaponCode, FIREARM_DISPLAY_LABELS[out.weaponCode] ?? out.weaponCode));
       this.pushFeed(`Crafted ${FIREARM_DISPLAY_LABELS[out.weaponCode] ?? out.weaponCode}.`);
     } else if (out.kind === 'armor') {
-      this.equipables.armorTier = out.armorTier;
-      this.pushBanner(`Crafted & Equipped ${ARMOR_TIERS[out.armorTier].name}`);
+      const gId = legacyArmorTierToGearId(out.armorTier);
+      const gearDef = getGearItem(gId);
+      const nextInst = makeGearInstance(gId);
+      if (gearDef && nextInst) {
+        const slotKey = gearDef.slot as 'head' | 'face' | 'vest' | 'jacket' | 'pants' | 'boots';
+        const prev = this.equippedGear[slotKey];
+        this.equippedGear[slotKey] = nextInst;
+        if (prev) {
+          this.handleGearOverflowItems([makeGearInventoryItem(prev.gearId, prev.durability)]);
+        }
+      }
+      this.syncGearLoadoutEffects(`Crafted & Equipped ${ARMOR_TIERS[out.armorTier].name}`);
     } else if (out.kind === 'backpack') {
-      this.equipables.backpackTier = out.backpackTier;
-      resizeInventoryCapacity(this.inventory, BACKPACK_TIERS[out.backpackTier].slots);
-      this.pushBanner(`Crafted & Equipped ${BACKPACK_TIERS[out.backpackTier].name}`);
+      const gId = legacyBackpackTierToGearId(out.backpackTier);
+      if (gId) {
+        const nextInst = makeGearInstance(gId);
+        if (nextInst) {
+          const prev = this.equippedGear.backpack;
+          this.equippedGear.backpack = nextInst;
+          if (prev) {
+            this.handleGearOverflowItems([makeGearInventoryItem(prev.gearId, prev.durability)]);
+          }
+        }
+      }
+      this.syncGearLoadoutEffects(`Crafted & Equipped ${BACKPACK_TIERS[out.backpackTier].name}`);
     } else if (out.kind === 'light') {
       grantOwnedLight(this.equipables, out.lightId);
       this.equipables.lightOn = true;
@@ -2519,11 +2709,17 @@ export class HighlineGameEngine {
 
     if (q.kind === 'gather_hemp_yarrow') {
       this.pouch.hemp = Math.max(0, this.pouch.hemp - 2);
-      this.equipables.watchEquipped = true;
-      if (BACKPACK_TIERS[this.equipables.backpackTier].slots < 18) {
-        this.equipables.backpackTier = 'daypack';
-        resizeInventoryCapacity(this.inventory, 18);
+      if (!this.equippedGear.watch) {
+        this.equippedGear.watch = makeGearInstance('field_wristwatch');
       }
+      if (BACKPACK_TIERS[this.equipables.backpackTier].slots < 18) {
+        const prevPack = this.equippedGear.backpack;
+        this.equippedGear.backpack = makeGearInstance('daypack');
+        if (prevPack) {
+          this.handleGearOverflowItems([makeGearInventoryItem(prevPack.gearId, prevPack.durability)]);
+        }
+      }
+      this.syncGearLoadoutEffects();
       addSkillXp(this.skills, 'crafting', 120);
       this.pushBanner('Quest Complete: Trail Daypack & Wristwatch!');
     } else if (q.kind === 'ambulance_medcase') {
@@ -2713,6 +2909,13 @@ export class HighlineGameEngine {
       }
 
       const code = e.code;
+
+      if (code === 'F1') {
+        e.preventDefault();
+        this.hudMinimalF1 = !this.hudMinimalF1;
+        this.emitHud();
+        return;
+      }
 
       if (code === 'F3') {
         e.preventDefault();
@@ -3013,10 +3216,12 @@ export class HighlineGameEngine {
       this.contextLost = false;
       this.dirtyShadow = true;
       this.renderer.shadowMap.needsUpdate = this.renderer.shadowMap.enabled;
-      try {
-        this.renderer.compile(this.scene, this.camera);
-      } catch {
-        // ignore
+      if (!this.isSoftwareGl) {
+        try {
+          this.renderer.compile(this.scene, this.camera);
+        } catch {
+          // ignore
+        }
       }
     };
     this.renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
@@ -3026,6 +3231,8 @@ export class HighlineGameEngine {
       const w = this.container.clientWidth || window.innerWidth;
       const h = this.container.clientHeight || window.innerHeight;
       if (w < 2 || h < 2) return;
+      const pCfg = this.getPresetConfig(this.settings.graphicsPreset);
+      this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, pCfg.pixelRatioCap));
       this.camera.aspect = w / h;
       this.camera.updateProjectionMatrix();
       this.renderer.setSize(w, h);
@@ -3122,7 +3329,7 @@ export class HighlineGameEngine {
           dy: fwd.y,
           dz: fwd.z,
           weaponCode: w.code,
-          suppressed: Boolean(firearm.suppressed),
+          suppressed: Boolean(cat.firearm.suppressed),
         },
       });
     }
@@ -3186,6 +3393,22 @@ export class HighlineGameEngine {
       swayRad,
     );
     this.projectiles.push(...spawned);
+    if (this.mpClient?.getStatus() === 'connected') {
+      this.mpClient.send({
+        type: 'projectile_fire',
+        proj: {
+          ownerId: this.mpClient.getPlayerId() ?? '',
+          x: eyePos.x,
+          y: eyePos.y,
+          z: eyePos.z,
+          dx: fwd.x,
+          dy: fwd.y,
+          dz: fwd.z,
+          weaponCode: w.code,
+          suppressed: Boolean(firearm.suppressed),
+        },
+      });
+    }
 
     // Sound stimuli for zombies & wildlife
     this.soundStimuli.push({
@@ -3574,8 +3797,8 @@ export class HighlineGameEngine {
     }
     const playerD = Math.hypot(this.player.x - wx, this.player.z - wz);
     if (playerD < 5.5 && this.playMode !== 'creative') {
-      const armor = ARMOR_TIERS[this.equipables.armorTier];
-      const dmg = Math.round((1 - playerD / 6) * 58 * (1 - armor.damageReduction));
+      const totalArmor = computeGearStats(this.equippedGear, this.skills.endurance.level).totalArmor;
+      const dmg = Math.round((1 - playerD / 6) * 58 * (1 - totalArmor));
       applyPlayerTrauma(this.player, 'thorax', dmg, 0.3, 0);
       this.damageFlashTimer = 0.45;
     }
@@ -3887,9 +4110,33 @@ export class HighlineGameEngine {
 
     const isColLoaded = (colX: number, colZ: number) => {
       for (let cy = 0; cy < CHUNKS_Y; cy++) {
-        if (this.subchunkMeshes.has(`${colX},${cy},${colZ}`)) return true;
+        if (this.subchunkMeshes.has(chunkId(colX, cy, colZ))) return true;
       }
       return false;
+    };
+
+    const isLandmarkLoaded = (lm: { kind: Parameters<typeof getStructureFootprintBounds>[0]; vx: number; vy: number; vz: number }) => {
+      const bounds = getStructureFootprintBounds(lm.kind);
+      const structCy = Math.max(1, Math.min(CHUNKS_Y - 1, Math.floor((lm.vy + 4) / SUBCHUNK_SIZE)));
+      const groundCy = Math.max(0, structCy - 1);
+      const pts: Array<[number, number]> = [
+        [lm.vx, lm.vz],
+        [lm.vx + bounds.minX * 0.75, lm.vz + bounds.minZ * 0.75],
+        [lm.vx + bounds.maxX * 0.75, lm.vz + bounds.minZ * 0.75],
+        [lm.vx + bounds.minX * 0.75, lm.vz + bounds.maxZ * 0.75],
+        [lm.vx + bounds.maxX * 0.75, lm.vz + bounds.maxZ * 0.75],
+      ];
+      for (const [px, pz] of pts) {
+        const cx = Math.floor(px / SUBCHUNK_SIZE);
+        const cz = Math.floor(pz / SUBCHUNK_SIZE);
+        if (!this.world.isColumnGenerated(cx, cz)) return false;
+        const kStruct = chunkId(cx, structCy, cz);
+        const kGround = chunkId(cx, groundCy, cz);
+        const structReady = !this.world.dirtyKeys.has(kStruct) && this.subchunkMeshes.has(kStruct);
+        const groundReady = !this.world.dirtyKeys.has(kGround) && this.subchunkMeshes.has(kGround);
+        if (!structReady && !groundReady) return false;
+      }
+      return true;
     };
 
     const loadR = Math.max(4, Math.min(10, Math.round(this.settings.renderDistanceChunks ?? 6)));
@@ -3934,6 +4181,8 @@ export class HighlineGameEngine {
         this.isSoftwareGl ? Math.max(16, spec.treeStepVox * 2) : spec.treeStepVox,
         spec.detailFraction,
         isColLoaded,
+        isLandmarkLoaded,
+        i === 0,
       );
       if (propsGeo) {
         const pMesh = new THREE.Mesh(propsGeo, mat);
@@ -4546,6 +4795,15 @@ export class HighlineGameEngine {
         this.stepPlaying(dt);
         this.simAccum = 0;
       }
+      // Remesh once per rendered frame (never per physics substep!) with strict nearest-first 3.2 ms budget
+      if (this.world.dirtyKeys.size > 0) {
+        this.remeshDirtySubchunksBudgeted(3, 3.2);
+      }
+      if (this.propsVisDirty) {
+        this.propsVisDirty = false;
+        this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
+        this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
+      }
     }
 
     // Distance-pool the 4 reusable world PointLights gently (~2 Hz) so fragment shaders stay lean
@@ -4555,14 +4813,14 @@ export class HighlineGameEngine {
       this.syncWorldPointLights(false);
     }
 
-    // Throttled shadow-map updates: title orbits refresh at ~3 Hz instead of 60 Hz!
+    // Throttled shadow-map updates: 2.5m movement threshold & 0.35s idle cadence prevent walking shadow thrashing
     if (this.renderer.shadowMap.enabled) {
       this.shadowUpdateAccum += dt;
       const movedShadow =
         this.mode === 'playing' &&
         this.player &&
-        (Math.abs(this.player.x - this.lastShadowPx) > 0.45 || Math.abs(this.player.z - this.lastShadowPz) > 0.45);
-      const minInterval = this.mode === 'title' ? 0.35 : 0.10;
+        (Math.abs(this.player.x - this.lastShadowPx) > 2.5 || Math.abs(this.player.z - this.lastShadowPz) > 2.5);
+      const minInterval = 0.35;
       if (this.dirtyShadow || movedShadow || this.shadowUpdateAccum >= minInterval) {
         this.renderer.shadowMap.needsUpdate = true;
         this.dirtyShadow = false;
@@ -4785,10 +5043,12 @@ export class HighlineGameEngine {
       if (this.sleepTimer === 0) this.sleepFadeAlpha = 0;
     }
 
-    const armorDef = ARMOR_TIERS[this.equipables.armorTier];
-    const packDef = BACKPACK_TIERS[this.equipables.backpackTier];
-    this.player.bio.clothingClo = 0.75 + armorDef.cloBonus;
-    this.player.bio.carriedMassKg = Math.max(2, this.inventory.slots.filter(Boolean).length * 0.85 - packDef.carryBonusKg * 0.25);
+    const gearStats = computeGearStats(this.equippedGear, this.skills.endurance.level);
+    this.player.bio.clothingClo = 0.75 + gearStats.totalCloBonus;
+    this.player.bio.carriedMassKg = Math.max(
+      2,
+      this.inventory.slots.filter(Boolean).length * 0.75 + gearStats.totalWeightKg * 0.45,
+    );
 
     // Tick 7 Days to Die Timed Container / Abandoned Car Search
     if (this.activeSearch) {
@@ -4881,6 +5141,9 @@ export class HighlineGameEngine {
           leanTarget,
           stanceTarget,
           enduranceLevel: this.skills.endurance.level,
+          speedMult: gearStats.speedMult,
+          staminaRegenMult: gearStats.staminaRegenMult,
+          stealthMult: gearStats.stealthMult,
         },
         this.world,
         dt,
@@ -4954,14 +5217,18 @@ export class HighlineGameEngine {
     }
 
     // Biometrics, Radiation & Thermal Coupling
-    const radShield = 1 - armorDef.radProtection;
+    const radShield = 1 - gearStats.totalRadProtection;
     const rawRad = this.propagation.sampleRadiationMsvH(this.world, this.player.x, this.player.y + 0.9, this.player.z);
     const ambientRad = rawRad * radShield;
     const activeLightDef = HANDHELD_LIGHTS[this.equipables.activeLight];
     const lightWarmth = this.equipables.lightOn ? activeLightDef.warmthC : 0;
     const radiantWarmth = this.propagation.sampleRadiantWarmthC(this.world, this.player.x, this.player.y + 0.8, this.player.z) + lightWarmth;
 
-    stepCharacterBiometrics(this.player, this.climate, radiantWarmth, ambientRad, this.world, dt);
+    stepCharacterBiometrics(this.player, this.climate, radiantWarmth, ambientRad, this.world, dt, {
+      coldResist: gearStats.coldResist,
+      bleedResist: gearStats.bleedResist,
+      radResist: gearStats.totalRadProtection,
+    });
 
     // Torch ignition of nearby weed crops!
     if (this.equipables.lightOn && activeLightDef.ignitesCrops && Math.random() < dt * 2.5) {
@@ -5012,8 +5279,8 @@ export class HighlineGameEngine {
       this.playerLight.intensity = 0;
     }
 
-    // Voxel Water Flow, Fire, Leaf Decay & Regrowth
-    const waterMoved = this.propagation.stepWaterFlow(this.world, dt);
+    // Voxel Water Flow, Fire, Leaf Decay & Regrowth (remeshing is budgeted once per rendered frame in loop())
+    this.propagation.stepWaterFlow(this.world, dt);
     const fireParts = this.propagation.stepFire(this.world, dt, this.climate.windX, this.climate.windZ, this.climate.rainIntensity);
     for (const fp of fireParts) {
       this.spawnParticles(fp.x, fp.y, fp.z, 1, fp.type === 'ember' ? 0xf2a544 : 0x5c5854, 1.4, 0.08);
@@ -5022,14 +5289,11 @@ export class HighlineGameEngine {
     for (const dl of decayedLeaves) {
       this.spawnParticles(dl.x, dl.y, dl.z, 2, dl.colorHex, 1.2, 0.07);
     }
-    if (waterMoved > 0 || decayedLeaves.length > 0 || this.world.dirtyKeys.size > 0) {
-      // Strict nearest-first 3.2 ms budget keeps frame times silky during heavy exploration
-      this.remeshDirtySubchunksBudgeted(3, 3.2);
-    }
-    if (this.propsVisDirty) {
-      this.propsVisDirty = false;
-      this.furnitureRenderer.updateVisibility(this.isSubchunkReadyForProps);
-      this.propsRenderer.updateVisibility(this.isSubchunkReadyForProps);
+    if (this.lodRebuildCooldown > 0) this.lodRebuildCooldown -= dt;
+    if (this.lodDirtyFromStream && this.lodRebuildCooldown <= 0) {
+      this.lodDirtyFromStream = false;
+      this.lodRebuildCooldown = 0.4;
+      this.updateDistantLodRings(true);
     }
 
     // Periodic scent node for blood tracking
@@ -5131,6 +5395,8 @@ export class HighlineGameEngine {
       diffDmgMult,
       this.raiders,
       this.npcs,
+      [],
+      this.wildlife,
     );
     if (infRes.playerHit) {
       this.damageFlashTimer = 0.35;
@@ -5143,6 +5409,22 @@ export class HighlineGameEngine {
         this.spawnParticles(deadRaider.x, deadRaider.y + 1.0, deadRaider.z, 10, 0x8a2420, 3.2, 0.06);
         this.pushFeed(`Infected mauled ${deadRaider.name}.`);
       }
+    }
+    if (infRes.wildlifeKilledId !== undefined) {
+      const prey = this.wildlife.find((x) => x.id === infRes.wildlifeKilledId);
+      if (prey) {
+        this.spawnParticles(prey.x, prey.y + 0.6, prey.z, 8, 0x8a2420, 2.8, 0.05);
+      }
+    }
+    if (infRes.eatingTriggered) {
+      let minFeedDist = 999;
+      for (const inf of this.infected) {
+        if (inf.alive && inf.state === 'eat') {
+          const d = Math.hypot(inf.x - this.player.x, inf.z - this.player.z);
+          if (d < minFeedDist) minFeedDist = d;
+        }
+      }
+      if (minFeedDist < 28) this.audio.playZombieFeed(minFeedDist);
     }
     if (infRes.telegraphTriggered) {
       this.audio.playInfectedTelegraph();
@@ -5158,7 +5440,7 @@ export class HighlineGameEngine {
       this.world,
       dt,
       playerVuln,
-      armorDef.damageReduction,
+      gearStats.totalArmor,
       this.infected,
       this.npcs,
       diffDmgMult,
@@ -5275,7 +5557,7 @@ export class HighlineGameEngine {
       isNight,
       moonPhase.isFullMoon,
       playerVuln,
-      armorDef.damageReduction,
+      gearStats.totalArmor,
       diffDmgMult,
     );
     if (wildRes.wolfHowlDistM !== undefined) {
@@ -5470,6 +5752,7 @@ export class HighlineGameEngine {
       scopedHideViewmodel: isAimingNow && scopeType !== 'iron',
       bikeHeadYawOffset: this.mountedBikeId !== null ? this.bikeHeadYawOffset : 0,
       bikeSteerAngle: this.mountedBikeId !== null ? this.bikeSteerInput : 0,
+      watchEquipped: gearStats.watchEquipped,
     });
 
     // Grounded 3D First-Person Legs (anchored to exact footGroundY so boots NEVER float on slopes/slabs!)
@@ -5659,6 +5942,7 @@ export class HighlineGameEngine {
           heldItem,
           hp: getOverallHealthPercent(this.player.bio),
           alive: this.player.bio.alive,
+          gear: serializeNetGearSignature(this.equippedGear),
         });
       }
     }
@@ -5668,7 +5952,7 @@ export class HighlineGameEngine {
     if (this.hudAccum >= 0.10) {
       this.hudAccum = 0;
       const mpSleep = this.mpClient?.getSleepStatus();
-      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''},${this.mpClient?.getStatus() ?? ''},${this.mpClient?.getPlayerCount() ?? 0},${this.mpClient?.getPingMs() ?? 0},${mpSleep ? `${mpSleep.sleeping}/${mpSleep.total}` : ''}`;
+      const sig = `${Math.round(this.player.x * 2)},${Math.round(this.player.y * 2)},${Math.round(this.player.z * 2)},${Math.round(this.player.yaw * 20)},${Math.round(this.player.bio.stamina)},${Math.round(this.fpsAvg)},${this.activeHotbarIndex},${this.collidesWithLootPrompt ?? ''},${this.bannerMsg ?? ''},${Math.round(this.hitMarkerTimer * 10)},${Math.round(this.damageFlashTimer * 10)},${this.detectionArcs.length},${this.chatterLines.length},${this.mode},${this.player.creativeFlying ? 1 : 0},${this.mountedBikeId ?? ''},${this.hudMinimalF1 ? 1 : 0},${this.mpClient?.getStatus() ?? ''},${this.mpClient?.getPlayerCount() ?? 0},${this.mpClient?.getPingMs() ?? 0},${mpSleep ? `${mpSleep.sleeping}/${mpSleep.total}` : ''}`;
       if (sig !== this.lastHudSig) {
         this.lastHudSig = sig;
         this.emitHud();
@@ -5809,7 +6093,7 @@ export class HighlineGameEngine {
     this.lastCampfireCount = -1;
   }
 
-  private removeSubchunkMeshes(key: string): void {
+  private removeSubchunkMeshes(key: number): void {
     const b = this.subchunkMeshes.get(key);
     if (!b) return;
     for (const m of [b.solid, b.cutout, b.glass, b.water]) {
@@ -5821,7 +6105,7 @@ export class HighlineGameEngine {
     this.subchunkMeshes.delete(key);
   }
 
-  private remeshSingleSubchunk(k: string): void {
+  private remeshSingleSubchunk(k: number): void {
     const sc = this.world.chunkMap.get(k);
     if (!sc || (sc.isHomogeneous() && sc.uniformBlockId === BLOCK_IDS.AIR)) {
       this.removeSubchunkMeshes(k);
@@ -5843,6 +6127,7 @@ export class HighlineGameEngine {
     const pCfg = this.getPresetConfig(this.settings.graphicsPreset);
     const allowCutoutShadow = !this.isSoftwareGl && pCfg.cutoutShadowDistSq > 0 && distSq <= pCfg.cutoutShadowDistSq;
 
+    const hadBundle = this.subchunkMeshes.has(k);
     let bundle = this.subchunkMeshes.get(k);
     if (!bundle) {
       bundle = { centerX, centerZ };
@@ -5851,6 +6136,7 @@ export class HighlineGameEngine {
       bundle.centerX = centerX;
       bundle.centerZ = centerZ;
     }
+    const targetBundle: SubchunkMeshBundle = bundle;
 
     const swapSlot = (
       slot: 'solid' | 'cutout' | 'glass' | 'water',
@@ -5860,12 +6146,12 @@ export class HighlineGameEngine {
       receiveShadow: boolean,
       renderOrder: number,
     ) => {
-      const existing = bundle![slot];
+      const existing = targetBundle[slot];
       if (!geo) {
         if (existing) {
           this.terrainGroup.remove(existing);
           existing.geometry.dispose();
-          delete bundle![slot];
+          delete targetBundle[slot];
         }
         return;
       }
@@ -5881,7 +6167,7 @@ export class HighlineGameEngine {
         m.receiveShadow = receiveShadow;
         m.renderOrder = renderOrder;
         this.terrainGroup.add(m);
-        bundle![slot] = m;
+        targetBundle[slot] = m;
       }
     };
 
@@ -5890,14 +6176,28 @@ export class HighlineGameEngine {
     swapSlot('glass', geos.glassGeo, this.wytexGpu.glassMaterial, false, false, 2);
     swapSlot('water', geos.waterGeo, this.wytexGpu.waterMaterial, false, true, 1);
 
-    if (!bundle.solid && !bundle.cutout && !bundle.glass && !bundle.water) {
+    if (!targetBundle.solid && !targetBundle.cutout && !targetBundle.glass && !targetBundle.water) {
       this.subchunkMeshes.delete(k);
+    } else if (!hadBundle && sc.cy >= 1) {
+      this.lodDirtyFromStream = true;
     }
     sc.dirty = false;
     this.world.dirtyKeys.delete(k);
     this.chunkRebuildsThisFrame++;
     this.dirtyShadow = true;
     this.propsVisDirty = true;
+  }
+
+  private getPooledDirtyCandidate(poolIndex: number, key: number, distSq: number): { key: number; distSq: number } {
+    let entry = this.dirtyCandidatePool[poolIndex];
+    if (!entry) {
+      entry = { key, distSq };
+      this.dirtyCandidatePool.push(entry);
+    } else {
+      entry.key = key;
+      entry.distSq = distSq;
+    }
+    return entry;
   }
 
   private remeshNearbyPlayableChunks(radiusMeters: number): void {
@@ -5908,6 +6208,7 @@ export class HighlineGameEngine {
     const maxDistSq = radiusMeters * radiusMeters;
     const scratch = this.dirtySortScratch;
     scratch.length = 0;
+    let poolIdx = 0;
     for (const k of this.world.dirtyKeys) {
       const sc = this.world.chunkMap.get(k);
       if (!sc) {
@@ -5917,9 +6218,9 @@ export class HighlineGameEngine {
       const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
       if (distSq > maxDistSq) continue;
       if (py > 18 && sc.cy <= 1 && distSq > 20 * 20) continue;
-      scratch.push({ key: k, distSq });
+      scratch.push(this.getPooledDirtyCandidate(poolIdx++, k, distSq));
     }
-    scratch.sort((a, b) => a.distSq - b.distSq);
+    scratch.sort(compareDirtyCandidates);
     for (let i = 0; i < scratch.length; i++) {
       this.remeshSingleSubchunk(scratch[i].key);
     }
@@ -5936,6 +6237,7 @@ export class HighlineGameEngine {
     const maxDistSq = this.isSoftwareGl ? 54 * 54 : Math.max(78, loadMeters) ** 2;
     const candidates = this.dirtySortScratch;
     candidates.length = 0;
+    let poolIdx = 0;
     for (const k of this.world.dirtyKeys) {
       const sc = this.world.chunkMap.get(k);
       if (!sc) {
@@ -5945,10 +6247,10 @@ export class HighlineGameEngine {
       const distSq = (sc.cx * 8 + 4 - px) ** 2 + (sc.cz * 8 + 4 - pz) ** 2;
       if (distSq <= maxDistSq) {
         const deepBonus = py > 18 && sc.cy <= 1 ? 900 : 0;
-        candidates.push({ key: k, distSq: distSq + deepBonus });
+        candidates.push(this.getPooledDirtyCandidate(poolIdx++, k, distSq + deepBonus));
       }
     }
-    candidates.sort((a, b) => a.distSq - b.distSq);
+    candidates.sort(compareDirtyCandidates);
     let built = 0;
     for (let i = 0; i < candidates.length; i++) {
       this.remeshSingleSubchunk(candidates[i].key);
@@ -6364,6 +6666,23 @@ export class HighlineGameEngine {
     const bloom = getAccuracyBloomFactor(this.player);
 
     const isAimingNow = this.mouseRightDown && activeSlot?.kind === 'weapon' && !this.hasAnyModalOpen();
+    const gearStatsNow = computeGearStats(this.equippedGear, this.skills.endurance.level);
+    const compassTeammates =
+      this.mpClient?.getStatus() === 'connected'
+        ? this.mpClient.getRemotePlayers().map((rp) => {
+            const dx = rp.x - this.player.x;
+            const dz = rp.z - this.player.z;
+            const bearingDeg = ((Math.round((Math.atan2(dx, -dz) * 180) / Math.PI) % 360) + 360) % 360;
+            const preset = PLAYER_OUTFIT_COLORS.find((o) => o.hex === rp.outfitHex);
+            return {
+              id: rp.id,
+              name: rp.name,
+              colorCss: preset?.css ?? '#e3b974',
+              bearingDeg,
+              distM: Math.hypot(dx, dz),
+            };
+          })
+        : [];
 
     const snap: HudSnapshot = {
       mode: this.mode,
@@ -6375,6 +6694,9 @@ export class HighlineGameEngine {
       bio: this.player.bio,
       skills: this.skills,
       equipables: this.equipables,
+      equippedGear: cloneEquippedGear(this.equippedGear),
+      gearStats: gearStatsNow,
+      playerOutfitHex: this.playerOutfitHex,
       moonPhase: getMoonPhase(this.climate.dayCount),
       inventorySlots: [...this.inventory.slots],
       inventoryCapacity: this.inventory.capacity,
@@ -6475,6 +6797,8 @@ export class HighlineGameEngine {
       characterName: this.characterName,
       worldName: this.worldName,
       worldSeed: this.genWorld.seed,
+      hudMinimalF1: this.hudMinimalF1,
+      compassTeammates,
       mpConnected: this.mpClient?.getStatus() === 'connected',
       mpPingMs: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getPingMs() : undefined,
       mpPlayerCount: this.mpClient?.getStatus() === 'connected' ? this.mpClient.getPlayerCount() : undefined,
@@ -6506,6 +6830,7 @@ export class HighlineGameEngine {
     this.bicycleRenderer.dispose();
     this.remotePlayerRenderer.dispose();
     this.firstPersonLegs.dispose();
+    this.viewmodel.dispose();
     while (this.lodGroup.children.length > 0) {
       const m = this.lodGroup.children[0] as THREE.Mesh;
       this.lodGroup.remove(m);
